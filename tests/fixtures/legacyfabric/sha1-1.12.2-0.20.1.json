@@ -1,0 +1,11 @@
+{
+  "net.fabricmc:fabric-loader:0.20.1": "7c7f9831e9f27b303d5d08decb5f4258a9f03296",
+  "net.legacyfabric:intermediary:1.12.2": "373243ac526581daf41efa646466e7b24bc8d260",
+  "org.lwjgl.lwjgl:lwjgl:2.9.4+legacyfabric.18": "79f6fff1b28e0299326dc310b994a5e93779b38e",
+  "org.lwjgl.lwjgl:lwjgl_util:2.9.4+legacyfabric.18": "867f59f4e94163e420fac1336799cf137ea8e9c0",
+  "org.lwjgl.lwjgl:lwjgl-platform:2.9.4+legacyfabric.18": {
+    "natives-linux": "6ed724df87dac7e24441d4f4d5a3ae4d2f4d3835",
+    "natives-windows": "e8d2adfd584efeb837f61e2914c979fd2c40e880",
+    "natives-osx": "c033470fce6c1faf2fae0b44415c503bf6a54eaf"
+  }
+}

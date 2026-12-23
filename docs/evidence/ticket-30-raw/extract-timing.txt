@@ -1,0 +1,10 @@
+extract: archives=7 files=18 bytes=3108191 ms=80.75 errors=none
+extract: archives=7 files=18 bytes=3108191 ms=36.58 errors=none
+extract: archives=7 files=18 bytes=3108191 ms=20.82 errors=none
+extract: archives=7 files=18 bytes=3108191 ms=22.79 errors=none
+extract: archives=7 files=18 bytes=3108191 ms=32.43 errors=none
+extract: archives=1 files=200 bytes=26214400 ms=75.71 errors=none
+extract: archives=1 files=200 bytes=26214400 ms=27.24 errors=none
+extract: archives=1 files=200 bytes=26214400 ms=26.11 errors=none
+extract: archives=1 files=200 bytes=26214400 ms=24.45 errors=none
+extract: archives=1 files=200 bytes=26214400 ms=25.90 errors=none

@@ -1,0 +1,161 @@
+#include "accounts.h"
+
+#include "launch.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QStandardPaths>
+
+namespace {
+constexpr int maxNameLength = 16;
+constexpr int schemaVersion = 1;
+
+QString defaultFilePath()
+{
+    auto base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (base.isEmpty()) base = QDir::home().filePath(QStringLiteral(".local-launcher"));
+    return base + QStringLiteral("/accounts.json");
+}
+
+void assignError(QString *error, const QString &text)
+{
+    if (error) *error = text;
+}
+}
+
+QString normalizedPlayerName(const QString &name)
+{
+    const auto clean = name.trimmed();
+    if (clean.isEmpty() || clean.size() > maxNameLength) return {};
+    for (const auto character : clean) {
+        if (character.isSpace() || !character.isPrint()) return {};
+    }
+    return clean;
+}
+
+AccountStore::AccountStore(QString filePath)
+    : path(filePath.isEmpty() ? defaultFilePath() : filePath)
+{
+    load();
+}
+
+bool AccountStore::load()
+{
+    items.clear();
+    chosen.clear();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isObject()) return false;
+    const auto root = document.object();
+    if (root.value("schema").toInt() != schemaVersion) return false;
+    for (const auto &entry : root.value("accounts").toArray()) {
+        const auto object = entry.toObject();
+        const auto name = normalizedPlayerName(object.value("name").toString());
+        if (name.isEmpty()) continue;
+        const auto uuid = offlineUuid(name);
+        // 只接受与玩家名一致的身份，避免手改文件后两名玩家互相混淆。
+        if (object.value("uuid").toString() != uuid) continue;
+        if (indexOf(uuid) >= 0) continue;
+        items.append({name, uuid});
+    }
+    const auto remembered = root.value("selected").toString();
+    if (indexOf(remembered) >= 0) chosen = remembered;
+    return true;
+}
+
+bool AccountStore::write(QString *error) const
+{
+    QJsonArray list;
+    for (const auto &item : items) {
+        list.append(QJsonObject{{QStringLiteral("name"), item.name},
+                                {QStringLiteral("uuid"), item.uuid}});
+    }
+    const QJsonObject root{{QStringLiteral("schema"), schemaVersion},
+                           {QStringLiteral("selected"), chosen},
+                           {QStringLiteral("accounts"), list}};
+    const QFileInfo info(path);
+    if (!QDir().mkpath(info.absolutePath())) {
+        assignError(error, QStringLiteral("无法创建账号目录 %1").arg(info.absolutePath()));
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        assignError(error, QStringLiteral("无法写入账号文件 %1").arg(path));
+        return false;
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        assignError(error, QStringLiteral("无法保存账号文件 %1").arg(path));
+        return false;
+    }
+    return true;
+}
+
+int AccountStore::indexOf(const QString &uuid) const
+{
+    if (uuid.isEmpty()) return -1;
+    for (int index = 0; index < items.size(); ++index) {
+        if (items.at(index).uuid == uuid) return index;
+    }
+    return -1;
+}
+
+OfflineAccount AccountStore::selected() const
+{
+    const auto index = indexOf(chosen);
+    return index < 0 ? OfflineAccount{} : items.at(index);
+}
+
+bool AccountStore::hasSelection() const
+{
+    return indexOf(chosen) >= 0;
+}
+
+OfflineAccount AccountStore::add(const QString &name, QString *error)
+{
+    const auto clean = normalizedPlayerName(name);
+    if (clean.isEmpty()) {
+        assignError(error, QStringLiteral("离线玩家名需要 1–%1 个字符，且不能包含空白")
+                               .arg(maxNameLength));
+        return {};
+    }
+    const auto uuid = offlineUuid(clean);
+    const auto existing = indexOf(uuid);
+    if (existing >= 0) return items.at(existing);
+    items.append({clean, uuid});
+    if (!write(error)) {
+        items.removeLast();
+        return {};
+    }
+    return items.last();
+}
+
+bool AccountStore::select(const QString &uuid, QString *error)
+{
+    if (indexOf(uuid) < 0) {
+        assignError(error, QStringLiteral("没有保存过这个离线账号"));
+        return false;
+    }
+    if (chosen == uuid) return true;
+    const auto previous = chosen;
+    chosen = uuid;
+    if (!write(error)) {
+        chosen = previous;
+        return false;
+    }
+    return true;
+}
+
+OfflineAccount AccountStore::remember(const QString &name, QString *error)
+{
+    const auto account = add(name, error);
+    if (!account.isValid()) return {};
+    if (!select(account.uuid, error)) return {};
+    return account;
+}

@@ -1,0 +1,16 @@
+QT = core concurrent testlib
+CONFIG += console testcase c++17
+CONFIG -= app_bundle
+TARGET = tst_neoforge
+unix: LIBS += -lz
+win32-msvc: LIBS += zlib.lib
+win32-g++: LIBS += -lz
+INCLUDEPATH += ../src
+SOURCES += tst_neoforge.cpp ../src/forgemeta.cpp ../src/forgeinstall.cpp \
+           ../src/neoforgemeta.cpp ../src/neoforgeinstall.cpp ../src/zip.cpp \
+           ../src/legacy.cpp ../src/download.cpp ../src/java.cpp ../src/versionmeta.cpp \
+           ../src/loader.cpp ../src/liteloadermeta.cpp ../src/legacyfabricmeta.cpp ../src/quiltmeta.cpp ../src/install.cpp ../src/optifinemeta.cpp ../src/catalog.cpp \
+           ../src/gameruntime.cpp ../src/optifineinstall.cpp ../src/optifinecompat.cpp
+HEADERS += ../src/forgemeta.h ../src/forgeinstall.h ../src/neoforgemeta.h \
+           ../src/neoforgeinstall.h ../src/download.h ../src/java.h \
+           ../src/versionmeta.h ../src/loader.h ../src/legacy.h ../src/optifinemeta.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h

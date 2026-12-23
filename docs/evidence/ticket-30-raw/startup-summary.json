@@ -1,0 +1,442 @@
+{
+  "summary": {
+    "cold": {
+      "quick-gl": {
+        "paint_ms": {
+          "n": 5,
+          "median": 1379.95,
+          "mean": 1492.55,
+          "min": 1295.19,
+          "max": 2026.16
+        },
+        "errors": [],
+        "load": [
+          28.57,
+          28.44,
+          28.01,
+          28.01,
+          28.01
+        ],
+        "at": "2026-12-22T11:55:16+0800"
+      },
+      "quick-sw": {
+        "paint_ms": {
+          "n": 5,
+          "median": 573.18,
+          "mean": 612.43,
+          "min": 342.36,
+          "max": 1125.24
+        },
+        "errors": [],
+        "load": [
+          28.44,
+          28.44,
+          28.44,
+          28.01,
+          27.61
+        ],
+        "at": "2026-12-22T11:55:17+0800"
+      },
+      "widgets": {
+        "paint_ms": {
+          "n": 5,
+          "median": 490.0,
+          "mean": 682.21,
+          "min": 208.18,
+          "max": 1769.11
+        },
+        "errors": [],
+        "load": [
+          28.57,
+          28.44,
+          28.44,
+          28.01,
+          27.61
+        ],
+        "at": "2026-12-22T11:55:13+0800"
+      }
+    },
+    "warm": {
+      "quick-gl": {
+        "paint_ms": {
+          "n": 6,
+          "median": 1233.53,
+          "mean": 1360.65,
+          "min": 992.33,
+          "max": 1914.26
+        },
+        "errors": [],
+        "load": [
+          27.72,
+          27.58,
+          27.58,
+          26.97,
+          26.34,
+          27.03
+        ],
+        "at": "2026-12-22T11:55:35+0800"
+      },
+      "quick-sw": {
+        "paint_ms": {
+          "n": 6,
+          "median": 676.67,
+          "mean": 680.24,
+          "min": 406.24,
+          "max": 921.46
+        },
+        "errors": [],
+        "load": [
+          27.72,
+          27.58,
+          27.58,
+          26.34,
+          26.34,
+          26.34
+        ],
+        "at": "2026-12-22T11:55:35+0800"
+      },
+      "widgets": {
+        "paint_ms": {
+          "n": 6,
+          "median": 482.15,
+          "mean": 507.32,
+          "min": 232.0,
+          "max": 905.9
+        },
+        "errors": [],
+        "load": [
+          27.72,
+          27.58,
+          27.58,
+          26.97,
+          26.34,
+          27.03
+        ],
+        "at": "2026-12-22T11:55:33+0800"
+      }
+    },
+    "restore": {
+      "quick-gl": {
+        "paint_ms": {
+          "n": 3,
+          "median": 2801.84,
+          "mean": 3399.17,
+          "min": 1974.15,
+          "max": 5421.51
+        },
+        "errors": [],
+        "restore_ms": {
+          "n": 3,
+          "median": 9357.43,
+          "mean": 8822.95,
+          "min": 4693.19,
+          "max": 12418.23
+        },
+        "ready": [
+          true,
+          true,
+          true
+        ],
+        "versions": [
+          "1.20.1"
+        ],
+        "load": [
+          28.6,
+          26.91,
+          29.62
+        ],
+        "at": "2026-12-22T11:56:07+0800"
+      },
+      "quick-sw": {
+        "paint_ms": {
+          "n": 3,
+          "median": 894.18,
+          "mean": 801.89,
+          "min": 333.0,
+          "max": 1178.5
+        },
+        "errors": [],
+        "restore_ms": {
+          "n": 3,
+          "median": 7774.4,
+          "mean": 8731.8,
+          "min": 7238.29,
+          "max": 11182.7
+        },
+        "ready": [
+          true,
+          true,
+          true
+        ],
+        "versions": [
+          "1.20.1"
+        ],
+        "load": [
+          27.59,
+          27.73,
+          28.72
+        ],
+        "at": "2026-12-22T11:56:15+0800"
+      },
+      "widgets": {
+        "paint_ms": {
+          "n": 3,
+          "median": 1116.34,
+          "mean": 1026.98,
+          "min": 524.41,
+          "max": 1440.18
+        },
+        "errors": [],
+        "restore_ms": {
+          "n": 3,
+          "median": 10658.66,
+          "mean": 10445.29,
+          "min": 9747.62,
+          "max": 10929.6
+        },
+        "ready": [
+          true,
+          true,
+          true
+        ],
+        "versions": [
+          "1.20.1"
+        ],
+        "load": [
+          27.03,
+          27.22,
+          28.71
+        ],
+        "at": "2026-12-22T11:56:02+0800"
+      }
+    },
+    "refresh-fast": {
+      "quick-sw": {
+        "paint_ms": {
+          "n": 1,
+          "median": 1392.57,
+          "mean": 1392.57,
+          "min": 1392.57,
+          "max": 1392.57
+        },
+        "errors": [],
+        "restore_ms": {
+          "n": 1,
+          "median": 7980.95,
+          "mean": 7980.95,
+          "min": 7980.95,
+          "max": 7980.95
+        },
+        "ready": [
+          true
+        ],
+        "versions": [
+          "1.20.1"
+        ],
+        "states": [
+          null
+        ],
+        "load": [
+          31.17
+        ],
+        "at": "2026-12-22T11:57:38+0800"
+      },
+      "widgets-bench": {
+        "paint_ms": {
+          "n": 1,
+          "median": 841.03,
+          "mean": 841.03,
+          "min": 841.03,
+          "max": 841.03
+        },
+        "errors": [],
+        "restore_ms": {
+          "n": 1,
+          "median": 8921.0,
+          "mean": 8921.0,
+          "min": 8921.0,
+          "max": 8921.0
+        },
+        "ready": [
+          true
+        ],
+        "versions": [
+          "1.20.1"
+        ],
+        "states": [
+          null
+        ],
+        "load": [
+          30.57
+        ],
+        "at": "2026-12-22T11:57:30+0800"
+      }
+    },
+    "refresh-slow": {
+      "quick-sw": {
+        "paint_ms": {
+          "n": 2,
+          "median": 2400.9,
+          "mean": 2400.9,
+          "min": 1674.01,
+          "max": 3127.79
+        },
+        "errors": [],
+        "restore_ms": {
+          "n": 2,
+          "median": 12180.88,
+          "mean": 12180.88,
+          "min": 11800.86,
+          "max": 12560.9
+        },
+        "ready": [
+          true,
+          true
+        ],
+        "versions": [
+          "1.20.1"
+        ],
+        "states": [
+          {
+            "accountCount": 2,
+            "badge": "文件检查通过",
+            "catalogCount": 0,
+            "catalogOpen": false,
+            "catalogStatus": "",
+            "confirmVisible": false,
+            "gamePath": "/path/to/minecraft-launcher/build/real-test/game/versions/1.20.1",
+            "hint": "游戏运行架构：本机 x86_64 原生（Java 与原生库齐备）；兼容性待实际验证。",
+            "installEnabled": false,
+            "installStatus": "",
+            "installing": false,
+            "instanceCount": 3,
+            "javaPath": "/path/to/minecraft-launcher/build/real-test/java/java-runtime-gamma-linux/bin/java",
+            "launchEnabled": true,
+            "playerName": "Player",
+            "previewLoaded": false,
+            "ready": true,
+            "readyVersion": "1.20.1",
+            "selectedAccount": "5627dd98-e6be-3c21-b8a8-e92344183641",
+            "selectedInstance": "survival",
+            "selectedVersion": "",
+            "title": "本地文件检查通过",
+            "windowPreference": 0
+          },
+          {
+            "accountCount": 2,
+            "badge": "文件检查通过",
+            "catalogCount": 0,
+            "catalogOpen": false,
+            "catalogStatus": "",
+            "confirmVisible": false,
+            "gamePath": "/path/to/minecraft-launcher/build/real-test/game/versions/1.20.1",
+            "hint": "游戏运行架构：本机 x86_64 原生（Java 与原生库齐备）；兼容性待实际验证。",
+            "installEnabled": false,
+            "installStatus": "",
+            "installing": false,
+            "instanceCount": 3,
+            "javaPath": "/path/to/minecraft-launcher/build/real-test/java/java-runtime-gamma-linux/bin/java",
+            "launchEnabled": true,
+            "playerName": "Player",
+            "previewLoaded": false,
+            "ready": true,
+            "readyVersion": "1.20.1",
+            "selectedAccount": "5627dd98-e6be-3c21-b8a8-e92344183641",
+            "selectedInstance": "survival",
+            "selectedVersion": "",
+            "title": "本地文件检查通过",
+            "windowPreference": 0
+          }
+        ],
+        "load": [
+          28.98,
+          28.24
+        ],
+        "at": "2026-12-22T11:58:08+0800"
+      },
+      "widgets-bench": {
+        "paint_ms": {
+          "n": 2,
+          "median": 1046.02,
+          "mean": 1046.02,
+          "min": 898.35,
+          "max": 1193.69
+        },
+        "errors": [],
+        "restore_ms": {
+          "n": 2,
+          "median": 7517.47,
+          "mean": 7517.47,
+          "min": 7310.96,
+          "max": 7723.97
+        },
+        "ready": [
+          true,
+          true
+        ],
+        "versions": [
+          "1.20.1"
+        ],
+        "states": [
+          {
+            "accountCount": 2,
+            "badge": "文件检查通过",
+            "catalogCount": 0,
+            "catalogOpen": false,
+            "catalogStatus": "",
+            "confirmVisible": false,
+            "gamePath": "/path/to/minecraft-launcher/build/real-test/game/versions/1.20.1",
+            "hint": "游戏运行架构：本机 x86_64 原生（Java 与原生库齐备）；兼容性待实际验证。",
+            "installEnabled": false,
+            "installStatus": "",
+            "installing": false,
+            "instanceCount": 3,
+            "javaPath": "/path/to/minecraft-launcher/build/real-test/java/java-runtime-gamma-linux/bin/java",
+            "launchEnabled": true,
+            "playerName": "Steve",
+            "previewLoaded": false,
+            "selectedAccount": "5627dd98-e6be-3c21-b8a8-e92344183641",
+            "selectedInstance": "survival",
+            "selectedVersion": "",
+            "title": "本地文件检查通过",
+            "windowPreference": 0
+          },
+          {
+            "accountCount": 2,
+            "badge": "文件检查通过",
+            "catalogCount": 0,
+            "catalogOpen": false,
+            "catalogStatus": "",
+            "confirmVisible": false,
+            "gamePath": "/path/to/minecraft-launcher/build/real-test/game/versions/1.20.1",
+            "hint": "游戏运行架构：本机 x86_64 原生（Java 与原生库齐备）；兼容性待实际验证。",
+            "installEnabled": false,
+            "installStatus": "",
+            "installing": false,
+            "instanceCount": 3,
+            "javaPath": "/path/to/minecraft-launcher/build/real-test/java/java-runtime-gamma-linux/bin/java",
+            "launchEnabled": true,
+            "playerName": "Steve",
+            "previewLoaded": false,
+            "selectedAccount": "5627dd98-e6be-3c21-b8a8-e92344183641",
+            "selectedInstance": "survival",
+            "selectedVersion": "",
+            "title": "本地文件检查通过",
+            "windowPreference": 0
+          }
+        ],
+        "load": [
+          30.9,
+          30.07
+        ],
+        "at": "2026-12-22T11:57:51+0800"
+      }
+    }
+  },
+  "candidates": {
+    "widgets": "Qt Widgets (production local-launcher)",
+    "quick-gl": "Qt Quick (default RHI/OpenGL)",
+    "quick-sw": "Qt Quick (software backend)",
+    "widgets-bench": "Qt Widgets bench driver (Home/CatalogDialog)"
+  }
+}

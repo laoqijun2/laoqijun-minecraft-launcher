@@ -1,0 +1,12 @@
+{
+  "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar": "111e7bea9c968cdb3d06ef4632bf7ff0824d0f36",
+  "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.11/launchwrapper-1.11.jar": "9c0592c6e1e9ea296a70948081bd4cc84dda1289",
+  "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.9/launchwrapper-1.9.jar": "116f2aad5b0c68353ebed66cd463517db6522f7e",
+  "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.8/launchwrapper-1.8.jar": "d4c0895977dd7f0b3f56281cee53a64d4c0c0322",
+  "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.5/launchwrapper-1.5.jar": "5150b9c2951f0fde987ce9c33496e26add1de224",
+  "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.3/launchwrapper-1.3.jar": "78049b4cc4611e812a8d2e27c08a295d15df1fba",
+  "https://libraries.minecraft.net/net/sf/jopt-simple/jopt-simple/4.5/jopt-simple-4.5.jar": "6065cc95c661255349c1d0756657be17c29a4fd3",
+  "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-all/5.0.3/asm-all-5.0.3.jar": "4333508b8dd8ee72aa4e39afa713b3a74579b773",
+  "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-all/5.2/asm-all-5.2.jar": "2ea49e08b876bbd33e0a7ce75c8f371d29e1f10a",
+  "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-all/4.1/asm-all-4.1.jar": "054986e962b88d8660ae4566475658469595ef58"
+}

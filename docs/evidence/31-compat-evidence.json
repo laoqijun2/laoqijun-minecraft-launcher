@@ -1,0 +1,601 @@
+{
+    "note": "工单 31 证据台账：只记录已在目标环境进入可交互界面并核实所选组件的精确组合，或带限制与替代说明的已知不兼容结果。同一游戏版本的不同平台、Java、运行方式分别保存；未列出的组合保持待验证。",
+    "records": [
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "未提交产物 build/real-test/experimental/evidence-title-65.png（Xvfb :94 标题界面截图；build/ 已忽略）",
+                "build": "1.19_deep_dark_experimental_snapshot-1（官方实验版 ZIP 1_19_deep_dark_experimental_snapshot-1.zip，仅版本描述）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方实验版 ZIP（7,717 B，仅 40,683 B 版本描述）导入后识别真实标识 1.19_deep_dark_experimental_snapshot-1，按包内声明地址准备 1,325 项 / 342,812,610 B；Xvfb :94（1280×800，llvmpipe）导入后启动 9.5 s 取得运行信号，保持运行 100 s 截图到标题界面（Singleplayer / Multiplayer / Minecraft Realms / Options / Quit Game，左下 Minecraft Deep Dark Experimental Snapshot 1）；日志含 Setting user: Steve 与离线身份下的 Failed to verify authentication（预期）；Java 17.0.21.1（java-runtime-gamma）。",
+                "report": "工单 13 Comments；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "catalog-external",
+            "note": "官方 936 条清单未列出；单独记录，不改变官方原始计数。1_16_combat-6 仅预览识别，未实机启动，保持待验证。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.19_deep_dark_experimental_snapshot-1"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "fabric-loader",
+                "name": "Fabric Loader",
+                "version": "0.20.1"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/minecraft-1-20-1-fabric-main-menu.png",
+                "build": "Fabric Loader 0.20.1 + Minecraft 1.20.1（fabric-loader-0.20.1-1.20.1）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 meta.fabricmc.net / maven.fabricmc.net 安装 9 个加载器文件（4.3 MB / 14.9 s），原版 3632 文件复用，--verify 输出「安装包含 Fabric Loader 0.20.1」；独立 Xvfb 1280×720 + llvmpipe 启动 40.4 s 取得运行信号，日志 Loading Minecraft 1.20.1 with Fabric Loader 0.20.1、Loading 4 mods、Backend library LWJGL version 3.3.1 SNAPSHOT；主菜单截图（Singleplayer/Multiplayer/Minecraft Realms/Options/Quit Game，左下 Minecraft 1.20.1）可交互。",
+                "report": "工单 20 Comments；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "component",
+            "note": "Fabric API 是独立前置库，不随加载器安装（工单 26）；只实测 Linux AMD64 + 1.20.1 + Fabric Loader 0.20.1。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.20.1"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "forge-optifine",
+                "name": "Forge + OptiFine",
+                "version": "47.2.18+HD_U_I6"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/28-forge-optifine-main-menu.png；docs/evidence/28-forge-optifine-video-settings.png",
+                "build": "Forge 47.2.18 + OptiFine HD U I6 + Minecraft 1.20.1（1.20.1-forge-47.2.18；OptiFine-1.20.1_HD_U_I6.jar 放入实例 mods/）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1（游戏启动用 Mojang 运行时；Forge 安装器用 Temurin 17.0.21.1）",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 Forge 47.2.18 安装器（Temurin 17 经典 zlib）安装版本目录；官方 OptiFine 安装器在隔离目录生成 6,638,739 B OptiFine 库（SHA1 7e880974…）并放入实例 mods/，原存档与无关模组保留；专用 Xvfb :87 启动 1.20.1-forge-47.2.18，日志含 OptiFine ZIP file 指向实例 mods、Base resource not found 为 0；主菜单显示 Forge 47.2.18 与 2 mods loaded，XTEST 点击 Options → Video Settings 显示 OptiFine HD I6 Ultra（截图证据）；--verify 通过。",
+                "report": "工单 28 Comments；docs/evidence/28-optifine-combinations.md",
+                "sourceMode": "official + local-package（Forge 安装器与依赖来自官方 Maven；OptiFine 为玩家从官网取得的本地安装包）"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "component",
+            "note": "只实机覆盖 Linux AMD64 + 1.20.1 + Forge 47.2.18 + OptiFine HD U I6 + Java 17；Forge 47.4.32 + I6、I5、其它版本/平台与 NeoForge 47.1.56 + I6 均未实机验证；Forge 高于 47.0.3 抗锯齿被禁用为发布方记载的功能限制。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22T06:00:00Z",
+            "version": "1.20.1"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "forge",
+                "name": "Forge",
+                "version": "47.4.32"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/forge-1-20-1-main-menu.png；docs/evidence/forge-1-20-1-onboarding.png",
+                "build": "Forge 47.4.32 + Minecraft 1.20.1（1.20.1-forge-47.4.32）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 Maven 精确配对构建 47.4.32（推荐），官方安装器 forge-1.20.1-47.4.32-installer.jar 在隔离暂存目录运行（安装阶段需自带经典 zlib 的 Temurin 17.0.21.1+2，退出码 0，63.8 s），版本目录 1.20.1-forge-47.4.32，原版未改动；产品启动模块 GameLauncher 在 Xvfb :97（llvmpipe）以 Mojang Java 17.0.21.1 启动 50.2 s 取得运行信号，命令行含 cpw.mods.bootstraplauncher.BootstrapLauncher、-DlibraryDirectory、--launchTarget forgeclient，classpath 不含原版客户端 jar；XTEST 点掉首次引导后主菜单可交互，左下显示 Forge 47.4.32 · Minecraft 1.20.1 · MCP 20230613.114413，含 Mods 按钮。",
+                "report": "工单 22 Comments；docs/spec-status.md；docs/evidence/forge-1-20-1-main-menu.png",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "component",
+            "note": "安装器所需 Temurin 17 是安装前提，不是启动器改写校验；游戏启动复用 Mojang java-runtime-gamma 17.0.21.1。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.20.1"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "legacyfabric",
+                "name": "Legacy Fabric",
+                "version": "0.20.1"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/minecraft-1.12.2-legacyfabric-main-menu.png；docs/evidence/minecraft-1.12.2-legacyfabric-singleplayer.png（ticket-25 分支）",
+                "build": "Legacy Fabric 0.20.1（Fabric Loader 0.20.1 + 映射 net.legacyfabric:intermediary:1.12.2）+ Minecraft 1.12.2（fabric-loader-0.20.1-1.12.2）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 Legacy Fabric Meta / Maven 安装（1341 文件 = 下载 12、复用 1329；49.4 s），原版 1.12.2 的 1329 文件只读复用，--verify 输出「安装包含 Legacy Fabric 0.20.1」；Xvfb :89 + llvmpipe 启动 7.9 s 取得运行信号，实际命令行主类 net.fabricmc.loader.impl.launch.knot.KnotClient，类路径含 fabric-loader-0.20.1.jar、intermediary-1.12.2.jar、lwjgl-2.9.4+legacyfabric.18.jar，旧版启动路径；主菜单左下显示 Minecraft 1.12.2/Fabric，XTEST 点击 Singleplayer 进入选择世界界面并截图；Java 1.8.0_202。",
+                "report": "工单 25 Comments；docs/evidence/25-legacy-fabric.md（ticket-25 分支）",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "component",
+            "note": "只实机覆盖 Linux AMD64 + 1.12.2 + Fabric Loader 0.20.1 / Legacy 映射；1.12.2 之外历史版本保持待验证；无第三方模组，Legacy Fabric API 是独立前置库。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.12.2"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "liteloader",
+                "name": "LiteLoader",
+                "version": "1.10.2"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/minecraft-1-10-2-liteloader-main-menu.png；docs/evidence/minecraft-1-10-2-liteloader-select-world.png",
+                "build": "LiteLoader 1.10.2（稳定版）+ Minecraft 1.10.2（liteloader-1.10.2）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。1.10.2 默认选择稳定版（1.10.2-SNAPSHOT 保留为待验证）；安装 1138 文件（下载 203 = 官方 201 + BMCLAPI 1 + 本地层 1；复用 935），29.7 MB / 85.4 s，镜像 jar MD5 8a7c21f3… 与发布方清单一致；--verify 通过；Xvfb :90 + llvmpipe 启动 4.2 s 取得运行信号，日志 Bootstrapping LiteLoader 1.10.2、Discovered 0 total mod(s)、Reloading ResourceManager: Default, LiteLoader；窗口 Minecraft 1.10.2，XTEST 点击 Singleplayer 进入 Select World 并截图；Java 1.8.0_202。",
+                "report": "工单 24 Comments；docs/evidence/24-liteloader.md",
+                "sourceMode": "official+bmclapi（官方 201 + BMCLAPI 1 + 本地层 1；发布方主机 500）"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "component",
+            "note": "无第三方 .litemod；实机只覆盖 Linux AMD64 + 1.10.2 稳定版；1.10.2-SNAPSHOT 镜像 404 待验证。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.10.2"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "liteloader",
+                "name": "LiteLoader",
+                "version": "1.12.2-SNAPSHOT"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/minecraft-1-12-2-liteloader-main-menu.png；docs/evidence/minecraft-1-12-2-liteloader-select-world.png",
+                "build": "LiteLoader 1.12.2-SNAPSHOT + Minecraft 1.12.2（liteloader-1.12.2-SNAPSHOT）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。实时发布方 dl.liteloader.com 返回 HTTP 500，发布清单与 1.12.2 jar 经 BMCLAPI 映射（MD5 1420785e… 与发布方 Jenkins 产物逐字节一致）；安装 1333 文件（下载 4：2 依赖 + 1 jar + 本地层；复用 1329），--verify 通过并输出「安装包含 LiteLoader 1.12.2-SNAPSHOT」；Xvfb :90 + llvmpipe 启动 3.7–5 s 取得运行信号，日志 Loading tweak class name com.mumfrey.liteloader.launch.LiteLoaderTweaker、Bootstrapping LiteLoader 1.12.2、LiteLoader begin PREINIT/INIT/POSTINIT、Reloading ResourceManager: Default, LiteLoader；窗口 Minecraft 1.12.2，XTEST 点击 Singleplayer 进入 Select World 并截图；Java 1.8.0_202，旧版 minecraftArguments 追加 --tweakClass。",
+                "report": "工单 24 Comments；docs/evidence/24-liteloader.md",
+                "sourceMode": "official+bmclapi（发布方 dev 依赖走官方源；LiteLoader jar 与发布清单经 BMCLAPI 镜像，1 个文件换源）"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "component",
+            "note": "无第三方 .litemod；实机只覆盖 Linux AMD64 + 1.12.2-SNAPSHOT；官方主机 2026-12-22 返回 500。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.12.2"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "neoforge",
+                "name": "NeoForge",
+                "version": "47.1.106"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/neoforge-1-20-1-main-menu.png；docs/evidence/neoforge-1-20-1-onboarding.png（ticket-23 分支）",
+                "build": "NeoForge 47.1.106 + Minecraft 1.20.1（1.20.1-forge-47.1.106）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。经 BMCLAPI 映射取得 NeoForge 1.20.1-47.1.106 元数据、安装器与 74 个依赖；官方 .sha1 不可达，安装器用 NeoForged 官方 PGP 签名核对（SHA1 0c00955fbd7aa6cc5f4c2ba005038be79b298605），安装器在隔离暂存目录 --offline 运行退出码 0（355.6 s，总 3707 文件 / 721.3 MB，原版 3632 文件全部只读复用）；版本目录 1.20.1-forge-47.1.106；产品启动模块 GameLauncher 以 Mojang Java 17.0.21.1 在 Xvfb :91（llvmpipe）启动 84.4 s 取得运行信号，日志 NeoForge mod loading, version 47.1.106 / NeoForge v47.1.106 Initialized，命令行含 BootstrapLauncher、--launchTarget forgeclient、--fml.fmlVersion 47.2.2；XTEST 点掉首次引导后主菜单可交互（Singleplayer / Multiplayer / Mods / Minecraft Realms / Options / Quit Game，左下 NeoForge 47.1.106 与 Minecraft 1.20.1）。",
+                "report": "工单 23 Comments；docs/evidence/23-neoforge.md（ticket-23 分支 ba666de）",
+                "sourceMode": "bmclapi+official-pgp（元数据/安装器/依赖经 BMCLAPI 映射；官方 .sha1 不可达，安装器用官方 PGP 签名核对）"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "component",
+            "note": "只实机验证 Linux x86_64 / 1.20.1 / 47.1.106 / Java 17；安装器与安装期运行使用 Temurin 17.0.21.1，游戏启动复用 Mojang Java 17。BMCLAPI 安装器与官方当前目录记录存在差异，官方 .sha1 可达时以 .sha1 拒绝不符内容。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.20.1"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "optifine",
+                "name": "OptiFine",
+                "version": "HD_U_I6"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/27-optifine-main-menu.png；docs/evidence/27-optifine-video-settings.png",
+                "build": "OptiFine HD U I6（OptiFine_1.20.1_HD_U_I6）+ Minecraft 1.20.1（1.20.1-OptiFine_HD_U_I6）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方安装包 OptiFine_1.20.1_HD_U_I6.jar（7,145,205 字节，SHA1 227914ab1037762eae44a2e66a568b87d7a02365）由玩家流程取得，经统一入口手动接续在隔离目录运行官方 optifine.Installer，发布 4 个产物，原版 1.20.1 未改动；--verify 通过；--launch 用 Mojang Java 17.0.21.1 进入主菜单与 Video Settings，界面显示 OptiFine HD I6 Ultra，日志含 OptiFineTweaker / OptiFine ClassTransformer / OptiFine ZIP file。",
+                "report": "工单 27 Comments；docs/evidence/27-optifine.md",
+                "sourceMode": "local-package（玩家从 OptiFine 官方下载页取得的本地安装包；未登记自动来源）"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "component",
+            "note": "自动获取的真实许可来源未登记（没有可用来源），只以可控夹具验证；只实机覆盖 Linux AMD64 + 1.20.1 + HD U I6；1.12.2 及更早旧参数格式明确拒绝。安装包只保存在被忽略的 build/，未提交仓库。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.20.1"
+        },
+        {
+            "architecture": "amd64",
+            "component": {
+                "family": "quilt-loader",
+                "name": "Quilt Loader",
+                "version": "0.24.0"
+            },
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/minecraft-1-20-1-quilt-main-menu.png；docs/evidence/minecraft-1-20-1-quilt-onboarding.png",
+                "build": "Quilt Loader 0.24.0 + Minecraft 1.20.1（quilt-loader-0.24.0-1.20.1）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 Quilt Meta 与 Quilt/Fabric Maven 安装（下载 15 = 14 官方 Maven 依赖 + 1 本地层描述，复用 3632，用时 21.3 s），--verify 输出「安装包含 Quilt Loader 0.24.0」；独立 Xvfb :93 + llvmpipe 启动 7.1 s 取得运行信号；日志 Loading Minecraft 1.20.1 with Quilt Loader 0.24.0、Service=Knot/Quilt Env=CLIENT，实际命令行主类 org.quiltmc.loader.impl.launch.knot.KnotClient、类路径含 quilt-loader-0.24.0.jar / hashed-1.20.1.jar / intermediary-1.20.1.jar；主菜单截图可交互。",
+                "report": "工单 21 Comments；docs/evidence/21-quilt.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "component",
+            "note": "默认最新稳定版 0.30.2 只在夹具核对，未实机启动；QSL/Fabric API 不随加载器安装；未安装第三方模组。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.20.1"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "未提交产物 build/legacy/evidence/1.12.2final*-window.png、1.12.2final-window.xprop 与 build/legacy/logs/（工单 14；build/ 已忽略）",
+                "build": "Minecraft 1.12.2 + Java 8（旧 minecraftArguments 与 classifier 原生库）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 1.12.2 安装 1329 文件 / 172.4 MB；--verify 通过并提示旧版启动参数与 x86_64 原生；用 Java 1.8.0_202 启动取得运行信号，独立 Xvfb 中窗口 WM_NAME=\"Minecraft 1.12.2\"、WM_STATE=Normal，截图确认主菜单（Singleplayer / Multiplayer / Options / Quit Game，左下 Minecraft 1.12.2）。",
+                "report": "工单 14 Comments 实机表；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "vanilla",
+            "note": "与工单 24 的 1.12.2 + LiteLoader 组合分开记录；纯原版组合证据来自工单 14。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.12.2"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/linux-1.17.1-java16-main-menu.png；docs/evidence/linux-1.17.1-java16-create-world.png",
+                "build": "Minecraft 1.17.1 + Java 16.0.1（java-runtime-alpha，x86_64）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-alpha",
+                "javaVersion": "16.0.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方源安装 1.17.1（3,080 文件 / 399.1 MB；下载 302、复用 2,778），--verify 通过；Xvfb :84（llvmpipe）以 Java 16.0.1（java-runtime-alpha，x86_64）真实启动，23.9 s 取得运行信号，窗口 Minecraft 1.17.1；截图确认主菜单，XTEST 点击 Singleplayer 打开旧式 Create New World（未创建世界）。",
+                "report": "工单 33 准备性实测（task-49）；docs/evidence/33-linux-validation.md；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-alpha",
+                "major": 16
+            },
+            "kind": "vanilla",
+            "note": "工单 33 准备性实测（Linux AMD64）；Linux ARM64 与双架构仍待验证，不填工单 33 的 ARM64/双架构完成框。游戏经 ASCII 符号链接路径运行，以绕过 LWJGL 3.2.2 的非 ASCII 路径限制（见 33 证据）。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22T06:00:00Z",
+            "version": "1.17.1"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/minecraft-1-20-1-main-menu.png；docs/evidence/minecraft-1-20-1-gui-main-menu.png；docs/evidence/minecraft-1-20-1-onboarding.png",
+                "build": "Minecraft 1.20.1 + Java 17.0.21.1（java-runtime-gamma）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-gamma",
+                "javaVersion": "17.0.21.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。CLI 与真实界面分别用官方源下载的 1.20.1 和 Mojang Java 17.0.21.1 启动：窗口 WM_NAME=\"Minecraft 1.20.1\" 出现，进入主菜单并截图；点击辅助功能引导 Continue 后主菜单（Singleplayer / Multiplayer / Minecraft Realms / Options / Quit Game）可交互。--verify 通过（3632 文件 / 701.9 MB；工单 19 合并后复跑 3660 文件），--launch 取得运行信号后保持存活。工单 18 在真实 Qt 窗口点击启动到主菜单，工单 19 复跑 x86_64 原生路径。",
+                "report": "工单 02、05、06、14、18、19 Comments；docs/spec-status.md；docs/evidence/19-arm64-game-runtime.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-gamma",
+                "major": 17
+            },
+            "kind": "vanilla",
+            "note": "工单 01 只验证就绪检查（模拟样例），不单独计为实机启动证据。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.20.1"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/linux-1.21.11-java21-main-menu.png；docs/evidence/linux-1.21.11-java21-create-world.png",
+                "build": "Minecraft 1.21.11 + Java 21.0.13.1（java-runtime-delta，x86_64）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-delta",
+                "javaVersion": "21.0.13.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方源安装 1.21.11（4,657 文件 / 526.0 MB；下载 4,459、复用 198），--verify 通过；Xvfb :84（llvmpipe）以 Java 21.0.13.1（java-runtime-delta，x86_64）真实启动，14.7 s 取得运行信号，窗口 Minecraft 1.21.11；首次引导点击 Continue 后截图确认主菜单，XTEST 点击 Singleplayer 打开 Create New World（Game / World / More 标签，未创建世界）。",
+                "report": "工单 33 准备性实测（task-49）；docs/evidence/33-linux-validation.md；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-delta",
+                "major": 21
+            },
+            "kind": "vanilla",
+            "note": "工单 33 准备性实测（Linux AMD64）；Linux ARM64 与双架构仍待验证，不填工单 33 的 ARM64/双架构完成框。第一次启动的辅助功能引导经 XTEST 点击 Continue；未进入世界。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22T06:00:00Z",
+            "version": "1.21.11"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "未提交产物 build/legacy/evidence/1.6.4final-window.png、1.6.4b-window.png 与 build/legacy/logs/（工单 14；build/ 已忽略）",
+                "build": "Minecraft 1.6.4（未声明 javaVersion，按工单 14/15 兜底 Java 8）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。617 文件 / 117.6 MB；--verify 通过并提示「未声明 → 兼容兜底 Java 8（jre-legacy）」与 assets/virtual/legacy/ 旧布局；用 Java 1.8.0_202 启动，运行信号 +3.8 s，窗口 WM_NAME=\"Minecraft 1.6.4\"、WM_STATE=Normal，截图确认主菜单（左下 Minecraft 1.6.4）。",
+                "report": "工单 14 Comments 实机表；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "vanilla",
+            "note": "版本描述未声明 javaVersion；Java 8 按工单 14/15 的兼容兜底依据准备，不是版本声明的硬性要求。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "1.6.4"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "未提交产物 build/legacy/evidence/13w41afinal-window.png、13w41a-window.png 与 build/legacy/logs/（工单 14；build/ 已忽略）",
+                "build": "Minecraft 13w41a + Java 8（旧快照，virtual 资源布局）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。624 文件 / 122.4 MB；--verify 通过并提示旧版启动参数与 virtual 布局；用 Java 1.8.0_202 启动，运行信号 +1.4 s；窗口 WM_NAME=\"Minecraft 13w41a\"、WM_STATE=Normal、_NET_WM_STATE_FOCUSED，截图确认主菜单（左下 Minecraft 13w41a）。",
+                "report": "工单 14 Comments 实机表；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "vanilla",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "13w41a"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "docs/evidence/linux-26.4.1-java25-main-menu.png；docs/evidence/linux-26.4.1-java25-create-world.png",
+                "build": "Minecraft 26.4.1 + Java 25.0.5.1（java-runtime-epsilon，x86_64）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "java-runtime-epsilon",
+                "javaVersion": "25.0.5.1",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方源安装 26.4.1（5,474 文件 / 584.9 MB；下载 937、复用 4,537），--verify 通过；Xvfb :84（llvmpipe）以 Java 25.0.5.1（java-runtime-epsilon，x86_64）真实启动，17.8 s 取得运行信号，窗口 Minecraft 26.4.1；Vulkan 后端初始化失败后回退 OpenGL / llvmpipe；首次引导点击 Continue 后截图确认主菜单，XTEST 点击 Singleplayer 打开 Create New World（未创建世界）。",
+                "report": "工单 33 准备性实测（task-49）；docs/evidence/33-linux-validation.md；docs/spec-status.md",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "java-runtime-epsilon",
+                "major": 25
+            },
+            "kind": "vanilla",
+            "note": "工单 33 准备性实测（Linux AMD64）；Linux ARM64 与双架构仍待验证，不填工单 33 的 ARM64/双架构完成框。未验证带可用 Vulkan 驱动的真实桌面 GPU；arguments.default-user-jvm 尚未应用；未进入世界。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22T06:00:00Z",
+            "version": "26.4.1"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "未提交产物 build/t15/evidence/alpha-final-menu.png、alpha-final-after-click.png、alpha-final-window.xprop 与 build/t15/logs/（工单 15 候选 f63b6e8；build/ 已忽略）",
+                "build": "Minecraft a1.2.6 + Java 8（pre-1.6，map_to_resources，隔离旧版 home）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 a1.2.6 安装 480 文件 / 47.3 MB 并 --verify 通过；独立 Xvfb :92 启动 +10.3 s 取得运行信号，窗口 WM_NAME=\"Minecraft\"、子窗口 Minecraft Minecraft Alpha v1.2.6；截图确认主菜单（Singleplayer / Multiplayer / Mods and Texture Packs / Options），XTest 点击 Singleplayer 后进入 Select world（可交互）；旧版 home 隔离到实例 .launcher/legacy-home/.minecraft。",
+                "report": "工单 15（候选 f63b6e84ddd27fd5312c4b5106e67b1a0f03884f）Comments 实机表",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "vanilla",
+            "note": "实机由工单 15 候选 f63b6e8 完成；正式完成仍待最终工单 15 基线合入。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "a1.2.6"
+        },
+        {
+            "architecture": "amd64",
+            "evidence": {
+                "alternative": "",
+                "artifacts": "未提交产物 build/t15/evidence/beta-final-menu.png、beta-final-after-click.png、beta-final-window.xprop 与 build/t15/logs/（工单 15 候选 f63b6e8；build/ 已忽略）",
+                "build": "Minecraft b1.7.3 + Java 8（pre-1.6，map_to_resources，隔离旧版 home）",
+                "date": "2026-12-22",
+                "interactive": true,
+                "javaComponent": "jre-legacy",
+                "javaVersion": "1.8.0_202",
+                "limitation": "",
+                "observation": "Linux AMD64 x86_64 原生。官方 b1.7.3 安装 480 文件 / 47.6 MB 并 --verify 通过（客户端 1465375 B）；独立 Xvfb :92 启动 +8.5 s 取得运行信号，子窗口 Minecraft Minecraft Beta 1.7.3；截图确认主菜单（Singleplayer / Multiplayer / Mods and Texture Packs / Options... / Quit Game），XTest 点击 Singleplayer 后进入 Select World（Play Selected World / Create New World，可交互）；旧版 home 隔离到实例 .launcher/legacy-home/.minecraft。",
+                "report": "工单 15（候选 f63b6e84ddd27fd5312c4b5106e67b1a0f03884f）Comments 实机表",
+                "sourceMode": "official"
+            },
+            "gameArchitecture": "x86_64",
+            "java": {
+                "component": "jre-legacy",
+                "major": 8
+            },
+            "kind": "vanilla",
+            "note": "实机由工单 15 候选 f63b6e8 完成；正式完成仍待最终工单 15 基线合入。",
+            "platform": "linux",
+            "runtimeMode": "native",
+            "status": "verified",
+            "target": "linux-amd64",
+            "updatedAt": "2026-12-22",
+            "version": "b1.7.3"
+        }
+    ],
+    "schema": "qt-minecraft-launcher/compat-evidence/1"
+}

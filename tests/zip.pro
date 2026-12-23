@@ -1,0 +1,10 @@
+QT = core testlib
+CONFIG += console testcase c++17
+CONFIG -= app_bundle
+TARGET = tst_zip
+unix: LIBS += -lz
+win32-msvc: LIBS += zlib.lib
+win32-g++: LIBS += -lz
+INCLUDEPATH += ../src
+SOURCES += tst_zip.cpp ../src/zip.cpp
+HEADERS += ../src/zip.h

@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/">
+        <file>valley.png</file>
+        <file>mountain.svg</file>
+        <file>folder.svg</file>
+        <file>java.svg</file>
+        <file>shield.svg</file>
+        <file>inspect.svg</file>
+ <file>chevron.svg</file>
+    </qresource>
+</RCC>

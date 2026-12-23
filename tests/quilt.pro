@@ -1,0 +1,17 @@
+QT = core concurrent testlib
+CONFIG += console testcase c++17
+CONFIG -= app_bundle
+TARGET = tst_quilt
+unix: LIBS += -lz
+win32-msvc: LIBS += zlib.lib
+win32-g++: LIBS += -lz
+INCLUDEPATH += ../src
+SOURCES += tst_quilt.cpp ../src/quiltmeta.cpp ../src/legacyfabricmeta.cpp ../src/forgemeta.cpp ../src/forgeinstall.cpp ../src/neoforgemeta.cpp ../src/neoforgeinstall.cpp ../src/legacy.cpp ../src/loader.cpp ../src/catalog.cpp \
+           ../src/install.cpp ../src/optifinemeta.cpp ../src/java.cpp ../src/gameruntime.cpp \
+           ../src/download.cpp ../src/versionmeta.cpp ../src/readiness.cpp \
+           ../src/launch.cpp ../src/zip.cpp ../src/instances.cpp ../src/liteloadermeta.cpp ../src/optifineinstall.cpp ../src/optifinecompat.cpp
+HEADERS += ../src/quiltmeta.cpp ../src/loader.h ../src/legacy.h ../src/catalog.h \
+           ../src/install.h ../src/optifinemeta.h \
+           ../src/java.h ../src/gameruntime.h ../src/download.h ../src/versionmeta.h \
+           ../src/readiness.h ../src/launch.h ../src/zip.h ../src/instances.h \
+           ../src/legacy.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h

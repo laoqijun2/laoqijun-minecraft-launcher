@@ -1,0 +1,321 @@
+#pragma once
+
+#include <QByteArray>
+#include <QHash>
+#include <QString>
+#include <QStringList>
+#include <QUrl>
+#include <QVector>
+#include <functional>
+
+// 下载源。官方源指相应发布方的服务；BMCLAPI 是镜像源。
+// 选源策略（自动换源、锁定来源）属工单 08、09；这里只负责按玩家选择改写地址。
+enum class DownloadSource { Official, BmclApi };
+
+QString downloadSourceName(DownloadSource source);
+QString downloadSourceKey(DownloadSource source);
+bool parseDownloadSource(const QString &value, DownloadSource *source);
+
+// 玩家对下载来源的选择：自动按文件换源，或锁定只用一个来源。
+// 锁定后只有玩家显式授权才能为单个文件或单类元数据临时改用另一来源。
+enum class DownloadSourceMode {
+    Auto,          // 自动：首选来源失败时按文件改用另一来源
+    OfficialOnly,  // 仅官方源
+    BmclApiOnly,   // 仅 BMCLAPI
+};
+QString downloadSourceModeKey(DownloadSourceMode mode);
+QString downloadSourceModeName(DownloadSourceMode mode);
+bool parseDownloadSourceMode(const QString &value, DownloadSourceMode *mode);
+
+// 一次安装或预览使用的来源策略。preferred 在自动模式下是首选来源，
+// 锁定后是唯一允许的来源；allowSourceSwitch() 是 DownloadOptions 的等价选择。
+struct DownloadSourcePolicy {
+    DownloadSourceMode mode = DownloadSourceMode::Auto;
+    DownloadSource preferred = DownloadSource::Official;
+
+    DownloadSourcePolicy() = default;
+    // 保留「首选来源」的调用方式：用某个来源作为自动模式的首选来源。
+    DownloadSourcePolicy(DownloadSource preferred);
+    static DownloadSourcePolicy automatic(DownloadSource preferred = DownloadSource::Official);
+    static DownloadSourcePolicy locked(DownloadSource source);
+
+    bool locked() const { return mode != DownloadSourceMode::Auto; }
+    bool allowsSourceSwitch() const { return mode == DownloadSourceMode::Auto; }
+    // 锁定模式下只允许 preferred；自动模式下两个来源都可用。
+    bool allows(DownloadSource source) const { return !locked() || source == preferred; }
+    QString key() const;
+    QString name() const;  // 自动（首选官方源）/ 仅官方源 / 仅 BMCLAPI
+};
+
+// 玩家选择的下载来源模式，保存在应用数据目录下的 source.json；重启后沿用。
+// 没有文件、内容损坏或版本不符时回落到自动模式，不阻止启动。
+class SourcePreferenceStore {
+public:
+    explicit SourcePreferenceStore(QString filePath = {});
+
+    QString filePath() const { return path; }
+    DownloadSourceMode mode() const { return current; }
+    bool hasSavedChoice() const { return saved; }
+    // 结合默认首选来源（例如 LAUNCHER_SOURCE）得到本次使用的策略。
+    DownloadSourcePolicy policy(DownloadSource preferred) const;
+    // 读取本地文件；失败时保持自动模式并返回 false。
+    bool load();
+    bool save(DownloadSourceMode mode, QString *error = nullptr);
+
+private:
+    QString path;
+    DownloadSourceMode current = DownloadSourceMode::Auto;
+    bool saved = false;
+};
+
+// 环境变量 LAUNCHER_SOURCE=official|bmclapi 决定默认来源；未设置或无法识别时用官方源。
+DownloadSource downloadSourceFromEnvironment();
+
+// 把官方地址改写为所选来源的地址。路径保持不变，只替换发布方域名或资源根：
+// 资源对象 http://resources.download.minecraft.net/xx/<hash> -> <root>/assets/xx/<hash>；
+// 依赖库 https://libraries.minecraft.net/<path> -> <root>/maven/<path>；
+// 清单、版本描述、客户端、日志配置等 launcher/piston 域名 -> <root><path>。
+QUrl sourceUrl(const QUrl &official, DownloadSource source);
+
+// 某类资源是否由该来源提供。官方源提供全部内容；BMCLAPI 镜像版本清单、版本描述、
+// 客户端、依赖库、资源索引、资源对象与 Java 运行时，但不提供日志配置
+// （实测 piston-data 的 client-1.12.xml 在 BMCLAPI 返回 404）。LiteLoader 的加载器与
+// 依赖库由 BMCLAPI 镜像提供（只保存每个游戏版本的最新构建，历史构建按缺项报告）。
+bool sourceProvidesCategory(DownloadSource source, const QString &category);
+
+// 自动模式下某类资源的可用来源顺序：首选来源在前，能提供同类内容的其他来源在后。
+// 首选来源不提供该类内容时（例如向 BMCLAPI 请求日志配置），顺序里只有实际提供者，
+// 因此不会向不提供该内容的来源发请求。
+QVector<DownloadSource> downloadSourceOrder(DownloadSource preferred, const QString &category);
+
+// 一次文件请求的来源目标：真正要请求的地址与提供该地址的来源。
+// 官方源与镜像对未镜像的发布方会解析成同一个地址：这里只保留一次请求，
+// 并把来源标成实际发布方（官方源），不把同一地址重复算成另一个来源。
+struct DownloadSourceTarget {
+    DownloadSource source = DownloadSource::Official;
+    QUrl url;
+};
+QVector<DownloadSourceTarget> downloadTargets(const QUrl &official, DownloadSource preferred,
+                                              const QString &category);
+
+// 断点续传条件：中断留下的 .part 已有多少字节，以及上次响应给出的内容标识。
+// validator 非空时请求带 If-Range：内容已被替换的服务端会改为返回完整内容，
+// 避免把新旧版本的内容拼成一个无法通过校验的文件。
+struct DownloadResume {
+    qint64 offset = 0;
+    QByteArray validator;  // ETag 或 Last-Modified 原值；空表示无法确认内容标识
+};
+
+// 一次取数的响应。partial 表示服务端按 Range 只返回了 resume.offset 之后的内容；
+// 服务端忽略 Range 时返回完整内容并把 partial 置为 false。失败时 body 仍可携带
+// 已经收到的内容，下载引擎会把它保留成断点，下次从这里继续。
+struct DownloadResponse {
+    QByteArray body;
+    bool partial = false;
+    QByteArray validator;  // 本次响应的 ETag 或 Last-Modified，供下一次续传使用
+    qint64 totalSize = -1;  // 完整内容的字节数；无法确定时为 -1
+};
+
+// 取数接缝：读取 url 从 resume.offset 字节开始的内容，并按 Range 条件返回标识。
+// 自动化测试注入自己的实现，不联网；真实启动器使用 httpDownloadFetch()。
+using DownloadFetch = std::function<bool(const QUrl &url, const DownloadResume &resume,
+                                         DownloadResponse *response, QString *error)>;
+
+// 只取整段文本的接缝：版本清单、版本描述、资源索引与 Java 运行时清单使用它。
+// 真正的下载文件仍走 DownloadFetch。
+using DownloadJsonFetch = std::function<bool(const QUrl &url, QByteArray *body, QString *error)>;
+
+// 按来源策略取一段 JSON 文本。自动模式按来源顺序尝试并在结果中标出实际来源；
+// 锁定模式只向锁定来源请求。锁定来源不提供该类内容或请求失败时把 gated 置为真，
+// 在 recovery 里给出可执行的恢复动作，并且不向未授权来源发出任何请求。
+// allowOtherSource 表示玩家已明确授权「仅为这些元数据」临时改用另一来源。
+struct DownloadMetadata {
+    bool ok = false;
+    QByteArray body;
+    DownloadSource source = DownloadSource::Official;
+    bool switched = false;  // 实际来源与锁定/首选来源不同
+    bool gated = false;     // 锁定来源缺项，等待玩家选择恢复方式
+    QString category;
+    DownloadSource preferred = DownloadSource::Official;  // 锁定/首选来源
+    QString attemptedUrl;
+    QString error;
+    QStringList recovery;  // 可直接展示的恢复动作
+};
+DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
+                                  const DownloadSourcePolicy &policy,
+                                  const DownloadJsonFetch &fetch,
+                                  qint64 maxBytes = 64LL * 1024 * 1024,
+                                  bool allowOtherSource = false);
+
+// 一次真实下载请求的组成：公开文件地址、User-Agent 与断点续传需要的 Range。
+// 结构里没有身份凭据字段，下载引擎也不会从别处取凭据；地址自身带凭据时拒绝请求。
+struct DownloadRequestPlan {
+    QUrl url;
+    QByteArray userAgent;
+    QByteArray range;  // 空表示从文件开头取得
+};
+DownloadRequestPlan downloadRequestFor(const QUrl &url, qint64 offset);
+
+// 默认取数实现：用 Qt Network 做 HTTP(S) GET，offset > 0 时发送 Range 请求头。
+// 单独放在 downloadfetch.cpp，只有真实启动器与命令行工具链接它。
+DownloadFetch httpDownloadFetch();
+
+// 一个待下载文件。url 保存官方源地址，实际请求由 downloadFiles 按来源改写。
+struct DownloadItem {
+    QString relativePath;  // 相对下载根的落盘路径，例如 libraries/com/example/a.jar
+    QUrl url;
+    QString sha1;
+    // 发布方声明的 MD5（LiteLoader 历史发行清单只给 MD5）。sha1 与 md5 至少给一个
+    // 才能确认内容标识并允许自动换源；两者同时给出时都要通过校验。
+    QString md5;
+    qint64 size = -1;  // -1 表示来源未声明大小
+    QString category;  // 客户端 / 依赖库 / 资源对象 / ...
+    QString label;     // 可展示的名称，留空时用 relativePath
+};
+
+// 锁定来源缺项时玩家可以选择的恢复方式。Retry 仍使用原锁定来源；
+// LocalFile 采用经 SHA1/大小校验的本地补件；OtherSource 仅为这一项临时换源。
+enum class DownloadRecovery {
+    Retry,
+    LocalFile,
+    OtherSource,
+};
+QString downloadRecoveryKey(DownloadRecovery recovery);
+QString downloadRecoveryName(DownloadRecovery recovery);
+
+// 玩家为某个文件选择的恢复方式。只影响这一个文件，其他文件与之后的安装
+// 继续遵守原来的锁定设置。
+struct DownloadItemRecovery {
+    bool allowOtherSource = false;  // 仅为该文件临时改用另一提供者
+    QString localFile;              // 通过 SHA1/大小校验的本地补件
+};
+
+struct DownloadProgress {
+    bool finished = false;
+    int total = 0;
+    int completed = 0;  // 已处理的项目（复用 + 下载成功）
+    int reused = 0;
+    int downloaded = 0;
+    int recovered = 0;  // 上次中断留下的内容经校验后生效或旧文件被恢复的项目数
+    int local = 0;    // 由玩家提供的本地补件补齐的文件数
+    int paused = 0;   // 锁定来源缺项、等待玩家选择恢复方式的文件数
+    int failed = 0;
+    int switched = 0;  // 实际来源与首选来源不同的文件数
+    int downloadedOfficial = 0;
+    int downloadedBmclapi = 0;
+    qint64 totalBytes = 0;       // 声明大小合计，未声明大小的项目不计入
+    qint64 completedBytes = 0;   // 已完成项目的大小合计
+    qint64 reusableBytes = 0;
+    QString current;             // 最近完成的项目
+    QString currentSource;       // 最近完成项目的实际来源名称
+};
+
+struct DownloadOptions {
+    int concurrency = 4;  // 并发上限，至少 1
+    int retries = 3;      // 单个文件在同一个来源失败后的额外重试次数
+    int retryDelayMs = 200;
+    int rateLimitDelayMs = 600;    // HTTP 429 的退避基数，按尝试次数递增
+    int sourceSwitchDelayMs = 100; // 换到另一来源前的短暂等待
+    bool allowSourceSwitch = true; // 自动模式按文件换源；锁定来源时只允许首选来源
+    // 玩家为单个文件选择的恢复方式，键为 relativePath。恢复只影响这一项：
+    // 其余文件和之后的安装继续遵守原来的锁定设置。
+    QHash<QString, DownloadItemRecovery> recoveries;
+};
+
+enum class DownloadFailureKind {
+    None,
+    Missing,      // 缺包：404 / 文件中不存在
+    Timeout,      // 超时或短暂网络错误
+    RateLimited,  // 429，请求过于频繁
+    Checksum,     // SHA1 或大小校验未通过
+    Incomplete,   // 只取得部分内容
+    Io,           // 本地写入、移动或读取失败
+    Rejected,     // 路径或地址非法
+    Unknown,
+};
+QString downloadFailureKindKey(DownloadFailureKind kind);
+
+// 一个下载项的实际结果。source 是内容真正来自的来源，switched 表示与首选来源不同。
+struct DownloadFileOutcome {
+    QString relativePath;
+    QString label;
+    DownloadSource source = DownloadSource::Official;
+    QString resolvedUrl;  // 实际请求成功的地址；失败时是最后尝试的地址
+    bool reused = false;
+    bool downloaded = false;
+    bool recovered = false;  // 上次中断留下的内容经校验后生效或旧文件被恢复
+    bool local = false;   // 内容来自玩家提供的本地补件，没有向来源请求
+    bool paused = false;  // 锁定来源缺项：停下来等待玩家选择恢复方式
+    bool switched = false;
+    bool identityKnown = false;  // 清单声明了 SHA1 或 MD5，可确认内容标识
+    int attempts = 0;
+    qint64 bytes = 0;
+    DownloadFailureKind failureKind = DownloadFailureKind::None;
+    QString failure;
+    // 暂停项的恢复选择：按当前状态实际可用，不包含无法验证或未授权的动作。
+    QVector<DownloadRecovery> recoveryOptions;
+    QString recoveryHint;  // 可直接展示给玩家的恢复说明
+};
+
+// 实际来源摘要：例如「官方源 7 个，BMCLAPI 1 个，复用 2 个，1 个文件已换源」。
+// local 与 paused 为 0 时保持工单 08 的文本不变。
+QString downloadSourceSummary(int reused, int downloadedOfficial, int downloadedBmclapi,
+                              int switched, int local = 0, int paused = 0);
+
+struct DownloadResult {
+    QString error;       // 整体错误（例如未配置取数实现）
+    QStringList failures;
+    int total = 0;
+    int reused = 0;
+    int downloaded = 0;
+    int recovered = 0;   // 上次中断留下的内容经校验后生效或旧文件被恢复的文件数
+    int local = 0;       // 本地补件补齐的文件数
+    int paused = 0;      // 锁定来源缺项、等待玩家处理的文件数
+    int failed = 0;
+    int switched = 0;
+    int downloadedOfficial = 0;
+    int downloadedBmclapi = 0;
+    qint64 reusedBytes = 0;
+    qint64 downloadedBytes = 0;
+    QVector<DownloadFileOutcome> files;  // 每个有效下载项的实际来源与结果
+
+    bool ok() const { return error.isEmpty() && failures.isEmpty(); }
+    QString sourceSummary() const;
+    // 暂停项摘要：例如「2 个文件已暂停」；没有暂停项时为空。
+    QString pauseSummary() const;
+};
+
+// 校验单个文件的大小、SHA1 与 MD5；sha1/md5 为空时跳过对应校验，size 为负时不核对大小。
+bool fileMatches(const QString &path, const QString &sha1, qint64 size,
+                 const QString &md5 = QString());
+
+// 上次安装被中断时留下的产物：<目标>.part（未完成内容）与 <目标>.old（替换前的旧文件）。
+// 恢复在重新下载前执行：只用能通过校验的内容；旧文件在能确认身份时恢复成目标，
+// 其余残留清理掉。绝不删除唯一可能可用的副本，也不改动其他文件。
+struct DownloadRecoveryOutcome {
+    QString relativePath;
+    bool restored = false;   // 旧文件已恢复成目标
+    bool activated = false;  // 未完成内容已通过校验并生效
+    bool discarded = false;  // 清理了失效残留
+    QString note;            // 可直接展示的说明
+};
+DownloadRecoveryOutcome recoverDownloadTarget(const QString &root, const DownloadItem &item);
+
+// 把已通过校验的暂存文件原子替换成目标文件：已有目标先改名成 .old，新内容就位
+// 后才删除备份；改名失败时恢复原目标。暂存文件与目标不在同一文件系统时先复制到
+// 目标目录再替换，因此不会出现「原目标已删除、新内容没到位」的窗口。
+bool activateStagedFile(const QString &stagedPath, const QString &finalPath,
+                        QString *error = nullptr);
+
+// 按文件下载、校验并落盘到 root：
+// - 已存在且校验通过的文件直接复用；
+// - 中断留下的 <目标>.part 在来源支持 Range 时继续，否则从头重下；
+// - 校验失败的内容不会被发布成目标文件；
+// - 并发数受限，失败项按重试次数重试，最终逐项报告。
+// - 已有目标文件不会在网络取数前被删除：只有通过校验的新内容才会替换它；
+//   下载或校验失败时原文件保持原样（崩溃遗留在 <目标>.old 的恢复属工单 10）。
+// progress 在控制线程中被周期调用（可能为空）。测试通过它观察进度与来源无关的行为。
+DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &root,
+                             const DownloadFetch &fetch, DownloadSource source,
+                             const std::function<void(const DownloadProgress &)> &progress = {},
+                             const DownloadOptions &options = {});
