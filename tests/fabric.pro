@@ -13,3 +13,5 @@ SOURCES += tst_fabric.cpp ../src/loader.cpp ../src/neoforgemeta.cpp ../src/neofo
 HEADERS += ../src/loader.h ../src/legacy.h ../src/catalog.h ../src/install.h ../src/optifinemeta.h ../src/java.h \
            ../src/gameruntime.h ../src/download.h ../src/versionmeta.h ../src/readiness.h \
            ../src/launch.h ../src/zip.h ../src/instances.h ../src/legacy.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

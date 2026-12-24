@@ -1,4 +1,5 @@
 #include "home.h"
+#include "theme.h"
 
 #include "catalogdialog.h"
 #include "import.h"
@@ -13,6 +14,8 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -23,6 +26,7 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QStandardPaths>
+#include <QSaveFile>
 #include <QTimer>
 #include <QtConcurrentRun>
 
@@ -41,11 +45,19 @@ class Landscape : public QWidget {
     }
 };
 
-QLabel *text(const QString &content, const char *style)
+QString badgeStyle(kde_theme::SemanticColor role)
+{
+    return kde_theme::semanticTextStyle(
+        role,
+        QStringLiteral("background:%1;border-radius:6px;font-size:12px;padding:4px 10px;")
+            .arg(QGuiApplication::palette().color(QPalette::AlternateBase).name()));
+}
+
+QLabel *text(const QString &content, const QString &style)
 {
     auto *label = new QLabel(content);
     label->setTextFormat(Qt::PlainText);
-    label->setStyleSheet(QString::fromLatin1(style));
+    label->setStyleSheet(style);
     return label;
 }
 
@@ -60,7 +72,7 @@ QLabel *icon(const char *path, int size)
 QLineEdit *pathField(QVBoxLayout *layout, const char *art, const QString &caption,
                      const QString &placeholder, QPushButton *browse, QWidget *prefix = nullptr)
 {
-    auto *label = text(caption, "color:#edf5f4;font-size:15px;font-weight:600;");
+    auto *label = text(caption, kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:15px;font-weight:600;"));
     auto *head = new QHBoxLayout;
     head->setSpacing(9);
     head->addWidget(icon(art, 20));
@@ -126,46 +138,19 @@ Home::Home()
     readinessCheck = [](const QString &gamePath, const QString &javaPath) {
         return checkLocalGame(gamePath, javaPath);
     };
-    setStyleSheet(R"(
-        QWidget#home { background: #101718; }
-        QLineEdit { color: #e2efeb; background: #182224; border: 1px solid #324244;
-                    border-radius: 9px; padding: 0 14px; font-size: 14px;
-                    selection-background-color: #276952; placeholder-text-color: #8aa09f; }
-        QLineEdit:focus { border-color: #64dcb3; }
-        QComboBox { color: #e2efeb; background: #182224; border: 1px solid #324244;
-                    border-radius: 9px; padding: 0 12px; font-size: 14px; }
-        QComboBox:focus { border-color: #64dcb3; }
-        QComboBox::drop-down { border: none; width: 26px; }
-        QComboBox::down-arrow { image: url(:/chevron.svg); width: 14px; height: 14px; }
-        QComboBox QAbstractItemView { color: #e2efeb; background: #182224;
-                                      border: 1px solid #324244; outline: none;
-                                      selection-background-color: #276952; }
-        QPushButton { color: #ecf5f3; font-size: 14px; font-weight: 500;
-                      background: #243133; border: 1px solid #3a4b4d; border-radius: 9px; }
-        QPushButton:hover { background: #304344; }
-        QPushButton:focus { border-color: #70e8bb; }
-        QPushButton:pressed { background: #1f3032; }
-        QPushButton:disabled, QLineEdit:disabled { color: #809290; }
-        QPushButton#check { color: #092b25; font-size: 15px; font-weight: 600;
-                            background: #6be1b1; border: 2px solid transparent; }
-        QPushButton#check:focus { border-color: #dbfff2; }
-        QPushButton#check:hover { background: #8cebc7; }
-        QPushButton#check:pressed { background: #4ac499; }
-        QPushButton#details { border: none; background: transparent; color: #81e4be; }
-        QPushButton#details:hover, QPushButton#details:focus { text-decoration: underline; }
-    )");
+    setStyleSheet(kde_theme::paletteStyleSheet(palette()));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(34, 24, 34, 26);
     layout->setSpacing(0);
     auto *head = new QHBoxLayout;
     head->setSpacing(11);
     head->addWidget(icon(":/mountain.svg", 34));
-    head->addWidget(text("本地游戏", "color:#f2f7f6; font-size:20px; font-weight:650;"));
+    head->addWidget(text("本地游戏", kde_theme::paletteTextStyle(QPalette::WindowText, " font-size:20px; font-weight:650;")));
     head->addSpacing(4);
-    head->addWidget(text("Minecraft Java 版", "color:#92a7a6; border-left:1px solid #384848; padding-left:15px; font-size:14px;"));
+    head->addWidget(text("Minecraft Java 版", kde_theme::paletteTextStyle(QPalette::Mid, QStringLiteral(" border-left:1px solid %1; padding-left:15px; font-size:14px;").arg(palette().color(QPalette::Mid).name()))));
     head->addStretch();
     head->addWidget(icon(":/shield.svg", 17));
-    head->addWidget(text("离线只读", "color:#afc1c0; font-size:13px;"));
+    head->addWidget(text("离线只读", kde_theme::paletteTextStyle(QPalette::Mid, " font-size:13px;")));
     head->addSpacing(14);
     installGame = new QPushButton("安装");
     installGame->setObjectName("install-game");
@@ -191,9 +176,9 @@ Home::Home()
     intro->setSpacing(0);
     badge = text({}, "");
     badge->setObjectName("badge");
-    title = text({}, "color:#f2fbf9; font-size:30px; font-weight:700;");
+    title = text({}, kde_theme::paletteTextStyle(QPalette::WindowText, " font-size:30px; font-weight:700;"));
     title->setObjectName("title");
-    description = text({}, "color:#c6dcd9; font-size:14px;");
+    description = text({}, kde_theme::paletteTextStyle(QPalette::WindowText, " font-size:14px;"));
     description->setObjectName("description");
     intro->addStretch();
     intro->addWidget(badge, 0, Qt::AlignLeft);
@@ -227,13 +212,19 @@ Home::Home()
     microsoftSignIn->setObjectName("microsoft-sign-in");
     microsoftSignIn->setMinimumHeight(44);
     microsoftSignIn->setToolTip("用系统浏览器登录微软账号；登录后以该在线身份启动");
+    signOutMicrosoft = new QPushButton("退出登录");
+    signOutMicrosoft->setObjectName("microsoft-sign-out");
+    signOutMicrosoft->setMinimumHeight(44);
+    signOutMicrosoft->setToolTip("删除当前微软账号在本机保存的登录凭据");
+    signOutMicrosoft->hide();
     auto *microsoftRow = new QHBoxLayout;
     microsoftRow->setSpacing(12);
     microsoftRow->addStretch(1);
+    microsoftRow->addWidget(signOutMicrosoft);
     microsoftRow->addWidget(microsoftSignIn);
     layout->addLayout(microsoftRow);
     layout->addSpacing(19);
-    auto *instanceCaption = text("游戏实例", "color:#edf5f4;font-size:15px;font-weight:600;");
+    auto *instanceCaption = text("游戏实例", kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:15px;font-weight:600;"));
     auto *instanceHead = new QHBoxLayout;
     instanceHead->setSpacing(9);
     instanceHead->addWidget(icon(":/folder.svg", 20));
@@ -272,7 +263,7 @@ Home::Home()
     layout->addSpacing(10);
     // 实例级 Java：手动选择的运行时经校验后只指定给所选实例，界面显示实际生效的
     // 版本与架构；指定的运行时不可用时在这里和启动前说明原因并给出兼容选择。
-    instanceJava = text({}, "color:#9fb4b2; font-size:13px;");
+    instanceJava = text({}, kde_theme::paletteTextStyle(QPalette::Mid, " font-size:13px;"));
     instanceJava->setObjectName("instanceJava");
     instanceJava->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     instanceJava->setWordWrap(true);
@@ -295,7 +286,7 @@ Home::Home()
     auto *windowHead = new QHBoxLayout;
     windowHead->setSpacing(9);
     windowHead->addWidget(icon(":/shield.svg", 20));
-    windowHead->addWidget(text("窗口行为", "color:#edf5f4;font-size:15px;font-weight:600;"));
+    windowHead->addWidget(text("窗口行为", kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:15px;font-weight:600;")));
     layout->addLayout(windowHead);
     layout->addSpacing(10);
     windowPreference = new QComboBox;
@@ -313,7 +304,7 @@ Home::Home()
     auto *sourceHead = new QHBoxLayout;
     sourceHead->setSpacing(9);
     sourceHead->addWidget(icon(":/shield.svg", 20));
-    sourceHead->addWidget(text("下载源", "color:#edf5f4;font-size:15px;font-weight:600;"));
+    sourceHead->addWidget(text("下载源", kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:15px;font-weight:600;")));
     layout->addLayout(sourceHead);
     layout->addSpacing(10);
     sourceMode = new QComboBox;
@@ -328,12 +319,12 @@ Home::Home()
     layout->addSpacing(26);
     auto *rule = new QWidget;
     rule->setFixedHeight(1);
-    rule->setStyleSheet("background:#293739;");
+    rule->setStyleSheet(QStringLiteral("background:%1;").arg(palette().color(QPalette::Mid).name()));
     layout->addWidget(rule);
     layout->addSpacing(20);
     auto *footer = new QHBoxLayout;
     footer->setSpacing(12);
-    hint = text({}, "color:#a7bcbb; font-size:13px;");
+    hint = text({}, kde_theme::paletteTextStyle(QPalette::Mid, " font-size:13px;"));
     hint->setObjectName("hint");
     hint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     hint->setWordWrap(true);
@@ -345,6 +336,10 @@ Home::Home()
     details = new QPushButton("查看详情");
     details->setObjectName("details");
     details->setMinimumSize(76, 38);
+    rerunOnboarding = new QPushButton("重新引导");
+    rerunOnboarding->setObjectName("rerun-onboarding");
+    rerunOnboarding->setMinimumSize(76, 38);
+    rerunOnboarding->setToolTip("重新打开首次运行引导，调整 Java、外观、下载源与代理或登录账号");
     check = new QPushButton;
     check->setObjectName("check");
     check->setMinimumSize(154, 46);
@@ -355,6 +350,7 @@ Home::Home()
     footer->addWidget(hint, 1);
     footer->addWidget(copyReport);
     footer->addWidget(details);
+    footer->addWidget(rerunOnboarding);
     footer->addWidget(check);
     footer->addWidget(launch);
     layout->addLayout(footer);
@@ -362,13 +358,15 @@ Home::Home()
     connect(installGame, &QPushButton::clicked, this, &Home::openCatalog);
     for (auto *button : {browseGame, browseJava, check, details, launch, saveAccount, copyReport,
                          newInstance, importInstanceButton, deleteInstance, installGame,
-                         microsoftSignIn, assignJava, followCheck, addModsButton})
+                         microsoftSignIn, signOutMicrosoft, rerunOnboarding, assignJava,
+                         followCheck, addModsButton})
         button->setCursor(Qt::PointingHandCursor);
     connect(browseGame, &QPushButton::clicked, this, &Home::selectGame);
     connect(browseJava, &QPushButton::clicked, this, &Home::selectJava);
     connect(browseCatalog, &QPushButton::clicked, this, &Home::openCatalog);
     connect(saveAccount, &QPushButton::clicked, this, &Home::savePlayer);
     connect(microsoftSignIn, &QPushButton::clicked, this, &Home::startMicrosoftSignIn);
+    connect(signOutMicrosoft, &QPushButton::clicked, this, &Home::signOutMicrosoftAccount);
     connect(account, &QComboBox::currentIndexChanged, this, &Home::chooseAccount);
     connect(windowPreference, &QComboBox::currentIndexChanged, this, &Home::chooseWindowPreference);
     connect(sourceMode, &QComboBox::currentIndexChanged, this, &Home::chooseSourceMode);
@@ -381,6 +379,9 @@ Home::Home()
     connect(assignJava, &QPushButton::clicked, this, &Home::assignSelectedInstanceJava);
     connect(followCheck, &QPushButton::clicked, this, &Home::followCheckedJava);
     connect(details, &QPushButton::clicked, this, &Home::showIssues);
+    connect(rerunOnboarding, &QPushButton::clicked, this, [this] {
+        if (onboardingLauncher) onboardingLauncher();
+    });
     connect(check, &QPushButton::clicked, this, &Home::startCheck);
     connect(launch, &QPushButton::clicked, this, &Home::launchGame);
     connect(&launcher, &GameLauncher::phaseChanged, this, &Home::showPhase);
@@ -389,6 +390,8 @@ Home::Home()
             &Home::versionRefreshFinished);
     connect(&microsoftWatcher, &QFutureWatcher<MicrosoftAuthResult>::finished, this,
             &Home::microsoftSignInFinished);
+    connect(&refreshWatcher, &QFutureWatcher<MicrosoftAuthResult>::finished, this,
+            &Home::microsoftRefreshFinished);
     connect(&launchWatcher, &QFutureWatcher<LaunchPreparation>::finished, this,
             &Home::launchPreparationFinished);
     // 登录对象由后台任务共享持有：窗口关闭后任务仍能安全收尾，但界面更新只在
@@ -438,6 +441,14 @@ Home::Home()
     resetReport();
     restoreLastSelection();
     refreshInstanceJava();
+    // 真实启动器才启用凭据持久化；自动化测试不触碰开发者的系统凭据库。
+    if (microsoftSetup.enableCredentialPersistence) {
+        microsoftAuth->setConfig(microsoftSetup.config);
+        microsoftAuth->setHttp(microsoftSetup.http);
+        microsoftAuth->setBrowser(microsoftSetup.browser);
+        microsoftAuth->setCallbackFactory(microsoftSetup.callback);
+        restoreMicrosoftAccounts();
+    }
 }
 
 Home::~Home()
@@ -499,6 +510,18 @@ void Home::setWindowIntentHandler(std::function<void(WindowIntent)> handler)
     windowIntentHandler = std::move(handler);
 }
 
+void Home::setOnboardingLauncher(std::function<void()> launcher)
+{
+    onboardingLauncher = std::move(launcher);
+}
+
+void Home::reloadExternalSettings()
+{
+    sourceSettings.load();
+    populateSourceModes();
+    if (microsoftSetup.enableCredentialPersistence) restoreMicrosoftAccounts();
+}
+
 void Home::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
@@ -543,6 +566,113 @@ void Home::setLaunchPreparation(LaunchPrepare prepare)
 QString Home::microsoftAccountKey(const QString &uuid)
 {
     return QStringLiteral("msa:") + uuid;
+}
+
+QString Home::loadCredentialSelection() const
+{
+    QFile file(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+               + QStringLiteral("/msa-selection.json"));
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const auto doc = QJsonDocument::fromJson(file.readAll());
+    return doc.isObject() ? doc.object().value(QStringLiteral("selected")).toString()
+                          : QString();
+}
+
+void Home::saveCredentialSelection()
+{
+    if (!microsoftSetup.enableCredentialPersistence) return;
+    const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    QSaveFile file(dir + QStringLiteral("/msa-selection.json"));
+    if (!file.open(QIODevice::WriteOnly)) return;
+    const auto body = QJsonDocument(QJsonObject{{QStringLiteral("selected"),
+                                                 selectedMicrosoftKey}})
+                          .toJson(QJsonDocument::Compact);
+    if (file.write(body) != body.size() || !file.commit()) file.cancelWriting();
+}
+
+void Home::restoreMicrosoftAccounts()
+{
+    if (!microsoftSetup.enableCredentialPersistence || !microsoftSetup.config.configured()) return;
+    QString error;
+    QVector<StoredMicrosoftAccount> stored;
+    if (!credentialStore.loadAccounts(&stored, &error)) {
+        hint->setText(QStringLiteral("无法读取已保存的微软登录凭据：%1").arg(error));
+        return;
+    }
+    microsoftAccounts = stored;
+    selectedMicrosoftKey = loadCredentialSelection();
+    if (selectedMicrosoftKey.isEmpty() && !microsoftAccounts.isEmpty())
+        selectedMicrosoftKey = microsoftAccounts.first().key;
+    populateAccounts(selectedMicrosoftKey.isEmpty()
+                         ? accounts.selected().uuid
+                         : microsoftAccountKey(selectedMicrosoftKey));
+    if (microsoftAccounts.isEmpty()) return;
+    QString refreshToken;
+    for (const auto &saved : microsoftAccounts) {
+        if (saved.key == selectedMicrosoftKey) {
+            refreshToken = saved.refreshToken;
+            break;
+        }
+    }
+    if (refreshToken.isEmpty()) return;
+    // 启动时静默刷新；失败时保留账号并要求重新登录，不自动改用离线身份。
+    const auto auth = microsoftAuth;
+    refreshWatcher.setFuture(
+        QtConcurrent::run([auth, refreshToken] { return auth->refresh(refreshToken); }));
+}
+
+void Home::microsoftRefreshFinished()
+{
+    const auto result = refreshWatcher.result();
+    if (result.ok()) {
+        for (auto &saved : microsoftAccounts) {
+            if (saved.key == selectedMicrosoftKey || saved.uuid == result.identity.uuid) {
+                saved.key = result.identity.uuid;
+                saved.name = result.identity.name;
+                saved.uuid = result.identity.uuid;
+                saved.xuid = result.identity.xuid;
+                saved.refreshToken = result.identity.refreshToken;
+                saved.updatedAt = QDateTime::currentDateTime();
+                selectedMicrosoftKey = saved.key;
+                break;
+            }
+        }
+        microsoftIdentity = result.identity;
+        microsoftChosen = true;
+        saveCredentialSelection();
+        QString error;
+        credentialStore.saveAccounts(microsoftAccounts, &error);
+        populateAccounts(microsoftAccountKey(microsoftIdentity.uuid));
+        hint->setText(elideLine(QStringLiteral(
+            "已自动恢复微软账号 %1 的登录状态（凭据保护：%2）。")
+                                    .arg(microsoftIdentity.name, credentialStore.protectionLevel())));
+        return;
+    }
+    microsoftChosen = false;
+    microsoftIdentity = MicrosoftIdentity{};
+    populateAccounts(accounts.selected().uuid);
+    showMicrosoftFailure(result);
+}
+
+void Home::signOutMicrosoftAccount()
+{
+    if (!microsoftChosen || !microsoftIdentity.isValid()) return;
+    const auto key = microsoftIdentity.uuid;
+    QVector<StoredMicrosoftAccount> remaining;
+    for (const auto &saved : microsoftAccounts) {
+        if (saved.key != key) remaining.append(saved);
+    }
+    microsoftAccounts = remaining;
+    QString error;
+    credentialStore.removeAccount(key, &error);
+    microsoftIdentity = MicrosoftIdentity{};
+    microsoftChosen = false;
+    selectedMicrosoftKey = microsoftAccounts.isEmpty() ? QString()
+                                                                     : microsoftAccounts.first().key;
+    saveCredentialSelection();
+    populateAccounts(accounts.selected().uuid);
+    hint->setText(QStringLiteral("已退出微软账号并删除本机保存的登录凭据；当前回到离线账号。"));
 }
 
 void Home::startMicrosoftSignIn()
@@ -597,6 +727,32 @@ void Home::microsoftSignInFinished()
         // 登录成功：记住这次会话的在线身份并自动选中它。
         microsoftIdentity = result.identity;
         microsoftChosen = true;
+        if (microsoftSetup.enableCredentialPersistence) {
+            StoredMicrosoftAccount stored;
+            stored.key = result.identity.uuid;
+            stored.name = result.identity.name;
+            stored.uuid = result.identity.uuid;
+            stored.xuid = result.identity.xuid;
+            stored.refreshToken = result.identity.refreshToken;
+            stored.updatedAt = QDateTime::currentDateTime();
+            QString error;
+            if (credentialStore.upsertAccount(stored, &error)) {
+                bool found = false;
+                for (auto &existing : microsoftAccounts) {
+                    if (existing.key == stored.key) {
+                        existing = stored;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) microsoftAccounts.append(stored);
+                selectedMicrosoftKey = stored.key;
+                saveCredentialSelection();
+            } else {
+                hint->setText(QStringLiteral(
+                    "微软登录成功，但登录凭据未能持久化（%1）；重启后需要重新登录。").arg(error));
+            }
+        }
         populateAccounts(microsoftAccountKey(microsoftIdentity.uuid));
         updateIdentityEditing();
         setBadge(QStringLiteral("微软账号已登录"), false);
@@ -639,6 +795,7 @@ void Home::showMicrosoftFailure(const MicrosoftAuthResult &result)
 void Home::updateIdentityEditing()
 {
     const bool online = microsoftChosen && microsoftIdentity.isValid();
+    signOutMicrosoft->setVisible(online && microsoftSetup.enableCredentialPersistence);
     // 在线身份由微软账号决定，不能被当作离线玩家名保存或编辑。
     player->setReadOnly(online);
     saveAccount->setEnabled(!online);
@@ -873,8 +1030,8 @@ void Home::resetReport()
 void Home::setBadge(const QString &text, bool needsAttention)
 {
     badge->setStyleSheet(needsAttention
-        ? "background:#473c30;color:#ffce90;border-radius:6px;font-size:12px;padding:4px 10px;"
-        : "background:#234641;color:#8cecc5;border-radius:6px;font-size:12px;padding:4px 10px;");
+        ? badgeStyle(kde_theme::SemanticColor::Warning)
+        : badgeStyle(kde_theme::SemanticColor::Success));
     badge->setText(text);
 }
 
@@ -1062,7 +1219,7 @@ void Home::showIssues()
     cancelPendingLaunch();
     QDialog dialog(this);
     dialog.setWindowTitle("检查详情");
-    dialog.setStyleSheet("QDialog {background:#101718;} QPlainTextEdit {background:#182224;color:#edf5f4;border:1px solid #324244;padding:10px;} QPushButton {min-width:80px;min-height:34px;}");
+    dialog.setStyleSheet(kde_theme::paletteStyleSheet(QGuiApplication::palette()) + QStringLiteral(" QPushButton {min-width:80px;min-height:34px;}"));
     dialog.resize(620, 330);
     auto *layout = new QVBoxLayout(&dialog);
     auto *report = new QPlainTextEdit;
@@ -1542,12 +1699,22 @@ void Home::populateAccounts(const QString &selection)
     const QSignalBlocker block(account);
     account->clear();
     int chosen = -1;
-    // 已登录的微软身份作为单独一项列在离线账号之前，选择项用 "msa:" 前缀区分。
-    // 它只属于本次会话，不写入 accounts.json，重启后仍恢复上次保存的离线账号。
+    // 已登录的微软账号列在离线账号之前，选择项用 "msa:" 前缀区分；
+    // 在线身份保存在加密凭据库中，与 accounts.json 的离线账号分开管理。
     if (microsoftIdentity.isValid()) {
-        const auto key = microsoftAccountKey(microsoftIdentity.uuid);
-        account->addItem(QStringLiteral("%1（微软账号）").arg(microsoftIdentity.name), key);
-        if (key == selection) chosen = 0;
+        if (microsoftAccounts.isEmpty()) {
+            // 会话级登录（未启用持久化，例如自动化测试）：仍把当前在线身份显示出来。
+            const auto key = microsoftAccountKey(microsoftIdentity.uuid);
+            account->addItem(QStringLiteral("%1（微软账号）").arg(microsoftIdentity.name), key);
+            if (key == selection) chosen = 0;
+        } else {
+            for (const auto &saved : microsoftAccounts) {
+                const auto key = microsoftAccountKey(saved.key);
+                account->addItem(QStringLiteral("%1（微软账号）").arg(saved.name), key);
+                if (key == selection) chosen = account->count() - 1;
+            }
+        }
+        if (chosen < 0 && !microsoftAccounts.isEmpty()) chosen = 0;
     }
     const auto saved = accounts.accounts();
     for (int index = 0; index < saved.size(); ++index) {
@@ -1576,7 +1743,43 @@ void Home::chooseAccount(int index)
     cancelPendingLaunch();
     const auto key = account->itemData(index).toString();
     if (key.startsWith(QStringLiteral("msa:"))) {
-        if (!microsoftIdentity.isValid()) return;
+        if (microsoftAccounts.isEmpty() && microsoftIdentity.isValid()
+            && key == microsoftAccountKey(microsoftIdentity.uuid)) {
+            microsoftChosen = true;
+            player->setText(microsoftIdentity.name);
+            updateIdentityEditing();
+            hint->setText(elideLine(QStringLiteral(
+                "已切换到微软账号 %1；将以这个在线身份启动游戏。").arg(microsoftIdentity.name)));
+            return;
+        }
+        const auto uuid = key.mid(4);
+        const StoredMicrosoftAccount *chosenAccount = nullptr;
+        for (const auto &saved : microsoftAccounts) {
+            if (saved.key == uuid) {
+                chosenAccount = &saved;
+                break;
+            }
+        }
+        if (!chosenAccount) return;
+        if (microsoftIdentity.uuid != uuid) {
+            // 只有当前会话已刷新的身份能直接切换；其他已保存账号需要静默刷新。
+            microsoftIdentity = MicrosoftIdentity{};
+            microsoftIdentity.name = chosenAccount->name;
+            microsoftIdentity.uuid = chosenAccount->uuid;
+            microsoftIdentity.xuid = chosenAccount->xuid;
+            microsoftIdentity.refreshToken = chosenAccount->refreshToken;
+            if (microsoftSetup.enableCredentialPersistence && !chosenAccount->refreshToken.isEmpty()) {
+                selectedMicrosoftKey = uuid;
+                saveCredentialSelection();
+                const auto auth = microsoftAuth;
+                const auto token = chosenAccount->refreshToken;
+                refreshWatcher.setFuture(
+                    QtConcurrent::run([auth, token] { return auth->refresh(token); }));
+                return;
+            }
+        }
+        selectedMicrosoftKey = uuid;
+        saveCredentialSelection();
         microsoftChosen = true;
         player->setText(microsoftIdentity.name);
         updateIdentityEditing();

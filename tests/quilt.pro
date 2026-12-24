@@ -15,3 +15,5 @@ HEADERS += ../src/quiltmeta.cpp ../src/loader.h ../src/legacy.h ../src/catalog.h
            ../src/java.h ../src/gameruntime.h ../src/download.h ../src/versionmeta.h \
            ../src/readiness.h ../src/launch.h ../src/zip.h ../src/instances.h \
            ../src/legacy.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

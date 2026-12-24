@@ -11,3 +11,6 @@ SOURCES += tst_importzip.cpp ../src/import.cpp ../src/instances.cpp ../src/versi
     ../src/catalog.cpp ../src/catalogfetch.cpp ../src/downloadfetch.cpp ../src/gameruntime.cpp ../src/optifineinstall.cpp ../src/optifinecompat.cpp
 HEADERS += ../src/gameruntime.h ../src/import.h ../src/instances.h ../src/versionmeta.h ../src/zip.h ../src/legacy.h ../src/loader.h ../src/forgemeta.h ../src/forgeinstall.h ../src/neoforgemeta.h ../src/neoforgeinstall.h \
     ../src/launch.h ../src/install.h ../src/optifinemeta.h ../src/download.h ../src/java.h ../src/catalog.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h
+SOURCES += ../src/downloadsupport.cpp
+SOURCES += ../src/downloadsupportnet.cpp
+SOURCES += ../src/theme.cpp

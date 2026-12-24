@@ -14,3 +14,5 @@ SOURCES += tst_neoforge.cpp ../src/forgemeta.cpp ../src/forgeinstall.cpp \
 HEADERS += ../src/forgemeta.h ../src/forgeinstall.h ../src/neoforgemeta.h \
            ../src/neoforgeinstall.h ../src/download.h ../src/java.h \
            ../src/versionmeta.h ../src/loader.h ../src/legacy.h ../src/optifinemeta.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

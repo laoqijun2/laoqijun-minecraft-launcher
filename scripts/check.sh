@@ -31,6 +31,9 @@ run_suite gameruntime tests/gameruntime.pro tst_gameruntime
 run_suite catalog tests/catalog.pro tst_catalog
 run_suite launch tests/launch.pro tst_launch
 run_suite download tests/download.pro tst_download
+run_suite downloadsupport tests/downloadsupport.pro tst_downloadsupport
+run_suite chunked tests/chunked.pro tst_chunked
+run_suite credentials tests/credentials.pro tst_credentials
 run_suite java tests/java.pro tst_java
 run_suite install tests/install.pro tst_install
 run_suite zip tests/zip.pro tst_zip

@@ -58,8 +58,9 @@ struct MicrosoftAppConfig {
     QStringList scopes{QStringLiteral("XboxLive.signin"), QStringLiteral("offline_access")};
 
     bool configured() const { return !clientId.trimmed().isEmpty(); }
-    // 环境变量：LAUNCHER_MS_CLIENT_ID、LAUNCHER_MS_TENANT。未设置时 clientId 为空，
-    // 启动器会说明缺少接入配置而不是尝试登录。启动器不内置任何第三方 Client ID。
+    // 本机未跟踪文件 src/auth_local.h 提供项目自己的 Client ID（见
+    // scripts/setup-local-client-id.sh），LAUNCHER_MS_CLIENT_ID 与 LAUNCHER_MS_TENANT
+    // 可覆盖；两者都缺失时 clientId 为空，启动器说明缺少接入配置而不发请求。
     static MicrosoftAppConfig fromEnvironment();
 };
 
@@ -80,6 +81,7 @@ struct MicrosoftIdentity {
     QString uuid;
     QString accessToken;
     QString xuid;
+    QString refreshToken;  // 敏感凭据：只在内存与加密持久化载荷中出现，绝不写入日志或界面
 
     bool isValid() const
     {
@@ -173,6 +175,10 @@ public:
     // 同步执行一次完整登录。失败时 identity 为空，reason 与 suggestion 可直接展示。
     MicrosoftAuthResult signIn(MicrosoftAuthMode mode = MicrosoftAuthMode::Auto);
 
+    // 用保存的刷新令牌静默换取新的在线身份（刷新令牌可能轮换）。
+    // 失败时保留原账号并要求重新登录，绝不自动改用离线身份。
+    MicrosoftAuthResult refresh(const QString &refreshToken);
+
     // 清除上一次的取消状态。界面在启动新的后台登录前调用，
     // 这样在后台线程真正开始之前点击「取消登录」也不会被忽略。
     void resetCancellation();
@@ -217,4 +223,5 @@ private:
     QString failureReason;
     QString failureSuggestion;
     bool callbackUnavailable = false;
+    QString pendingRefreshToken;
 };

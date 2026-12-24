@@ -2,5 +2,8 @@
 /.qmake.stash
 *.pro.user*
 
+# 本机微软应用接入配置（不随公开仓库分发）
+/src/auth_local.h
+
 __pycache__/
 *.pyc

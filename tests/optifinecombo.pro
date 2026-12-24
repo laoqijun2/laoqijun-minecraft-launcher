@@ -17,3 +17,5 @@ HEADERS += ../src/install.h ../src/java.h ../src/gameruntime.h ../src/download.h
            ../src/forgemeta.h ../src/forgeinstall.h ../src/legacy.h \
            ../src/optifinemeta.h ../src/optifineinstall.h ../src/optifinecompat.h \
            ../src/optifineprocess.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

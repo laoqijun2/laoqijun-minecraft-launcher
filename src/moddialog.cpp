@@ -1,4 +1,5 @@
 #include "moddialog.h"
+#include "theme.h"
 
 #include <QCloseEvent>
 #include <QDir>
@@ -63,7 +64,7 @@ ModDependencyDialog::ModDependencyDialog(const ModDependencySetup &setup,
     targetLabel = new QLabel(this);
     targetLabel->setObjectName(QStringLiteral("modTarget"));
     targetLabel->setWordWrap(true);
-    targetLabel->setStyleSheet(QStringLiteral("color:#5b6b6b;"));
+    targetLabel->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, ""));
     layout->addWidget(targetLabel);
 
     auto *modHeader = new QHBoxLayout;
@@ -318,8 +319,8 @@ void ModDependencyDialog::updateView()
 void ModDependencyDialog::setStatus(const QString &text, bool attention)
 {
     status->setText(text);
-    status->setStyleSheet(attention ? QStringLiteral("color:#a33a2a;")
-                                    : QStringLiteral("color:#4b5d5c;"));
+    status->setStyleSheet(attention ? kde_theme::semanticTextStyle(kde_theme::SemanticColor::Error, "")
+                                    : kde_theme::paletteTextStyle(QPalette::Mid, ""));
 }
 
 void ModDependencyDialog::reject()

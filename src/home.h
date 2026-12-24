@@ -2,6 +2,7 @@
 
 #include "accounts.h"
 #include "auth.h"
+#include "credentials.h"
 #include "catalog.h"
 #include "instances.h"
 #include "import.h"
@@ -27,6 +28,8 @@ struct MicrosoftAuthSetup {
     AuthHttp http;
     AuthBrowser browser;
     AuthCallbackFactory callback;
+    // 真实启动器启用；自动化测试默认关闭，避免读取或写入开发者的真实凭据库。
+    bool enableCredentialPersistence = false;
 };
 
 class Home : public QWidget {
@@ -64,6 +67,11 @@ public:
     // 微软登录接缝：与首页「登录微软账号」共用同一个应用入口。
     void setMicrosoftAuthSetup(const MicrosoftAuthSetup &setup);
 
+    // 重新打开首次运行引导的入口（主程序注入；测试可保持为空）。
+    void setOnboardingLauncher(std::function<void()> launcher);
+    // 引导或外部设置更新后重新载入下载源与凭据状态。
+    void reloadExternalSettings();
+
     // 启动准备接缝：默认在后台线程运行 prepareLaunch()；测试可注入可控延迟或失败，
     // 用来确定性地观察准备期间界面仍可操作、取消/关闭与错误路径。
     void setLaunchPreparation(LaunchPrepare prepare);
@@ -75,6 +83,11 @@ public:
 private:
     void startMicrosoftSignIn();
     void microsoftSignInFinished();
+    void restoreMicrosoftAccounts();
+    void microsoftRefreshFinished();
+    void signOutMicrosoftAccount();
+    void saveCredentialSelection();
+    QString loadCredentialSelection() const;
     void showMicrosoftFailure(const MicrosoftAuthResult &result);
     void updateIdentityEditing();
     static QString microsoftAccountKey(const QString &uuid);
@@ -155,6 +168,8 @@ private:
     QLineEdit *player;
     QPushButton *saveAccount;
     QPushButton *microsoftSignIn;
+    QPushButton *signOutMicrosoft;
+    QPushButton *rerunOnboarding;
     QComboBox *instance;
     QPushButton *newInstance;
     QPushButton *importInstanceButton;
@@ -166,6 +181,7 @@ private:
     QFutureWatcher<Readiness> watcher;
     QFutureWatcher<Catalog> versionWatcher;
     QFutureWatcher<MicrosoftAuthResult> microsoftWatcher;
+    QFutureWatcher<MicrosoftAuthResult> refreshWatcher;
     QFutureWatcher<LaunchPreparation> launchWatcher;
     ReadinessCheck readinessCheck;
     LaunchPrepare launchPrepare;
@@ -180,12 +196,16 @@ private:
     // 窗口析构不必等待它（避免与界面线程互相等待）。
     std::shared_ptr<MicrosoftAuth> microsoftAuth;
     MicrosoftIdentity microsoftIdentity;
+    CredentialStore credentialStore;
+    QVector<StoredMicrosoftAccount> microsoftAccounts;
+    QString selectedMicrosoftKey;
     AccountStore accounts;
     InstanceStore instances;
     WindowSettings windowSettings;
     WindowPolicy windowPolicy;
     SourcePreferenceStore sourceSettings;
     std::function<void(WindowIntent)> windowIntentHandler;
+    std::function<void()> onboardingLauncher;
     Readiness report;
     QString lastCheckedJava;  // 最近一次检查通过的 Java，用于给出兼容选择
     QString importNotice;

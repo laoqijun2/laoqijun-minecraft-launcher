@@ -698,6 +698,49 @@ private slots:
             QVERIFY(msauth::officialHosts().contains(url.host()));
         }
     }
+
+    void signInExposesRefreshTokenForPersistence()
+    {
+        FakeEnvironment env;
+        MicrosoftAuth auth;
+        auth.setConfig(env.config);
+        auth.setHttp(env.http());
+        auth.setBrowser(env.browser());
+        auth.setCallbackFactory(env.callbackFactory());
+        const auto result = auth.signIn();
+        QVERIFY(result.ok());
+        QCOMPARE(result.identity.refreshToken, QStringLiteral("fake-refresh-token"));
+    }
+
+    void refreshTokenSilentlyRestoresIdentity()
+    {
+        FakeEnvironment env;
+        MicrosoftAuth auth;
+        auth.setConfig(env.config);
+        auth.setHttp(env.http());
+        const auto result = auth.refresh(QStringLiteral("saved-refresh-token"));
+        QVERIFY2(result.ok(), qPrintable(result.reason));
+        QCOMPARE(result.identity.name, env.profileName);
+        QCOMPARE(result.identity.refreshToken, QStringLiteral("fake-refresh-token"));
+        const auto recorded = env.recorded();
+        QVERIFY(!recorded.isEmpty());
+        QVERIFY(recorded.first().body.contains("grant_type=refresh_token"));
+        QVERIFY(recorded.first().body.contains("saved-refresh-token"));
+        QVERIFY(recorded.first().url.host() == QStringLiteral("login.microsoftonline.com"));
+    }
+
+    void refreshFailureRequiresReloginWithoutOfflineFallback()
+    {
+        FakeEnvironment env;
+        env.networkFailure = true;
+        MicrosoftAuth auth;
+        auth.setConfig(env.config);
+        auth.setHttp(env.http());
+        const auto result = auth.refresh(QStringLiteral("saved-refresh-token"));
+        QVERIFY(!result.ok());
+        QVERIFY(result.identity.accessToken.isEmpty());
+        QVERIFY(result.reason.contains(QStringLiteral("重新登录")) || result.suggestion.contains(QStringLiteral("重新登录")));
+    }
 };
 
 QTEST_GUILESS_MAIN(AuthTests)

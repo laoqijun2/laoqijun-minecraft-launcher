@@ -1,4 +1,5 @@
 #include "import.h"
+#include "theme.h"
 
 #include "install.h"
 #include "versionmeta.h"
@@ -1586,43 +1587,12 @@ ImportDialog::ImportDialog(InstanceStore *store, const QString &javaExecutable,
     setObjectName("importDialog");
     setWindowTitle(QStringLiteral("导入本地游戏"));
     resize(760, 620);
-    setStyleSheet(R"(
-        QDialog { background: #101718; }
-        QLabel { color: #c6dcd9; font-size: 14px; }
-        QLineEdit { color: #e2efeb; background: #182224; border: 1px solid #324244;
-                    border-radius: 9px; padding: 0 14px; font-size: 14px;
-                    selection-background-color: #276952; placeholder-text-color: #8aa09f;
-                    min-height: 40px; }
-        QLineEdit:focus { border-color: #64dcb3; }
-        QComboBox { color: #e2efeb; background: #182224; border: 1px solid #324244;
-                    border-radius: 9px; padding: 0 12px; font-size: 14px; min-height: 40px; }
-        QComboBox:focus { border-color: #64dcb3; }
-        QComboBox::drop-down { border: none; width: 26px; }
-        QComboBox::down-arrow { image: url(:/chevron.svg); width: 14px; height: 14px; }
-        QComboBox QAbstractItemView { color: #e2efeb; background: #182224;
-                                      border: 1px solid #324244; outline: none;
-                                      selection-background-color: #276952; }
-        QPushButton { color: #ecf5f3; font-size: 14px; font-weight: 500;
-                      background: #243133; border: 1px solid #3a4b4d; border-radius: 9px;
-                      min-height: 40px; padding: 0 16px; }
-        QPushButton:hover { background: #304344; }
-        QPushButton:focus { border-color: #70e8bb; }
-        QPushButton:disabled { color: #809290; }
-        QPushButton#importStart { color: #092b25; font-weight: 600; background: #6be1b1;
-                                  border: 2px solid transparent; }
-        QPushButton#importStart:hover { background: #8cebc7; }
-        QPushButton#importStart:disabled { background: #2c4740; color: #809290; }
-        QTreeWidget { background: #182224; color: #e2efeb; border: 1px solid #324244;
-                      border-radius: 9px; font-size: 13px; }
-        QTreeWidget::item { min-height: 24px; }
-        QHeaderView::section { background: #1d2a2c; color: #a7bcbb; border: none;
-                               padding: 6px; font-size: 12px; }
-    )");
+    setStyleSheet(kde_theme::paletteStyleSheet(palette()));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 20, 24, 20);
     layout->setSpacing(10);
     auto *title = new QLabel(QStringLiteral("从版本文件夹、已有游戏目录或实验版压缩包导入"));
-    title->setStyleSheet(QStringLiteral("color:#f2f7f6;font-size:18px;font-weight:650;"));
+    title->setStyleSheet(kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:18px;font-weight:650;"));
     layout->addWidget(title);
     auto *description = new QLabel(
         QStringLiteral("只复制选定的存档、模组和配置；游戏版本、assets 与 libraries 只读复用原件，"
@@ -1819,7 +1789,7 @@ void ImportDialog::refreshPreview()
     options.setup = setup;
     if (!app.preview(source, options, &current, &error)) {
         problems->setText(error.isEmpty() ? QStringLiteral("无法读取这个来源") : error);
-        problems->setStyleSheet(QStringLiteral("color:#ffce90;"));
+        problems->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, ""));
         status->clear();
         nameField->setEnabled(false);
         return;
@@ -1845,7 +1815,7 @@ void ImportDialog::chooseVersion(int index)
     QString error;
     if (!app.preview(sourceField->text().trimmed(), directory, &switched, &error)) {
         problems->setText(error.isEmpty() ? QStringLiteral("无法预览这个版本") : error);
-        problems->setStyleSheet(QStringLiteral("color:#ffce90;"));
+        problems->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, ""));
         startButton->setEnabled(false);
         return;
     }
@@ -1876,7 +1846,7 @@ void ImportDialog::buildItems()
                 parent = new QTreeWidgetItem(items, {QString::fromUtf8(group.title)});
                 parent->setFirstColumnSpanned(true);
                 parent->setFlags(Qt::ItemIsEnabled);
-                parent->setForeground(0, QColor("#8cecc5"));
+                parent->setForeground(0, kde_theme::semanticColor(kde_theme::SemanticColor::Success));
             }
             auto *child = new QTreeWidgetItem(parent, {item.relativePath,
                                                        importItemKindName(item.kind),
@@ -1946,22 +1916,22 @@ void ImportDialog::showProblems()
                     .arg(QString::number(current.downloadFiles),
                          importSizeText(current.downloadBytes),
                          QString::number(current.reusableFiles)));
-            problems->setStyleSheet(QStringLiteral("color:#a7bcbb;"));
+            problems->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, ""));
         } else {
             problems->setText(QStringLiteral("文件齐备，可启动。"));
-            problems->setStyleSheet(QStringLiteral("color:#8cecc5;"));
+            problems->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, ""));
         }
     } else if (pending.isEmpty()) {
         // 待补内容不阻止建立实例：导入后仍可补齐，补齐前启动会说明缺件。
         problems->setText(QStringLiteral("可导入；待补 %1 项：%2")
                               .arg(current.pending.size())
                               .arg(current.pending.join(QStringLiteral("；"))));
-        problems->setStyleSheet(QStringLiteral("color:#ffce90;"));
+        problems->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, ""));
     } else {
         problems->setText(QStringLiteral("待处理 %1 项：%2")
                               .arg(pending.size())
                               .arg(pending.join(QStringLiteral("；"))));
-        problems->setStyleSheet(QStringLiteral("color:#ffce90;"));
+        problems->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, ""));
     }
     startButton->setEnabled(current.valid() && pending.isEmpty());
     nameField->setEnabled(current.valid());
@@ -1976,7 +1946,7 @@ void ImportDialog::showProblems()
 void ImportDialog::setStatus(const QString &text, bool bad)
 {
     status->setText(text);
-    status->setStyleSheet(bad ? QStringLiteral("color:#ffce90;") : QStringLiteral("color:#a7bcbb;"));
+    status->setStyleSheet(bad ? kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "") : kde_theme::paletteTextStyle(QPalette::Mid, ""));
 }
 
 void ImportDialog::startImport()

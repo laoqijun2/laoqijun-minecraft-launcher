@@ -14,3 +14,5 @@ SOURCES += tst_install.cpp ../src/install.cpp ../src/optifinemeta.cpp ../src/jav
 HEADERS += ../src/install.h ../src/optifinemeta.h ../src/java.h ../src/gameruntime.h ../src/download.h \
            ../src/catalog.h ../src/versionmeta.h ../src/readiness.h ../src/loader.h \
            ../src/forgemeta.h ../src/forgeinstall.h ../src/neoforgemeta.h ../src/neoforgeinstall.h ../src/legacy.h ../src/instances.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

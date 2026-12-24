@@ -104,6 +104,11 @@ QVector<DownloadSourceTarget> downloadTargets(const QUrl &official, DownloadSour
 struct DownloadResume {
     qint64 offset = 0;
     QByteArray validator;  // ETag 或 Last-Modified 原值；空表示无法确认内容标识
+    // 真实取数实现可把响应流式写入 .part，避免整文件累积在内存；注入的测试接缝忽略它。
+    QString partPath;
+    // 单文件分块 Range：[rangeStart, rangeEnd)，rangeEnd 不含；两者都 < 0 表示普通续传。
+    qint64 rangeStart = -1;
+    qint64 rangeEnd = -1;
 };
 
 // 一次取数的响应。partial 表示服务端按 Range 只返回了 resume.offset 之后的内容；
@@ -114,6 +119,8 @@ struct DownloadResponse {
     bool partial = false;
     QByteArray validator;  // 本次响应的 ETag 或 Last-Modified，供下一次续传使用
     qint64 totalSize = -1;  // 完整内容的字节数；无法确定时为 -1
+    bool streamed = false;        // 响应已直接写入 resume.partPath，body 为空
+    qint64 streamedBytes = 0;     // 本次实际写入 .part 的字节数
 };
 
 // 取数接缝：读取 url 从 resume.offset 字节开始的内容，并按 Range 条件返回标识。
@@ -211,12 +218,15 @@ struct DownloadProgress {
 };
 
 struct DownloadOptions {
-    int concurrency = 4;  // 并发上限，至少 1
+    int concurrency = 6;  // 文件并发上限，至少 1
     int retries = 3;      // 单个文件在同一个来源失败后的额外重试次数
     int retryDelayMs = 200;
     int rateLimitDelayMs = 600;    // HTTP 429 的退避基数，按尝试次数递增
     int sourceSwitchDelayMs = 100; // 换到另一来源前的短暂等待
     bool allowSourceSwitch = true; // 自动模式按文件换源；锁定来源时只允许首选来源
+    bool chunked = true;                     // 大文件启用多连接 Range 分块
+    qint64 chunkThresholdBytes = 8LL * 1024 * 1024; // 小于该阈值保持单连接
+    int chunkCount = 3;                      // 单文件分块数（与文件并发共同限制总连接数）
     // 玩家为单个文件选择的恢复方式，键为 relativePath。恢复只影响这一项：
     // 其余文件和之后的安装继续遵守原来的锁定设置。
     QHash<QString, DownloadItemRecovery> recoveries;

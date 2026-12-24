@@ -1,4 +1,5 @@
 #include "download.h"
+#include "downloadsupport.h"
 
 #include "versionmeta.h"
 
@@ -157,13 +158,6 @@ DownloadProgress snapshot(const QVector<DownloadItem> &items, Counters &counters
     return progress;
 }
 
-constexpr int kTransferSchema = 1;
-
-QString metaPathFor(const QString &finalPath)
-{
-    return finalPath + QStringLiteral(".part.meta");
-}
-
 // 续传状态以 .part 的实际字节数为准：崩溃时文件里只有真正写入的部分，
 // 标识与总长度来自随内容一起落盘的 sidecar。
 struct TransferState {
@@ -174,15 +168,11 @@ struct TransferState {
 
 bool readTransferMeta(const QString &finalPath, QByteArray *validator, qint64 *totalSize)
 {
-    QFile file(metaPathFor(finalPath));
-    if (!file.open(QIODevice::ReadOnly)) return false;
-    const auto document = QJsonDocument::fromJson(file.readAll());
-    if (!document.isObject()) return false;
-    const auto object = document.object();
-    if (object.value(QStringLiteral("schema")).toInt() != kTransferSchema) return false;
-    *validator = object.value(QStringLiteral("validator")).toString().toUtf8();
-    *totalSize = object.value(QStringLiteral("totalSize")).toInteger(-1);
-    return true;
+    ChunkMeta meta;
+    if (!readChunkMeta(finalPath, &meta)) return false;
+    *validator = meta.validator;
+    *totalSize = meta.totalSize;
+    return !meta.validator.isEmpty() || meta.totalSize >= 0;
 }
 
 // 记录断点标识。写入用 QSaveFile：崩溃时 sidecar 要么是旧内容，要么是新内容，
@@ -190,25 +180,21 @@ bool readTransferMeta(const QString &finalPath, QByteArray *validator, qint64 *t
 bool saveTransferState(const QString &finalPath, const TransferState &state)
 {
     if (state.validator.isEmpty() && state.totalSize < 0) {
-        QFile::remove(metaPathFor(finalPath));
+        clearChunkMeta(finalPath);
         return true;
     }
-    const QJsonObject object{{QStringLiteral("schema"), kTransferSchema},
-                             {QStringLiteral("validator"),
-                              QString::fromUtf8(state.validator)},
-                             {QStringLiteral("totalSize"), state.totalSize}};
-    QSaveFile file(metaPathFor(finalPath));
-    if (!file.open(QIODevice::WriteOnly)) return false;
-    const auto body = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (file.write(body) != body.size() || !file.commit()) return false;
-    return true;
+    ChunkMeta meta;
+    meta.validator = state.validator;
+    meta.totalSize = state.totalSize;
+    if (state.offset > 0) meta.completed.append(ByteRange{0, state.offset});
+    return saveChunkMeta(finalPath, meta);
 }
 
 // 清理一个目标文件的全部下载残留。只在内容已经生效、或被确认无法使用时调用。
 void clearTransferState(const QString &finalPath)
 {
     QFile::remove(finalPath + QStringLiteral(".part"));
-    QFile::remove(metaPathFor(finalPath));
+    clearChunkMeta(finalPath);
 }
 
 // 把 body 写入 .part：append 为真时追加，否则覆盖。返回值表示写入是否完整。
@@ -270,15 +256,93 @@ bool verifyStagedFile(const QString &path, const DownloadItem &item, QString *er
 // 改名失败时恢复原文件。这样下载或校验失败不会破坏已经存在的目标文件，
 // 崩溃在两步之间时由 recoverDownloadTarget() 继续或回滚。
 bool publishPart(const QString &partPath, const QString &finalPath, const DownloadItem &item,
-                 QString *error)
+                  QString *error)
 {
     if (!verifyStagedFile(partPath, item, error)) {
         QFile::remove(partPath);
         return false;
     }
     if (!activateStagedFile(partPath, finalPath, error)) return false;
-    QFile::remove(metaPathFor(finalPath));
+    clearChunkMeta(finalPath);
     return true;
+}
+
+enum class ChunkAttempt { Success, Degrade };
+
+// 大文件多连接 Range 分块：把 [0, totalSize) 切成若干区间，逐块写入同一 .part 的偏移处，
+// 每完成一块就把已完成区间原子写入 schema 2 的 .part.meta。服务端不支持 206、返回 429、
+// 或区间长度不符时降级为单连接顺序下载，保证断点续传与锁定源语义不被破坏。
+ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath, const QUrl &url,
+                          const QByteArray &validator, qint64 totalSize,
+                          const DownloadFetch &fetch, const DownloadOptions &options,
+                          ItemOutcome *outcome, QString *error)
+{
+    if (totalSize <= 0 || options.chunkCount < 2) return ChunkAttempt::Degrade;
+    if (!QDir().mkpath(QFileInfo(partPath).absolutePath())) return ChunkAttempt::Degrade;
+    QFile part(partPath);
+    if (!part.open(QIODevice::ReadWrite)) {
+        *error = part.errorString();
+        return ChunkAttempt::Degrade;
+    }
+    if (part.size() < totalSize && !part.resize(totalSize)) {
+        *error = part.errorString();
+        return ChunkAttempt::Degrade;
+    }
+    part.close();
+
+    ChunkMeta meta;
+    if (!readChunkMeta(finalPath, &meta) || meta.validator != validator
+        || meta.totalSize != totalSize) {
+        meta = ChunkMeta{};
+        meta.validator = validator;
+        meta.totalSize = totalSize;
+    }
+    const auto pending = pendingByteRanges(meta.completed, totalSize, options.chunkCount);
+    if (pending.isEmpty())
+        return allRangesComplete(meta.completed, totalSize) ? ChunkAttempt::Success
+                                                           : ChunkAttempt::Degrade;
+    for (const auto &range : pending) {
+        DownloadResume resume;
+        resume.offset = range.start;
+        resume.validator = meta.validator;
+        resume.partPath = partPath;
+        resume.rangeStart = range.start;
+        resume.rangeEnd = range.end;
+        DownloadResponse response;
+        QString chunkError;
+        ++outcome->attempts;
+        if (!fetch(url, resume, &response, &chunkError)) {
+            *error = chunkError;
+            return ChunkAttempt::Degrade;
+        }
+        if (!response.partial) {
+            shiftCompletedRangesForRestart(&meta);
+            saveChunkMeta(finalPath, meta);
+            *error = QStringLiteral("来源不支持 Range 分块，改用单连接下载");
+            return ChunkAttempt::Degrade;
+        }
+        if (!response.streamed) {
+            // 注入的测试接缝仍返回 body：按分块偏移写入 .part。
+            QFile writer(partPath);
+            if (!writer.open(QIODevice::ReadWrite) || !writer.seek(range.start)
+                || writer.write(response.body) != response.body.size()) {
+                *error = QStringLiteral("无法写入分块 %1-%2")
+                             .arg(range.start).arg(range.end);
+                return ChunkAttempt::Degrade;
+            }
+        }
+        const qint64 got = response.streamed ? response.streamedBytes : response.body.size();
+        if (got != range.end - range.start) {
+            *error = QStringLiteral("分块 %1-%2 只取得 %3 字节")
+                         .arg(range.start).arg(range.end).arg(got);
+            return ChunkAttempt::Degrade;
+        }
+        if (!response.validator.isEmpty()) meta.validator = response.validator;
+        mergeByteRanges(meta.completed, range);
+        saveChunkMeta(finalPath, meta);
+    }
+    return allRangesComplete(meta.completed, totalSize) ? ChunkAttempt::Success
+                                                       : ChunkAttempt::Degrade;
 }
 
 // 下载一项：处理复用、上次中断的恢复、续传、重试、按来源退避与换源，以及校验。
@@ -447,6 +511,41 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
     bool lastErrorWasRateLimit = false;
     DownloadFailureKind lastFailureKind = DownloadFailureKind::Unknown;
     QString lastAttemptedUrl;
+    // 大文件且清单声明了内容标识时先尝试 Range 分块；不支持 206、429 或分块中断时
+    // 清理分块残留并继续走下面的单连接顺序下载，不改校验与锁定源语义。
+    // 上次分块中断时 .part.meta 会记录已完成区间：即使 .part 尚未达到完整大小，
+    // 也优先按区间续传，而不是把 .part 当成单连接断点。
+    ChunkMeta existing;
+    const bool hasChunkRanges = options.chunked && readChunkMeta(finalPath, &existing)
+        && !existing.completed.isEmpty() && existing.totalSize == item.size;
+    if (hasChunkRanges) offset = 0;
+    if (options.chunked && item.size >= options.chunkThresholdBytes && outcome->identityKnown
+        && offset == 0 && !targets.isEmpty()) {
+        if (hasChunkRanges) validator = existing.validator;
+        const auto chunkUrl = targets.first().url;
+        const auto chunkSource = targets.first().source;
+        QString chunkError;
+        lastAttemptedUrl = chunkUrl.toString();
+        const auto attempt = fetchChunked(partPath, finalPath, chunkUrl, validator, item.size,
+                                          fetch, options, outcome, &chunkError);
+        if (attempt == ChunkAttempt::Success) {
+            QString publishError;
+            if (publishPart(partPath, finalPath, item, &publishError)) {
+                outcome->downloaded = true;
+                outcome->source = chunkSource;
+                outcome->switched = chunkSource != preferred && chunkUrl != preferredUrl;
+                outcome->resolvedUrl = chunkUrl.toString();
+                outcome->bytes = item.size;
+                return true;
+            }
+            lastError = publishError;
+            lastFailureKind = classifyPublishError(publishError);
+        } else {
+            lastError = chunkError;
+            lastFailureKind = classifyFetchError(chunkError);
+        }
+        clearTransferState(finalPath);
+    }
     for (int index = 0; index < targets.size(); ++index) {
         const auto source = targets.at(index).source;
         const auto url = targets.at(index).url;
@@ -490,6 +589,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             DownloadResume resume;
             resume.offset = round;
             resume.validator = validator;
+            resume.partPath = partPath;
             DownloadResponse response;
             QString error;
             if (!fetch(url, resume, &response, &error)) {
@@ -497,10 +597,12 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 lastErrorWasRateLimit = rateLimited(lastError);
                 lastFailureKind = classifyFetchError(lastError);
                 // 真实中断时取数实现可能已经收到部分内容：把它落成断点，下一轮从这里继续。
-                if (!response.body.isEmpty()) {
+                const qint64 received = response.streamed ? response.streamedBytes
+                                                           : response.body.size();
+                if (received > 0) {
                     const bool append = round > 0 && response.partial;
                     QString writeError;
-                    if (writePart(partPath, response.body, append, &writeError)) {
+                    if (response.streamed || writePart(partPath, response.body, append, &writeError)) {
                         offset = QFileInfo(partPath).size();
                         if (!response.validator.isEmpty()) {
                             if (round > 0 && !validator.isEmpty()
@@ -546,7 +648,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 continue;
             }
             QString writeError;
-            if (!writePart(partPath, response.body, append, &writeError)) {
+            if (!response.streamed && !writePart(partPath, response.body, append, &writeError)) {
                 lastError = writeError;
                 lastFailureKind = DownloadFailureKind::Io;
                 continue;

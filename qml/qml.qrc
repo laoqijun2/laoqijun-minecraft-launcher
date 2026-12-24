@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Main.qml</file>
+        <file>OnboardingWizard.qml</file>
+        <file>pages/JavaPage.qml</file>
+        <file>pages/AppearancePage.qml</file>
+        <file>pages/DownloadPage.qml</file>
+        <file>pages/LoginPage.qml</file>
+        <file>pages/FinishPage.qml</file>
+    </qresource>
+</RCC>

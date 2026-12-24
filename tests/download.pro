@@ -6,3 +6,5 @@ INCLUDEPATH += ../src
 SOURCES += tst_download.cpp ../src/download.cpp ../src/downloadfetch.cpp \
            ../src/versionmeta.cpp
 HEADERS += ../src/download.h ../src/versionmeta.h
+SOURCES += ../src/downloadsupport.cpp
+SOURCES += ../src/downloadsupportnet.cpp

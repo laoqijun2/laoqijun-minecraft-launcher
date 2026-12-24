@@ -4,7 +4,7 @@
 
 **Blocked by:** 16, 35；外部前置：项目自己的 Microsoft 应用 Client ID 与 Minecraft Java 版游戏服务白名单批准（由账号持有人按 [注册教程](../../../docs/guides/microsoft-login-setup.md) 办理）。
 
-**Status:** needs-info
+**Status:** ready-for-agent
 
 **规格关联** 用户故事 40–45、52 · C01、C02 · [ADR 0003](../../../docs/adr/0003-microsoft-oauth-and-encrypted-credentials.md)
 
@@ -38,3 +38,9 @@
 - **重要限制（已向用户说明）**：微软已不允许第三方应用直接收集 Microsoft 账号password做登录；桌面应用必须使用公共客户端的授权码 + PKCE，由微软官方页面完成认证。「像 BakaXL 那样用自己的账号密码登录」通过**项目自有 Client ID + 微软官方登录页**实现，微软账号password只输入给微软，启动器不读取、不保存、不代填。
 - **事实核查**：见 `build/spec-evidence/auth-research/findings.md`（官方 Microsoft Learn 与 Mojang 帮助中心引用，2026-12-22）。关键点：新的 Minecraft 游戏服务接入应用必须由 Mojang 人工加入 allow list（`aka.ms/mce-reviewappid`）；官方未公布审核时长与个人自用豁免；`http://localhost` 环回端口在匹配时忽略且不能带查询参数；当前实现 `src/authfetch.cpp` 用 `127.0.0.1:port/callback`，需在实施时对齐；未获批时 Minecraft 登录可能返回 403，需与「没有 Java 版」区分；刷新令牌公共客户端默认约 90 天并会轮换。
 - **下一步**：账号持有人按 [注册教程](../../../docs/guides/microsoft-login-setup.md) 完成应用注册与白名单申请后，把 Client ID 交给开发侧；届时确认是否使用系统浏览器（官方推荐，现有实现）或应用内嵌官方登录页，将本工单转为可实施并完成真实联测。
+
+### 2026-12-24 grill-with-docs 讨论结论
+
+- 账号持有人已提供项目自有 Microsoft Entra Client ID，且设备码真实登录与白名单已实测生效；本工单转为 `ready-for-agent`。
+- 与 12-22 结论的差异：用户要求该 Client ID **写死在本机代码里但同步到 GitHub 时不上传**。因此改为 `scripts/setup-local-client-id.sh` 生成本机未跟踪 `src/auth_local.h`（`.gitignore` 排除），`auth.cpp` 优先使用它并保留 `LAUNCHER_MS_CLIENT_ID` 覆盖；公开仓库不含该 ID。后续在公开分发前若改为内置，需要另行决策。
+- 凭据持久化、自动刷新与多账号实现见 [kde-onboarding/03](../../kde-onboarding/issues/03-local-client-id-and-credentials.md)。

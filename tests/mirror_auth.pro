@@ -18,3 +18,9 @@ HEADERS += ../src/home.h ../src/accounts.h ../src/readiness.h ../src/launch.h \
            ../src/java.h ../src/gameruntime.h ../src/install.h ../src/optifinemeta.h ../src/moddeps.h ../src/moddialog.h ../src/import.h \
            ../src/loader.h ../src/legacy.h ../src/auth.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h
 RESOURCES += ../assets/art.qrc
+SOURCES += ../src/downloadsupport.cpp
+SOURCES += ../src/credentials.cpp
+LIBS += -lcrypto
+QT += network
+SOURCES += ../src/theme.cpp
+DEFINES += LAUNCHER_NO_KEYCHAIN

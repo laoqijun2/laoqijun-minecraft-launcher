@@ -1,4 +1,5 @@
 #include "catalogdialog.h"
+#include "theme.h"
 
 #include "loader.h"
 #include "optifineinstall.h"
@@ -145,28 +146,7 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     setModal(false);
     resize(1020, 680);
     setMinimumSize(860, 560);
-    setStyleSheet(R"(
-        QDialog#catalogDialog { background: #101718; }
-        QLabel { color: #dcebe8; }
-        QTreeWidget { background: #141d1f; color: #e2efeb; border: 1px solid #324244;
-                      border-radius: 8px; alternate-background-color: #172123; }
-        QTreeWidget::item { padding: 5px 4px; }
-        QTreeWidget::item:selected { background: #276952; color: #effff9; }
-        QHeaderView::section { background: #1b2729; color: #9fb4b2; border: none;
-                               padding: 7px 6px; font-size: 13px; }
-        QComboBox { background: #182224; color: #e2efeb; border: 1px solid #324244;
-                    border-radius: 8px; padding: 0 10px; font-size: 13px; }
-        QComboBox QAbstractItemView { background: #182224; color: #e2efeb;
-                                      selection-background-color: #276952; }
-        QPlainTextEdit { background: #121b1d; color: #dcece9; border: 1px solid #2c3c3e;
-                         border-radius: 8px; padding: 8px; font-size: 13px; }
-        QPushButton { color: #ecf5f3; font-size: 14px; font-weight: 500;
-                      background: #243133; border: 1px solid #3a4b4d; border-radius: 9px; }
-        QPushButton:hover { background: #304344; }
-        QPushButton#retryCatalog { color: #092b25; background: #6be1b1;
-                                   border: 2px solid transparent; font-weight: 600; }
-        QPushButton#retryCatalog:hover { background: #8cebc7; }
-    )");
+    setStyleSheet(kde_theme::paletteStyleSheet(palette()));
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(26, 22, 26, 22);
@@ -175,9 +155,9 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     auto *head = new QHBoxLayout;
     head->setSpacing(12);
     auto *heading = new QLabel(QStringLiteral("浏览官方版本"));
-    heading->setStyleSheet(QStringLiteral("color:#f2f7f6;font-size:22px;font-weight:700;"));
+    heading->setStyleSheet(kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:22px;font-weight:700;"));
     auto *subtitle = new QLabel(QStringLiteral("来自 Mojang 官方版本清单，版本标识保持原样"));
-    subtitle->setStyleSheet(QStringLiteral("color:#8fa5a4;font-size:13px;"));
+    subtitle->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
     head->addWidget(heading);
     head->addWidget(subtitle, 0, Qt::AlignBottom);
     head->addStretch();
@@ -191,7 +171,7 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     auto *filterRow = new QHBoxLayout;
     filterRow->setSpacing(10);
     auto *filterLabel = new QLabel(QStringLiteral("版本类型"));
-    filterLabel->setStyleSheet(QStringLiteral("color:#a9bdbb;font-size:13px;"));
+    filterLabel->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
     filter = new QComboBox;
     filter->setObjectName(QStringLiteral("versionFilter"));
     filter->addItem(QStringLiteral("全部类型"), QString());
@@ -207,7 +187,7 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     status = new QLabel;
     status->setObjectName(QStringLiteral("catalogStatus"));
     status->setWordWrap(true);
-    status->setStyleSheet(QStringLiteral("color:#a9bdbb;font-size:13px;"));
+    status->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
     left->addWidget(status);
 
     retryButton = new QPushButton(QStringLiteral("重试"));
@@ -234,23 +214,23 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     right->setSpacing(8);
     previewTitle = new QLabel(QStringLiteral("选择一个版本"));
     previewTitle->setObjectName(QStringLiteral("previewTitle"));
-    previewTitle->setStyleSheet(QStringLiteral("color:#f2fbf9;font-size:22px;font-weight:700;"));
+    previewTitle->setStyleSheet(kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:22px;font-weight:700;"));
     previewMeta = new QLabel(QStringLiteral("左侧列出官方清单中的全部版本；选择后显示安装预览。"));
     previewMeta->setObjectName(QStringLiteral("previewMeta"));
     previewMeta->setWordWrap(true);
-    previewMeta->setStyleSheet(QStringLiteral("color:#93a9a7;font-size:13px;"));
+    previewMeta->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
     previewJava = new QLabel;
     previewJava->setObjectName(QStringLiteral("previewJava"));
     previewJava->setWordWrap(true);
-    previewJava->setStyleSheet(QStringLiteral("color:#dcebe8;font-size:14px;"));
+    previewJava->setStyleSheet(kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:14px;"));
     previewDownload = new QLabel;
     previewDownload->setObjectName(QStringLiteral("previewDownload"));
     previewDownload->setWordWrap(true);
-    previewDownload->setStyleSheet(QStringLiteral("color:#8cecc5;font-size:15px;font-weight:600;"));
+    previewDownload->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:15px;font-weight:600;"));
     previewUnknown = new QLabel;
     previewUnknown->setObjectName(QStringLiteral("previewUnknown"));
     previewUnknown->setWordWrap(true);
-    previewUnknown->setStyleSheet(QStringLiteral("color:#8cecc5;font-size:13px;"));
+    previewUnknown->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:13px;"));
     previewDetails = new QPlainTextEdit;
     previewDetails->setObjectName(QStringLiteral("previewDetails"));
     previewDetails->setReadOnly(true);
@@ -271,7 +251,7 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     installStatus = new QLabel;
     installStatus->setObjectName(QStringLiteral("installStatus"));
     installStatus->setWordWrap(true);
-    installStatus->setStyleSheet(QStringLiteral("color:#8cecc5;font-size:13px;"));
+    installStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:13px;"));
     auto *installRow = new QHBoxLayout;
     installRow->setSpacing(10);
     installRow->addWidget(installButton, 0);
@@ -312,13 +292,13 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     installTimer->setInterval(250);
     auto *note = new QLabel(QStringLiteral("预览不会下载或安装文件，也不会改动现有实例。"));
     note->setWordWrap(true);
-    note->setStyleSheet(QStringLiteral("color:#809290;font-size:12px;"));
+    note->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;"));
     right->addWidget(previewTitle);
     right->addWidget(previewMeta);
     auto *loaderRow = new QHBoxLayout;
     loaderRow->setSpacing(10);
     auto *loaderLabel = new QLabel(QStringLiteral("模组加载器"));
-    loaderLabel->setStyleSheet(QStringLiteral("color:#a9bdbb;font-size:13px;"));
+    loaderLabel->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
     loaderChoice = new QComboBox;
     loaderChoice->setObjectName(QStringLiteral("loaderChoice"));
     loaderChoice->setAccessibleName(QStringLiteral("模组加载器"));
@@ -331,12 +311,12 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     loaderStatus = new QLabel;
     loaderStatus->setObjectName(QStringLiteral("loaderStatus"));
     loaderStatus->setWordWrap(true);
-    loaderStatus->setStyleSheet(QStringLiteral("color:#8fa5a4;font-size:12px;"));
+    loaderStatus->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;"));
     right->addWidget(loaderStatus);
     auto *optiFineRow = new QHBoxLayout;
     optiFineRow->setSpacing(10);
     auto *optiFineLabel = new QLabel(QStringLiteral("OptiFine"));
-    optiFineLabel->setStyleSheet(QStringLiteral("color:#a9bdbb;font-size:13px;"));
+    optiFineLabel->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
     optiFineChoice = new QComboBox;
     optiFineChoice->setObjectName(QStringLiteral("optifineChoice"));
     optiFineChoice->setAccessibleName(QStringLiteral("OptiFine"));
@@ -349,7 +329,7 @@ CatalogDialog::CatalogDialog(const CatalogSetup &setup, const InstallSetup &inst
     optiFineStatus = new QLabel;
     optiFineStatus->setObjectName(QStringLiteral("optifineStatus"));
     optiFineStatus->setWordWrap(true);
-    optiFineStatus->setStyleSheet(QStringLiteral("color:#8fa5a4;font-size:12px;"));
+    optiFineStatus->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;"));
     right->addWidget(optiFineStatus);
     auto *optiFinePackageRow = new QHBoxLayout;
     optiFinePackageRow->setSpacing(10);
@@ -572,7 +552,7 @@ void CatalogDialog::reloadLoaders()
     loaderChoice->setCurrentIndex(0);
     loaderStatus->setText(QStringLiteral(
         "正在读取 Fabric、Quilt、Forge、NeoForge、LiteLoader 与 Legacy Fabric 发行版…"));
-    loaderStatus->setStyleSheet(QStringLiteral("color:#8fa5a4;font-size:12px;"));
+    loaderStatus->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;"));
     const auto gameVersion = currentVersionId;
     auto *watcher = new QFutureWatcher<QVector<LoaderCatalog>>(this);
     connect(watcher, &QFutureWatcher<QVector<LoaderCatalog>>::finished, this,
@@ -663,8 +643,8 @@ void CatalogDialog::fillLoaders(const QVector<LoaderCatalog> &catalogs)
     }
     loaderChoice->setCurrentIndex(0);
     loaderStatus->setText(statusParts.join(QStringLiteral("；")));
-    loaderStatus->setStyleSheet(anyLoaded ? QStringLiteral("color:#8fa5a4;font-size:12px;")
-                                          : QStringLiteral("color:#ffce90;font-size:12px;"));
+    loaderStatus->setStyleSheet(anyLoaded ? kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px);")
+                                          : kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:12px;"));
     refreshOptiFineUi();
 }
 
@@ -689,7 +669,7 @@ void CatalogDialog::reloadOptiFine()
     if (optiFinePackage) optiFinePackage->clear();
     if (optiFineStatus) {
         optiFineStatus->setText(QStringLiteral("正在读取 OptiFine 官方下载列表…"));
-        optiFineStatus->setStyleSheet(QStringLiteral("color:#8fa5a4;font-size:12px;"));
+        optiFineStatus->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;"));
     }
     const auto gameVersion = currentVersionId;
     auto *watcher = new QFutureWatcher<OptiFineCatalog>(this);
@@ -844,20 +824,20 @@ void CatalogDialog::refreshOptiFineUi()
                 QStringLiteral("无法读取 OptiFine 官方下载列表：%1；仍可只安装原版或加载器。")
                     .arg(optiFineCatalogError.isEmpty() ? QStringLiteral("未知错误")
                                                         : optiFineCatalogError));
-            optiFineStatus->setStyleSheet(QStringLiteral("color:#ffce90;font-size:12px;"));
+            optiFineStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:12px;"));
         } else if (optiFineCatalog.builds.isEmpty()) {
             optiFineStatus->setText(
                 QStringLiteral("OptiFine 官方下载页没有为 Minecraft %1 列出兼容的发行版；"
                                "仍可只安装原版或加载器。")
                     .arg(currentVersionId));
-            optiFineStatus->setStyleSheet(QStringLiteral("color:#ffce90;font-size:12px;"));
+            optiFineStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:12px;"));
         } else {
             optiFineStatus->setText(
                 QStringLiteral("未选择 OptiFine。官方下载页为 Minecraft %1 收录 %2 个发行版；"
                                "选定加载器后再选 OptiFine，会按发布方依据核对组合。")
                     .arg(currentVersionId)
                     .arg(optiFineCatalog.builds.size()));
-            optiFineStatus->setStyleSheet(QStringLiteral("color:#8fa5a4;font-size:12px;"));
+            optiFineStatus->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;"));
         }
         renderPreviewDetails();
         updateInstallAvailability();
@@ -867,7 +847,7 @@ void CatalogDialog::refreshOptiFineUi()
     const auto *build = currentOptiFineBuild();
     if (!build) {
         optiFineStatus->setText(QStringLiteral("无法确定所选的 OptiFine 发行版，请重新选择"));
-        optiFineStatus->setStyleSheet(QStringLiteral("color:#ff9f9f;font-size:12px;"));
+        optiFineStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Error, "font-size:12px;"));
         optiFinePackageReady = false;
         renderPreviewDetails();
         updateInstallAvailability();
@@ -945,12 +925,12 @@ void CatalogDialog::refreshOptiFineUi()
         lines << optiFinePackageMessage;
     optiFineStatus->setText(lines.join(QLatin1Char('\n')));
     if (compat.status == OptiFineCompatibilityStatus::Conflict)
-        optiFineStatus->setStyleSheet(QStringLiteral("color:#ff9f9f;font-size:12px;"));
+        optiFineStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Error, "font-size:12px;"));
     else if (compat.status != OptiFineCompatibilityStatus::Compatible
              || !optiFinePackageProblem.isEmpty() || !optiFinePackageReady)
-        optiFineStatus->setStyleSheet(QStringLiteral("color:#ffce90;font-size:12px;"));
+        optiFineStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:12px;"));
     else
-        optiFineStatus->setStyleSheet(QStringLiteral("color:#8cecc5;font-size:12px;"));
+        optiFineStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:12px;"));
     renderPreviewDetails();
     updateInstallAvailability();
 }
@@ -1058,7 +1038,7 @@ void CatalogDialog::showPreviewLoading()
     previewJava->setText(QStringLiteral("Java 要求：读取中"));
     previewDownload->clear();
     previewUnknown->clear();
-    previewUnknown->setStyleSheet(QStringLiteral("color:#8cecc5;font-size:13px;"));
+    previewUnknown->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:13px;"));
     previewDetails->clear();
     retryButton->hide();
     // 安装进行中切换预览：保留进度与「正在安装…」按钮，不让预览刷新盖掉安装反馈。
@@ -1098,7 +1078,7 @@ void CatalogDialog::clearPreview()
     if (chooseOptiFineButton) chooseOptiFineButton->hide();
     if (optiFineStatus) {
         optiFineStatus->clear();
-        optiFineStatus->setStyleSheet(QStringLiteral("color:#8fa5a4;font-size:12px;"));
+        optiFineStatus->setStyleSheet(kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;"));
     }
     if (installButton && !installing) {
         installButton->hide();
@@ -1109,7 +1089,7 @@ void CatalogDialog::clearPreview()
     previewJava->clear();
     previewDownload->clear();
     previewUnknown->clear();
-    previewUnknown->setStyleSheet(QStringLiteral("color:#8cecc5;font-size:13px;"));
+    previewUnknown->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:13px;"));
     previewDetails->clear();
     retryButton->hide();
     if (!installing) {
@@ -1150,19 +1130,19 @@ void CatalogDialog::showPreview(const VersionPreview &preview)
 
     if (preview.unknown.isEmpty()) {
         previewUnknown->setText(QStringLiteral("未发现信息不足的项目。"));
-        previewUnknown->setStyleSheet(QStringLiteral("color:#8cecc5;font-size:13px;"));
+        previewUnknown->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:13px;"));
     } else {
         const auto unknownText = QStringLiteral("未知项 %1：%2")
                                      .arg(preview.unknown.size())
                                      .arg(preview.unknown.join(QStringLiteral("；")));
         previewUnknown->setText(unknownText);
-        previewUnknown->setStyleSheet(QStringLiteral("color:#ffce90;font-size:13px;"));
+        previewUnknown->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:13px;"));
     }
     if (!preview.loaderError.isEmpty()) {
         previewUnknown->setText(QStringLiteral("加载器不可用：%1").arg(preview.loaderError));
-        previewUnknown->setStyleSheet(QStringLiteral("color:#ff9f9f;font-size:13px;"));
+        previewUnknown->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Error, "font-size:13px;"));
         loaderStatus->setText(QStringLiteral("无法安装所选加载器：%1").arg(preview.loaderError));
-        loaderStatus->setStyleSheet(QStringLiteral("color:#ffce90;font-size:12px;"));
+        loaderStatus->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:12px;"));
     }
 
     retryButton->hide();
@@ -1264,8 +1244,8 @@ void CatalogDialog::setInstallStatus(const QString &message, bool attention)
 {
     installStatus->setText(message);
     installStatus->setStyleSheet(
-        attention ? QStringLiteral("color:#ffce9f;font-size:13px;")
-                  : QStringLiteral("color:#8cecc5;font-size:13px;"));
+        attention ? kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:13px;")
+                  : kde_theme::semanticTextStyle(kde_theme::SemanticColor::Success, "font-size:13px;"));
 }
 
 QString CatalogDialog::progressText() const
@@ -1573,7 +1553,7 @@ void CatalogDialog::showPreviewFailure(const VersionPreview &preview)
     previewJava->clear();
     previewDownload->clear();
     previewUnknown->setText(preview.error);
-    previewUnknown->setStyleSheet(QStringLiteral("color:#ff9f9f;font-size:13px;"));
+    previewUnknown->setStyleSheet(kde_theme::semanticTextStyle(kde_theme::SemanticColor::Error, "font-size:13px;"));
     previewDetails->clear();
     retryButton->show();
     // 保留暂停信息：玩家可以重试或仅为版本描述临时改用另一来源。
@@ -1589,6 +1569,6 @@ void CatalogDialog::showPreviewFailure(const VersionPreview &preview)
 void CatalogDialog::setStatus(const QString &message, bool attention)
 {
     status->setText(message);
-    status->setStyleSheet(attention ? QStringLiteral("color:#ffce90;font-size:13px;")
-                                    : QStringLiteral("color:#a9bdbb;font-size:13px;"));
+    status->setStyleSheet(attention ? kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:13px);")
+                                    : kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
 }
