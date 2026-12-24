@@ -154,6 +154,37 @@ DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
                                   qint64 maxBytes = 64LL * 1024 * 1024,
                                   bool allowOtherSource = false);
 
+// 一项待并行预取的元数据：official 为官方源地址，category 决定来源可用性与锁定语义，
+// maxBytes 限制响应体大小，allowOtherSource 仅对这一项授权临时改用另一来源。
+struct MetadataPrefetchItem {
+    QUrl official;
+    QString category;
+    qint64 maxBytes = 64LL * 1024 * 1024;
+    bool allowOtherSource = false;
+};
+
+// 元数据并行预取参数：concurrency 限制同时发出的请求数；retries 是同一来源遇到
+// 瞬时错误（429、5xx、超时、网络中断）时的额外重试次数，404/403 等缺项不重试。
+struct MetadataPrefetchOptions {
+    int concurrency = 4;
+    int retries = 2;
+    int retryDelayMs = 200;
+    int rateLimitDelayMs = 600;
+};
+
+struct MetadataPrefetchResult {
+    QVector<DownloadMetadata> items;  // 与请求顺序一致
+    bool ok() const;
+};
+
+// 并行预取多项相互独立的元数据（版本清单、版本描述、资源索引、Java 运行时清单等）。
+// 每一项都沿用 downloadMetadata 的来源策略、锁定 gating、逐项换源与恢复动作语义，
+// 只向允许来源发请求；并发受 options.concurrency 限制。
+MetadataPrefetchResult downloadMetadataBatch(const QVector<MetadataPrefetchItem> &items,
+                                             const DownloadSourcePolicy &policy,
+                                             const DownloadJsonFetch &fetch,
+                                             const MetadataPrefetchOptions &options = {});
+
 // 一次真实下载请求的组成：公开文件地址、User-Agent 与断点续传需要的 Range。
 // 结构里没有身份凭据字段，下载引擎也不会从别处取凭据；地址自身带凭据时拒绝请求。
 struct DownloadRequestPlan {

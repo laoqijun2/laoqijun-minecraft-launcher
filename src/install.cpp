@@ -68,13 +68,24 @@ QString versionClientPath(const QString &id)
 
 // 按来源策略取元数据 JSON：自动模式在首选来源失败时改用另一来源；
 // 锁定模式只向锁定来源请求，失败时经 gate 带回恢复动作，不向其他来源发请求。
+// 瞬时错误（429/5xx/超时/网络）在同一来源上额外重试一次；404 等缺项不重试，
+// 因此来源顺序、锁定 gating 与恢复动作都保持原语义。
 bool fetchJson(const QUrl &official, const QString &category,
                const DownloadSourcePolicy &policy, const CatalogFetch &fetch,
                bool allowMetadataSourceSwitch, QByteArray *body,
                DownloadSource *actualSource, InstallGate *gate, QString *error)
 {
-    const auto meta = downloadMetadata(official, category, policy, fetch, kMaxBodyBytes,
-                                       allowMetadataSourceSwitch);
+    MetadataPrefetchItem request;
+    request.official = official;
+    request.category = category;
+    request.maxBytes = kMaxBodyBytes;
+    request.allowOtherSource = allowMetadataSourceSwitch;
+    MetadataPrefetchOptions options;
+    options.concurrency = 1;
+    options.retries = 1;
+    options.retryDelayMs = 200;
+    options.rateLimitDelayMs = 600;
+    const auto meta = downloadMetadataBatch({request}, policy, fetch, options).items.first();
     if (!meta.ok) {
         if (gate) {
             gate->active = meta.gated;
