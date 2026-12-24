@@ -141,6 +141,13 @@ OnboardingController::OnboardingController(QObject *parent)
     m_statusText = QStringLiteral("正在检查本机 Java 运行时……");
 }
 
+void OnboardingController::reload()
+{
+    m_settings = loadOnboardingSettings();
+    emit changed();
+    detectJava();
+}
+
 void OnboardingController::setStatus(const QString &text)
 {
     m_statusText = text;

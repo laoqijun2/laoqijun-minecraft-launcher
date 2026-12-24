@@ -5,6 +5,7 @@
 #include "credentials.h"
 #include "download.h"
 #include "downloadsupport.h"
+#include "homecontroller.h"
 #include "install.h"
 #include "onboarding.h"
 #include "theme.h"
@@ -20,6 +21,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QtConcurrentRun>
+#include <memory>
 #include <cstdio>
 
 // Count the first paint and the following event-loop turn, including Qt startup.
@@ -82,6 +84,25 @@ static void runOnboardingSignIn(QPointer<OnboardingController> controller)
     }
 }
 
+// QML 首页出现或引导完成时，把外部设置同步到 QML 状态与 Widgets 核心。
+class HomeShellSync : public QObject {
+    Q_OBJECT
+public:
+    HomeShellSync(HomeController &homeController, Home &window, QObject *parent = nullptr)
+        : QObject(parent), m_homeController(homeController), m_window(window) {}
+
+public slots:
+    void sync()
+    {
+        m_homeController.refresh();
+        m_window.reloadExternalSettings();
+    }
+
+private:
+    HomeController &m_homeController;
+    Home &m_window;
+};
+
 int main(int argc, char **argv)
 {
     QElapsedTimer timer;
@@ -98,29 +119,12 @@ int main(int argc, char **argv)
     const bool measureRestore = app.arguments().contains("--measure-restore");
     const auto initialSetup = loadOnboardingSettings();
 
-    // 条件式首次运行引导：Kirigami/QML 外壳；启动时按需显示，也可从首页重新打开。
-    auto showOnboarding = []() {
-        OnboardingController controller;
-        QQmlApplicationEngine engine;
-        engine.rootContext()->setContextProperty("launcher", &controller);
-        QEventLoop onboardingLoop;
-        QObject::connect(&controller, &OnboardingController::finished, &onboardingLoop,
-                         &QEventLoop::quit);
-        QObject::connect(&controller, &OnboardingController::requestMicrosoftSignIn, [&] {
-            (void)QtConcurrent::run(runOnboardingSignIn,
-                                    QPointer<OnboardingController>(&controller));
-        });
-        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
-        if (!engine.rootObjects().isEmpty()) {
-            auto *root = engine.rootObjects().first();
-            root->setProperty("onboardingNeeded", true);
-            QObject::connect(root, SIGNAL(launchHomeRequested()), &onboardingLoop, SLOT(quit()));
-            onboardingLoop.exec();
-        }
-    };
-    // 条件式首次运行引导：Kirigami/QML 外壳，只在本机尚未完成引导时显示。
-    if (shouldShowOnboarding(initialSetup) && !measureStartup && !measureRestore)
-        showOnboarding();
+    // Kirigami/QML 外壳的控制器与引擎：常驻整个进程，首页与引导共享同一套状态。
+    // 测量入口跳过 QML 外壳，直接显示 Widgets 首页以保持原有首帧/恢复报告语义。
+    OnboardingController onboardingController;
+    HomeController homeController;
+    std::unique_ptr<QQmlApplicationEngine> qmlEngine;
+    QPointer<QObject> qmlRoot;
 
     const auto setup = loadOnboardingSettings();
     // 把首次运行引导里的下载源与代理选择写入持久化设置（已有显式选择时不被覆盖）。
@@ -163,8 +167,14 @@ int main(int argc, char **argv)
     // 可用 LAUNCHER_MS_CLIENT_ID 覆盖；启用凭据持久化与自动静默刷新。
     window.setMicrosoftAuthSetup({MicrosoftAppConfig::fromEnvironment(), authHttpFetch(),
                                   authSystemBrowser(), authLoopbackCallback(), true});
-    window.setOnboardingLauncher([&showOnboarding, &window] {
-        showOnboarding();
+    window.setOnboardingLauncher([&] {
+        if (qmlRoot) {
+            onboardingController.reload();
+            qmlRoot->setProperty("onboardingNeeded", true);
+            qmlRoot->setProperty("visible", true);
+            QMetaObject::invokeMethod(qmlRoot, "raise");
+            QMetaObject::invokeMethod(qmlRoot, "activateWindow");
+        }
         window.reloadExternalSettings();
     });
     // 窗口意图接缝：策略只在游戏已开始运行后发出隐藏或退出意图，窗口动作在这里执行。
@@ -200,6 +210,43 @@ int main(int argc, char **argv)
             std::fflush(stdout);
         });
     }
-    window.show();
+    if (!measureStartup && !measureRestore) {
+        qmlEngine = std::make_unique<QQmlApplicationEngine>();
+        qmlEngine->rootContext()->setContextProperty("needsOnboarding",
+                                                     shouldShowOnboarding(initialSetup));
+        qmlEngine->rootContext()->setContextProperty("launcher", &onboardingController);
+        qmlEngine->rootContext()->setContextProperty("home", &homeController);
+        qmlEngine->rootContext()->setContextProperty("kdeColorScheme",
+                                                     kde_theme::colorSchemeName());
+        QObject::connect(&onboardingController, &OnboardingController::requestMicrosoftSignIn,
+                         [&] {
+                             (void)QtConcurrent::run(
+                                 runOnboardingSignIn,
+                                 QPointer<OnboardingController>(&onboardingController));
+                         });
+        QObject::connect(&homeController, &HomeController::openClassicHomeRequested, [&] {
+            window.show();
+            window.raise();
+            window.activateWindow();
+        });
+        QObject::connect(&homeController, &HomeController::onboardingRequested,
+                         [&] { onboardingController.reload(); });
+        qmlEngine->load(QUrl("qrc:/Main.qml"));
+        if (qmlEngine->rootObjects().isEmpty()) {
+            // Kirigami 运行时不可用时回落到 Widgets 首页，保证启动器仍可用。
+            qWarning() << "无法加载 Kirigami/QML 外壳，回落到 Widgets 首页";
+            qmlEngine.reset();
+            window.show();
+        } else {
+            qmlRoot = qmlEngine->rootObjects().first();
+            HomeShellSync shellSync(homeController, window, &app);
+            // 首页出现或引导完成时同步下载源/代理与凭据状态到 Widgets 核心。
+            QObject::connect(qmlRoot, SIGNAL(launchHomeRequested()), &shellSync, SLOT(sync()));
+        }
+    } else {
+        window.show();
+    }
     return app.exec();
 }
+
+#include "main.moc"
