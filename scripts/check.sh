@@ -32,6 +32,7 @@ run_suite catalog tests/catalog.pro tst_catalog
 run_suite launch tests/launch.pro tst_launch
 run_suite download tests/download.pro tst_download
 run_suite downloadsupport tests/downloadsupport.pro tst_downloadsupport
+run_suite metaprefetch tests/metaprefetch.pro tst_metaprefetch
 run_suite chunked tests/chunked.pro tst_chunked
 run_suite credentials tests/credentials.pro tst_credentials
 run_suite java tests/java.pro tst_java
