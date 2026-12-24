@@ -1,6 +1,5 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
-import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 
 Kirigami.ApplicationWindow {
@@ -11,26 +10,40 @@ Kirigami.ApplicationWindow {
     minimumWidth: 720
     minimumHeight: 540
 
-    // 集成时由 C++ 设置：shouldShowOnboarding(loadOnboardingSettings())
-    property bool onboardingNeeded: true
-    // 集成时设为 OnboardingController 实例（也可直接作为上下文属性 "launcher" 提供）。
+    // 集成时由 C++ 通过上下文属性 "needsOnboarding" 设置：shouldShowOnboarding(loadOnboardingSettings())
+    property bool onboardingNeeded: (typeof needsOnboarding !== "undefined" ? needsOnboarding : true)
+    // 集成时设为 OnboardingController 与 HomeController 实例（上下文属性 "launcher" / "home"）。
     property var controller: (typeof launcher !== "undefined" ? launcher : null)
+    property var homeController: (typeof home !== "undefined" ? home : null)
 
     signal launchHomeRequested()
 
     function showHome() {
+        if (pageStack.currentItem && pageStack.currentItem.objectName === "homePage")
+            return
         pageStack.replace(root.homePage.createObject(root))
+        root.launchHomeRequested()
+    }
+
+    function showOnboarding() {
+        if (pageStack.currentItem && pageStack.currentItem.objectName === "onboardingPage")
+            return
+        pageStack.replace(root.wizardPage.createObject(root))
     }
 
     onOnboardingNeededChanged: {
-        if (onboardingNeeded)
-            pageStack.push(root.wizardPage.createObject(root))
+        if (root.onboardingNeeded)
+            root.showOnboarding()
         else
             root.showHome()
     }
 
-    pageStack.initialPage: OnboardingWizard {
-        controller: root.controller
+    pageStack.initialPage: root.onboardingNeeded ? root.wizardPage.createObject(root)
+                                                 : root.homePage.createObject(root)
+
+    Component.onCompleted: {
+        if (!root.onboardingNeeded)
+            root.launchHomeRequested()
     }
 
     Connections {
@@ -44,35 +57,24 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    Connections {
+        target: root.homeController
+        function onOnboardingRequested() {
+            root.onboardingNeeded = true
+        }
+    }
+
     property Component wizardPage: Component {
         OnboardingWizard {
+            objectName: "onboardingPage"
             controller: root.controller
         }
     }
 
     property Component homePage: Component {
-        Kirigami.ScrollablePage {
-            title: "Local Launcher"
-
-            ColumnLayout {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                spacing: Kirigami.Units.largeSpacing
-
-                Kirigami.Heading {
-                    Layout.fillWidth: true
-                    level: 1
-                    text: "主界面"
-                }
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: "首次运行引导已完成。集成时把这里替换为现有主页面；"
-                          + "launchHomeRequested() 可用于触发首页的 1200 ms 延迟清单刷新。"
-                }
-            }
-
-            Component.onCompleted: root.launchHomeRequested()
+        HomePage {
+            objectName: "homePage"
+            controller: root.homeController
         }
     }
 }

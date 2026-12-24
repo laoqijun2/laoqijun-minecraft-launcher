@@ -68,6 +68,8 @@ public:
     Q_INVOKABLE void chooseJavaPath(const QString &path);
     Q_INVOKABLE void signInMicrosoft();
     Q_INVOKABLE void finish();
+    // 重新打开引导前重新读取 setup.json，避免沿用上次启动时的旧状态。
+    Q_INVOKABLE void reload();
 
 signals:
     void changed();

@@ -18,13 +18,13 @@ SOURCES += src/main.cpp src/home.cpp src/accounts.cpp src/readiness.cpp \
            src/loader.cpp src/neoforgemeta.cpp src/neoforgeinstall.cpp src/legacyfabricmeta.cpp src/quiltmeta.cpp src/forgemeta.cpp src/forgeinstall.cpp \
            src/liteloadermeta.cpp \
            src/auth.cpp src/authfetch.cpp src/moddeps.cpp src/moddialog.cpp src/compat.cpp src/optifineinstall.cpp src/optifinecompat.cpp \
-           src/downloadsupport.cpp src/credentials.cpp src/theme.cpp src/onboarding.cpp
+           src/downloadsupport.cpp src/credentials.cpp src/theme.cpp src/onboarding.cpp src/homecontroller.cpp
 HEADERS += src/home.h src/accounts.h src/readiness.h src/launch.h \
            src/versionmeta.h src/zip.h src/catalog.h src/catalogdialog.h \
            src/windowpolicy.h src/instances.h src/import.h src/download.h src/java.h \
            src/gameruntime.h src/install.h src/optifinemeta.h src/legacy.h src/loader.h \
            src/forgemeta.h src/forgeinstall.h src/neoforgemeta.h src/neoforgeinstall.h src/auth.h src/moddeps.h src/moddialog.h src/compat.h src/optifineinstall.h src/optifinecompat.h src/optifineprocess.h \
-           src/downloadsupport.h src/credentials.h src/theme.h src/onboarding.h
+           src/downloadsupport.h src/credentials.h src/theme.h src/onboarding.h src/homecontroller.h
 RESOURCES += assets/art.qrc qml/qml.qrc
 
 # KDE 桌面入口（XDG 应用 ID：org.laoqijun2.local-launcher）

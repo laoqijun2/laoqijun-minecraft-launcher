@@ -2,11 +2,11 @@
 
 > **非官方项目**：与 Mojang Studios、Microsoft 无关联，未经其批准或背书。Minecraft 是 Mojang/Microsoft 的商标。本项目不分发游戏本体、Java 运行时、模组或加载器文件；请使用自己合法取得的游戏。
 
-一个使用 **C++17 + Qt 6 Widgets** 编写的本地 Minecraft Java 版启动器，在 Linux 桌面（AMD64）上开发并完成实机验证，同时验证了 Windows x86_64/ARM64 与 Linux ARM64 的交叉编译（仅编译，未运行）。支持本地游戏检查与启动、官方版本清单与安装、自动 Java 管理、离线账号、实例隔离与导入、实验版压缩包、旧版/远古版、Fabric/Quilt/Forge/NeoForge/LiteLoader/Legacy Fabric、OptiFine、模组前置库、锁定下载源与断点续传，以及微软账号登录（真实登录待项目应用注册与 Mojang 白名单批准）。
+一个使用 **C++17 + Qt 6（Kirigami/QML 首页外壳 + Widgets 详细界面）** 编写的本地 Minecraft Java 版启动器，在 Linux 桌面（AMD64）上开发并完成实机验证，同时验证了 Windows x86_64/ARM64 与 Linux ARM64 的交叉编译（仅编译，未运行）。支持本地游戏检查与启动、官方版本清单与安装、自动 Java 管理、离线账号、实例隔离与导入、实验版压缩包、旧版/远古版、Fabric/Quilt/Forge/NeoForge/LiteLoader/Legacy Fabric、OptiFine、模组前置库、锁定下载源与断点续传，以及微软账号登录（真实登录待项目应用注册与 Mojang 白名单批准）。
 
 **主要功能**
 
-- 首页检查本地游戏与 Java 并显示缺失项；就绪后直接启动，窗口行为可选保持、隐藏后恢复或完全退出。
+- Kirigami/QML 首页显示游戏实例与 Java、玩家身份、下载源与代理和 KDE 外观状态，并可重新运行首次运行引导；点击「打开经典界面」进入 Widgets 详细界面检查本地游戏与 Java 并显示缺失项、管理安装与模组；就绪后直接启动，窗口行为可选保持、隐藏后恢复或完全退出。
 - 官方清单浏览与原版安装：校验下载、断点续传、逐文件自动换源，可锁定官方源/BMCLAPI；本地补件与单文件临时换源。
 - Java 自动匹配与下载；实例级 Java 指定。
 - 多实例隔离、已有游戏导入、官方实验版 ZIP 导入、模组依赖自动补齐。
@@ -28,7 +28,7 @@
 
 ## 构建与运行
 
-使用 C++17、Qt 6.5 或更新版本、qmake 及对应编译工具。需要 Qt Widgets、Concurrent、SVG 和 Qt Test。以下命令适用于安装了 `qmake6` 和 GNU Make 的 Linux 桌面。
+使用 C++17、Qt 6.5 或更新版本、qmake 及对应编译工具。需要 Qt Widgets、Qml、Quick、Concurrent、SVG 和 Qt Test；启动时还需要 Kirigami QML 模块（如 `qml6-module-org-kde-kirigami`）。以下命令适用于安装了 `qmake6` 和 GNU Make 的 Linux 桌面。
 
 原生库解压使用 zlib。Linux 与 macOS 链接系统提供的 zlib（开发包通常已随系统安装）；Windows 构建需要自备 zlib 开发库：MSVC 提供 `zlib.lib`（例如用 vcpkg 安装 `zlib` 并把库目录加入 `LIB`），MinGW 与 llvm-mingw（`win32-g++`、`win32-clang-g++`）提供 `-lz`。
 
@@ -48,7 +48,7 @@ Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`
 - **架构说明** 运行时未声明架构、或与本机架构不同时不阻止检查，只记录提示。跨架构是否真正可用取决于游戏原生库，属后续工单的验证范围（见 `docs/adr/0002-separate-launcher-and-game-architectures.md`）。
 - **检查详情** 覆盖客户端、按平台规则与架构变体筛选的依赖库、日志配置、资源索引及资源文件。根据描述中提供的大小和校验值检查内容。大资源包的读取在后台进行。
 
-「文件检查通过」只表示本轮文件检查通过，不代表游戏可以运行。文件齐备后可用当前离线身份启动该实例；游戏兼容性验证、自动下载、继承版本与跨架构运行由后续工单处理。界面方案已按工单 30 的实测结果确定为 Qt Widgets（见[界面方案实测与选择](#界面方案实测与选择工单-30)与[实测记录](docs/evidence/ticket-30-qt-ui.md)）。
+「文件检查通过」只表示本轮文件检查通过，不代表游戏可以运行。文件齐备后可用当前离线身份启动该实例；游戏兼容性验证、自动下载、继承版本与跨架构运行由后续工单处理。工单 30 的实测结论是不做一次性 Qt Quick 重写（见[界面方案实测与选择](#界面方案实测与选择工单-30)与[实测记录](docs/evidence/ticket-30-qt-ui.md)）；当前按 [ADR-0004](docs/adr/0004-incremental-kirigami-migration.md) 增量迁移：首页与首次运行引导使用 Kirigami/QML 以跟随 KDE 配色，其余 Widgets 界面按页面逐步替换并统一读取系统配色。
 
 ## 旧版正式版与快照
 

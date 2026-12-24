@@ -55,5 +55,7 @@ run_suite compat tests/compat.pro tst_compat
 run_suite moddeps tests/moddeps.pro tst_moddeps
 run_suite optifinecombo tests/optifinecombo.pro tst_optifinecombo
 run_suite ui tests/ui.pro tst_home QT_QPA_PLATFORM=offscreen
+run_suite homecontroller tests/homecontroller.pro tst_homecontroller QT_QPA_PLATFORM=offscreen
+run_suite qmlshell tests/qmlshell.pro tst_qmlshell QT_QPA_PLATFORM=offscreen
 run_suite mirror_auth tests/mirror_auth.pro tst_mirror_auth QT_QPA_PLATFORM=offscreen
 run_suite isolation tests/isolation.pro tst_isolation QT_QPA_PLATFORM=offscreen
