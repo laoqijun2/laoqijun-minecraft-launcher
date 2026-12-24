@@ -4,7 +4,7 @@
 
 **Blocked by:** 16, 35；外部前置：项目自己的 Microsoft 应用 Client ID 与 Minecraft Java 版游戏服务白名单批准（由账号持有人按 [注册教程](../../../docs/guides/microsoft-login-setup.md) 办理）。
 
-**Status:** ready-for-agent
+**Status:** needs-info
 
 **规格关联** 用户故事 40–45、52 · C01、C02 · [ADR 0003](../../../docs/adr/0003-microsoft-oauth-and-encrypted-credentials.md)
 
@@ -41,6 +41,7 @@
 
 ### 2026-12-24 grill-with-docs 讨论结论
 
-- 账号持有人已提供项目自有 Microsoft Entra Client ID，且设备码真实登录与白名单已实测生效；本工单转为 `ready-for-agent`。
+- 账号持有人已提供本机项目自有 Microsoft Entra Client ID（写入被忽略的 `src/auth_local.h`，不随公开仓库分发）；**真实设备码登录、Minecraft 应用白名单是否获批与真实账号联测尚未实测生效**，因此本工单保持 `needs-info`，等待白名单结果与账号持有人授权的测试账号后再做真实联测。
 - 与 12-22 结论的差异：用户要求该 Client ID **写死在本机代码里但同步到 GitHub 时不上传**。因此改为 `scripts/setup-local-client-id.sh` 生成本机未跟踪 `src/auth_local.h`（`.gitignore` 排除），`auth.cpp` 优先使用它并保留 `LAUNCHER_MS_CLIENT_ID` 覆盖；公开仓库不含该 ID。后续在公开分发前若改为内置，需要另行决策。
 - 凭据持久化、自动刷新与多账号实现见 [kde-onboarding/03](../../kde-onboarding/issues/03-local-client-id-and-credentials.md)。
+- 公开分发与 ADR-0003「普通玩家无需配置 Client ID」的冲突及后果见 [ADR-0005](../../../docs/adr/0005-local-client-id-conflict.md)。

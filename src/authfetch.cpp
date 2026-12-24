@@ -1,4 +1,5 @@
 #include "auth.h"
+#include "downloadsupport.h"
 
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -111,10 +112,12 @@ private:
 // 真实启动器使用的 Qt Network 取数实现：调用线程内建连接对象。
 // 重定向由这里显式处理：只跟随同一个官方主机内的 GET 重定向，
 // 绝不把 Authorization 头或请求体带到其他域（见 redirectKeepsCredentialsSafe）。
+// 与下载/元数据取数一致，显式应用玩家选择或系统解析的代理；
 // 自动化测试注入自己的 AuthHttp，不链接本文件，因此测试套件不联网也不需要 Qt Network。
 AuthHttp authHttpFetch()
 {
-    return [](const AuthRequest &request, AuthResponse *response) {
+    const auto proxy = effectiveProxyConfig();
+    return [proxy](const AuthRequest &request, AuthResponse *response) {
         if (!request.url.isValid()
             || (request.url.scheme() != QStringLiteral("https")
                 && request.url.scheme() != QStringLiteral("http"))) {
@@ -122,6 +125,7 @@ AuthHttp authHttpFetch()
             return false;
         }
         QNetworkAccessManager network;
+        applyLauncherProxy(proxy, &network);
         QUrl current = request.url;
         for (int hop = 0; hop <= maxRedirects; ++hop) {
             QNetworkRequest netRequest(current);

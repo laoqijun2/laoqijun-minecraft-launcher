@@ -10,6 +10,7 @@
 #include <QStandardPaths>
 
 namespace {
+constexpr int kOnboardingSchema = 2;
 int clampedInt(const QJsonObject &object, const QString &key, int fallback, int min, int max)
 {
     const QJsonValue value = object.value(key);
@@ -42,6 +43,20 @@ QString normalizedAppearance(const QString &value)
         return value;
     return QStringLiteral("system");
 }
+
+bool javaRuntimeReady(const OnboardingSettings &settings)
+{
+    const QString configured = settings.javaPath.trimmed();
+    if (!configured.isEmpty()) {
+        QString error;
+        return inspectJava(configured, &error).isValid();
+    }
+    if (settings.autoDetectJava) {
+        const QString found = QStandardPaths::findExecutable(QStringLiteral("java"));
+        return !found.isEmpty() && inspectJava(found).isValid();
+    }
+    return false;
+}
 } // namespace
 
 QString onboardingSettingsPath()
@@ -61,6 +76,7 @@ OnboardingSettings loadOnboardingSettings()
         return settings;
 
     const QJsonObject object = document.object();
+    settings.schema = clampedInt(object, QStringLiteral("schema"), 1, 1, 100);
     settings.completed = clampedBool(object, QStringLiteral("completed"), false);
     settings.javaPath = clampedString(object, QStringLiteral("javaPath"), QString());
     settings.autoDetectJava = clampedBool(object, QStringLiteral("autoDetectJava"), true);
@@ -91,6 +107,7 @@ bool saveOnboardingSettings(const OnboardingSettings &settings, QString *error)
     }
 
     QJsonObject object;
+    object.insert(QStringLiteral("schema"), kOnboardingSchema);
     object.insert(QStringLiteral("completed"), settings.completed);
     object.insert(QStringLiteral("javaPath"), settings.javaPath);
     object.insert(QStringLiteral("autoDetectJava"), settings.autoDetectJava);
@@ -121,17 +138,7 @@ bool shouldShowOnboarding(const OnboardingSettings &settings)
 {
     if (!settings.completed)
         return true;
-    if (!settings.javaPath.trimmed().isEmpty()) {
-        QString error;
-        if (inspectJava(settings.javaPath.trimmed(), &error).isValid())
-            return false;
-    }
-    if (settings.autoDetectJava) {
-        const QString found = QStandardPaths::findExecutable(QStringLiteral("java"));
-        if (!found.isEmpty() && inspectJava(found).isValid())
-            return false;
-    }
-    return true;
+    return !javaRuntimeReady(settings);
 }
 
 OnboardingController::OnboardingController(QObject *parent)
@@ -144,8 +151,34 @@ OnboardingController::OnboardingController(QObject *parent)
 void OnboardingController::reload()
 {
     m_settings = loadOnboardingSettings();
+    m_forceJavaPage = false;
     emit changed();
     detectJava();
+}
+
+bool OnboardingController::needJavaPage() const
+{
+    return m_forceJavaPage || m_settings.schema < kOnboardingSchema
+        || !javaRuntimeReady(m_settings);
+}
+
+bool OnboardingController::needAppearancePage() const
+{
+    return m_settings.schema < kOnboardingSchema
+        || m_settings.appearance == QStringLiteral("system");
+}
+
+bool OnboardingController::needDownloadPage() const
+{
+    return m_settings.schema < kOnboardingSchema
+        || (m_settings.downloadSourceMode == 0 && m_settings.proxyMode == 0);
+}
+
+void OnboardingController::showJavaPage()
+{
+    if (m_forceJavaPage) return;
+    m_forceJavaPage = true;
+    emit changed();
 }
 
 void OnboardingController::setStatus(const QString &text)
@@ -230,6 +263,13 @@ void OnboardingController::setLoggedIn(bool value)
     if (m_settings.loggedIn == value)
         return;
     m_settings.loggedIn = value;
+    // 登录成功发生在其 own 异步流程里，可能早于 finish()；
+    // 立即持久化，FinishPage 与重启后的 setup.json 都能看到登录状态。
+    QString error;
+    if (!saveOnboardingSettings(m_settings, &error))
+        setStatus(QStringLiteral("保存登录状态失败：%1").arg(error));
+    else
+        m_settings.schema = kOnboardingSchema;
     emit changed();
 }
 
@@ -300,6 +340,7 @@ void OnboardingController::finish()
     toSave.downloadSourceMode = qBound(0, m_settings.downloadSourceMode, 2);
     toSave.proxyMode = qBound(0, m_settings.proxyMode, 3);
     toSave.completed = true;
+    toSave.schema = kOnboardingSchema;
 
     QString error;
     if (!saveOnboardingSettings(toSave, &error)) {

@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>valley.png</file>
         <file>mountain.svg</file>
+        <file>org.laoqijun2.local-launcher.svg</file>
         <file>folder.svg</file>
         <file>java.svg</file>
         <file>shield.svg</file>

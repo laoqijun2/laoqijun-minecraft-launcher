@@ -1,4 +1,5 @@
 #include "credentials.h"
+#include "auth.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -14,8 +15,12 @@
 #include <algorithm>
 #include <utility>
 
-#include <openssl/evp.h>
-#include <openssl/rand.h>
+#if __has_include(<openssl/evp.h>) && __has_include(<openssl/rand.h>) \
+    && !defined(LAUNCHER_NO_OPENSSL)
+#  define LAUNCHER_HAS_OPENSSL 1
+#  include <openssl/evp.h>
+#  include <openssl/rand.h>
+#endif
 
 #if __has_include(<qt6keychain/keychain.h>) && !defined(LAUNCHER_NO_KEYCHAIN)
 #  define LAUNCHER_HAS_KEYCHAIN 1
@@ -126,6 +131,7 @@ bool parseAccounts(const QByteArray &bytes, QVector<StoredMicrosoftAccount> *acc
     return true;
 }
 
+#if defined(LAUNCHER_HAS_OPENSSL)
 struct EvpCipherCtx {
     EVP_CIPHER_CTX *ctx = nullptr;
 
@@ -317,6 +323,32 @@ bool decryptPayload(const QByteArray &key, const QByteArray &stored, QByteArray 
     secureClear(buffer);
     return true;
 }
+#else
+// 未安装 OpenSSL 开发库时不链接 libcrypto，本地加密回退不可用但程序仍可构建运行。
+bool readMasterKey(const QString &, QByteArray *, QString *error)
+{
+    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    return false;
+}
+
+bool createMasterKey(const QString &, QByteArray *, QString *error)
+{
+    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    return false;
+}
+
+bool encryptPayload(const QByteArray &, const QByteArray &, QByteArray *, QString *error)
+{
+    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    return false;
+}
+
+bool decryptPayload(const QByteArray &, const QByteArray &, QByteArray *, QString *error)
+{
+    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    return false;
+}
+#endif
 
 bool writeEncryptedFile(const QString &path, const QByteArray &bytes, QString *error)
 {
@@ -426,6 +458,18 @@ StoredMicrosoftAccount StoredMicrosoftAccount::fromJson(const QJsonObject &obj)
         if (!account.updatedAt.isValid())
             account.updatedAt = QDateTime::fromString(updated, Qt::ISODate);
     }
+    return account;
+}
+
+StoredMicrosoftAccount StoredMicrosoftAccount::fromIdentity(const MicrosoftIdentity &identity)
+{
+    StoredMicrosoftAccount account;
+    account.key = identity.uuid;
+    account.name = identity.name;
+    account.uuid = identity.uuid;
+    account.xuid = identity.xuid;
+    account.refreshToken = identity.refreshToken;
+    account.updatedAt = QDateTime::currentDateTime();
     return account;
 }
 
@@ -665,4 +709,34 @@ void CredentialStore::forgetPasswordCache()
     // insecureFallback，也不在实例中长期持有口令，这里清零瞬时载荷缓冲。
     secureClear(keychainCache);
     keychainCache.squeeze();
+}
+
+QString credentialSelectionPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/msa-selection.json");
+}
+
+QString loadCredentialSelection()
+{
+    QFile file(credentialSelectionPath());
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const auto doc = QJsonDocument::fromJson(file.readAll());
+    return doc.isObject() ? doc.object().value(QStringLiteral("selected")).toString()
+                          : QString();
+}
+
+bool saveCredentialSelection(const QString &key)
+{
+    const QString path = credentialSelectionPath();
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    const auto body = QJsonDocument(QJsonObject{{QStringLiteral("selected"), key}})
+                          .toJson(QJsonDocument::Compact);
+    if (file.write(body) != body.size() || !file.commit()) {
+        file.cancelWriting();
+        return false;
+    }
+    return true;
 }

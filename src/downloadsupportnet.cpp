@@ -12,16 +12,6 @@
 #include <algorithm>
 
 namespace {
-constexpr int kMaxProbeRedirects = 3;
-constexpr qint64 kProbeMinBytes = 64 * 1024;
-constexpr int kDefaultProbeTimeoutMs = 8000;
-
-bool betterProbeResult(const MirrorProbeResult &a, const MirrorProbeResult &b)
-{
-    if (a.ok != b.ok) return a.ok;
-    if (!a.ok) return false;
-    return a.elapsedMs < b.elapsedMs;
-}
 } // namespace
 
 QNetworkProxy LauncherProxyConfig::toNetworkProxy() const

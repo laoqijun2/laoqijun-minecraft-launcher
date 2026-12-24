@@ -15,17 +15,6 @@
 #include <QStandardPaths>
 
 namespace {
-QString selectedMicrosoftKey()
-{
-    const QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-                         + "/msa-selection.json";
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return {};
-    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
-    return document.isObject() ? document.object().value("selected").toString() : QString();
-}
-
 QString proxyModeName(int mode)
 {
     static const char *const names[] = {"跟随系统", "直连", "HTTP 代理", "SOCKS5 代理"};
@@ -75,7 +64,7 @@ void HomeController::refresh()
     QVector<StoredMicrosoftAccount> saved;
     QString credentialError;
     if (credentials.loadAccounts(&saved, &credentialError) && !saved.isEmpty()) {
-        const QString key = selectedMicrosoftKey();
+        const QString key = loadCredentialSelection();
         StoredMicrosoftAccount chosen;
         for (const auto &item : saved) {
             if (!key.isEmpty() && item.key == key) {

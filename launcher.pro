@@ -3,11 +3,31 @@ QT += widgets concurrent svg network qml quick
 unix: LIBS += -lz
 win32-msvc: LIBS += zlib.lib
 win32-g++|win32-clang-g++: LIBS += -lz
-# 凭据持久化：本地 AES-256-GCM 回退使用 OpenSSL libcrypto；Linux 优先 QtKeychain。
-unix: LIBS += -lcrypto
-unix:!macx: LIBS += -lqt6keychain
-win32-msvc: LIBS += libcrypto.lib
-win32-g++|win32-clang-g++: LIBS += -lcrypto
+# 凭据持久化依赖为可选构建依赖，缺失时 src/credentials.cpp 的 __has_include
+# 自动降级（无 QtKeychain 只用本地加密；无 OpenSSL 禁用凭据持久化）。
+OPENSSL_AVAILABLE = 0
+packagesExist(libcrypto): OPENSSL_AVAILABLE = 1
+packagesExist(openssl): OPENSSL_AVAILABLE = 1
+exists($$[QT_INSTALL_HEADERS]/openssl/evp.h): OPENSSL_AVAILABLE = 1
+exists(/usr/include/openssl/evp.h): OPENSSL_AVAILABLE = 1
+exists(/usr/local/include/openssl/evp.h): OPENSSL_AVAILABLE = 1
+win32-msvc:exists($$(OPENSSL_ROOT_DIR)/include/openssl/evp.h): OPENSSL_AVAILABLE = 1
+equals(OPENSSL_AVAILABLE, 1) {
+    unix: LIBS += -lcrypto
+    win32-msvc: LIBS += libcrypto.lib
+    win32-g++|win32-clang-g++: LIBS += -lcrypto
+}
+unix:!macx {
+    KEYCHAIN_AVAILABLE = 0
+    packagesExist(qt6keychain): KEYCHAIN_AVAILABLE = 1
+    exists($$[QT_INSTALL_HEADERS]/qt6keychain/keychain.h): KEYCHAIN_AVAILABLE = 1
+    exists(/usr/include/qt6keychain/keychain.h): KEYCHAIN_AVAILABLE = 1
+    exists(/usr/local/include/qt6keychain/keychain.h): KEYCHAIN_AVAILABLE = 1
+    exists($$[QT_INSTALL_LIBS]/libqt6keychain.so): KEYCHAIN_AVAILABLE = 1
+    exists(/usr/lib/libqt6keychain.so): KEYCHAIN_AVAILABLE = 1
+    exists(/usr/lib64/libqt6keychain.so): KEYCHAIN_AVAILABLE = 1
+    equals(KEYCHAIN_AVAILABLE, 1): LIBS += -lqt6keychain
+}
 CONFIG += c++17
 TARGET = local-launcher
 SOURCES += src/main.cpp src/home.cpp src/accounts.cpp src/readiness.cpp \
@@ -31,4 +51,8 @@ RESOURCES += assets/art.qrc qml/qml.qrc
 desktop.files = org.laoqijun2.local-launcher.desktop
 desktop.path = $$[QT_INSTALL_DATA]/applications
 INSTALLS += desktop
+# XDG 应用图标（与 .desktop 的 Icon=org.laoqijun2.local-launcher 一致）
+icon.files = assets/org.laoqijun2.local-launcher.svg
+icon.path = $$[QT_INSTALL_DATA]/icons/hicolor/scalable/apps
+INSTALLS += icon
 SOURCES += src/downloadsupportnet.cpp

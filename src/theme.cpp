@@ -14,6 +14,7 @@
 
 namespace {
 constexpr char kDesktopFile[] = "org.laoqijun2.local-launcher";
+QString g_appearanceOverride;  // "dark" / "light"；空表示跟随系统
 
 QString kdeGlobalsPath()
 {
@@ -153,8 +154,49 @@ QString kde_theme::effectiveIconTheme()
     return isDarkScheme() ? QStringLiteral("breeze-dark") : QStringLiteral("breeze");
 }
 
+void kde_theme::applyAppearanceOverride(const QString &appearance)
+{
+    g_appearanceOverride = (appearance == QStringLiteral("dark")
+                            || appearance == QStringLiteral("light"))
+        ? appearance : QString();
+    auto *hints = QGuiApplication::styleHints();
+    if (!hints) return;
+    if (g_appearanceOverride == QStringLiteral("dark")) {
+        hints->setColorScheme(Qt::ColorScheme::Dark);
+        // KDE 平台主题会固定 styleHints()->colorScheme()，因此显式覆盖时
+        // 同步调整调色板，保证 Widgets 与内联 QSS 真正切换深色/浅色。
+        QPalette palette = QGuiApplication::palette();
+        palette.setColor(QPalette::Window, QColor(0x20, 0x23, 0x26));
+        palette.setColor(QPalette::WindowText, QColor(0xfc, 0xfc, 0xfc));
+        palette.setColor(QPalette::Base, QColor(0x14, 0x16, 0x18));
+        palette.setColor(QPalette::Text, QColor(0xfc, 0xfc, 0xfc));
+        palette.setColor(QPalette::Button, QColor(0x29, 0x2c, 0x30));
+        palette.setColor(QPalette::ButtonText, QColor(0xfc, 0xfc, 0xfc));
+        palette.setColor(QPalette::Highlight, QColor(0x3d, 0xae, 0xe9));
+        palette.setColor(QPalette::HighlightedText, QColor(0xfc, 0xfc, 0xfc));
+        QGuiApplication::setPalette(palette);
+    } else if (g_appearanceOverride == QStringLiteral("light")) {
+        hints->setColorScheme(Qt::ColorScheme::Light);
+        QPalette palette = QGuiApplication::palette();
+        palette.setColor(QPalette::Window, QColor(0xef, 0xef, 0xef));
+        palette.setColor(QPalette::WindowText, QColor(0x00, 0x00, 0x00));
+        palette.setColor(QPalette::Base, QColor(0xff, 0xff, 0xff));
+        palette.setColor(QPalette::Text, QColor(0x00, 0x00, 0x00));
+        palette.setColor(QPalette::Button, QColor(0xef, 0xef, 0xef));
+        palette.setColor(QPalette::ButtonText, QColor(0x00, 0x00, 0x00));
+        palette.setColor(QPalette::Highlight, QColor(0x30, 0x8c, 0xc6));
+        palette.setColor(QPalette::HighlightedText, QColor(0xff, 0xff, 0xff));
+        QGuiApplication::setPalette(palette);
+    }
+    // system：保留 KDE 平台主题给出的配色方案，不覆盖。
+}
+
 QString kde_theme::colorSchemeName()
 {
+    if (g_appearanceOverride == QStringLiteral("dark"))
+        return QStringLiteral("Breeze Dark");
+    if (g_appearanceOverride == QStringLiteral("light"))
+        return QStringLiteral("Breeze Light");
     auto settings = kdeGlobals();
     if (settings) {
         const QString configured = readKdeString(*settings, QStringLiteral("General"),

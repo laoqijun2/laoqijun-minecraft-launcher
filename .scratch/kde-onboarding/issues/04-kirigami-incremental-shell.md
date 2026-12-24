@@ -12,7 +12,8 @@
 - [x] C++ 后端以可注入上下文暴露给 QML（Java、外观、下载源/代理、登录、启动状态），现有 28 套 QtTest 继续通过。
 - [x] 首页与首次运行引导使用 Kirigami/QML；其余 Widgets 对话框按页面逐步替换并统一读取系统配色。
 
-## 实施记录
+## Comments
 
 - Kirigami/QML 首次运行引导已落地；`qml/Main.qml` 的主页面仍是占位页，实际主窗口仍由 `Home` Widgets 承担（但所有配色已改为读取 KDE 调色板）。后续按页面逐步替换。
 - 首页外壳已落地：`qml/HomePage.qml` 是 Kirigami 主页面，通过 `src/homecontroller.h/.cpp`（上下文属性 `home`）读取 `setup.json`、账号/实例/凭据/下载源与 KDE 配色，展示实例与 Java、玩家身份、下载源与代理、外观状态；「打开经典界面」进入 Widgets `Home` 完成安装、模组、启动前检查与诊断，「重新运行首次运行引导」切回 Kirigami 向导。`src/main.cpp` 常驻 QML 引擎并在首页/引导切换时同步 `reloadExternalSettings()`；`--measure-startup` / `--measure-restore` 仍直接显示 Widgets 首页，保持原有测量输出语义。新增 `tst_homecontroller`、`tst_qmlshell` 两套集成测试，全部 QML 通过 `qmllint`。
+- 复审补充：首次运行引导登录状态改为 `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` + `QPointer` 回传 GUI 线程，并由 `OnboardingController::setLoggedIn()` 持久化到 `setup.json`；`FinishPage` 能反映登录结果。QML 页面里从未发出的信号已清理。

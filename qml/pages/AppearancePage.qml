@@ -8,10 +8,7 @@ ColumnLayout {
     property var controller: null
     property string title: "外观"
     spacing: Kirigami.Units.largeSpacing
-    signal skipRequested()
-    signal signInRequested()
-    signal configureJavaRequested()
-
+            
     // 集成时可把 kde_theme::colorSchemeName() 作为上下文属性 "kdeColorScheme" 传入；
     // 未传入时根据 Kirigami.Theme 的当前背景亮度给出深色/浅色判断。
     readonly property string detectedScheme: {

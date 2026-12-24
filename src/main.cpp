@@ -21,6 +21,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QtConcurrentRun>
+#include <functional>
 #include <memory>
 #include <cstdio>
 
@@ -47,6 +48,17 @@ public:
 
 // 首次运行引导的微软登录按钮：复用 auth.cpp 的官方登录链，成功后把刷新令牌
 // 交给 CredentialStore；失败提示只进 statusText，绝不显示令牌或授权码。
+// 本函数在 QtConcurrent 工作线程运行，所有对 GUI 对象 OnboardingController 的
+// 写入都经 Qt::QueuedConnection 排队，并在目标线程用 QPointer 再次确认存活。
+static void postToOnboarding(const QPointer<OnboardingController> &controller,
+                             std::function<void(OnboardingController *)> action)
+{
+    if (!controller) return;
+    QMetaObject::invokeMethod(controller.data(), [controller, action] {
+        if (controller) action(controller);
+    }, Qt::QueuedConnection);
+}
+
 static void runOnboardingSignIn(QPointer<OnboardingController> controller)
 {
     MicrosoftAuth auth;
@@ -55,32 +67,34 @@ static void runOnboardingSignIn(QPointer<OnboardingController> controller)
     auth.setBrowser(authSystemBrowser());
     auth.setCallbackFactory(authLoopbackCallback());
     auth.setStatusHandler([controller](const QString &status) {
-        if (controller) controller->setProperty("statusText", status);
+        postToOnboarding(controller, [status](OnboardingController *c) {
+            c->setProperty("statusText", status);
+        });
     });
     const auto result = auth.signIn();
     if (!result.ok()) {
-        if (controller) controller->setProperty("statusText", result.reason);
+        const QString reason = result.reason;
+        postToOnboarding(controller, [reason](OnboardingController *c) {
+            c->setProperty("statusText", reason);
+        });
         return;
     }
-    StoredMicrosoftAccount stored;
-    stored.key = result.identity.uuid;
-    stored.name = result.identity.name;
-    stored.uuid = result.identity.uuid;
-    stored.xuid = result.identity.xuid;
-    stored.refreshToken = result.identity.refreshToken;
-    stored.updatedAt = QDateTime::currentDateTime();
+    const StoredMicrosoftAccount stored = StoredMicrosoftAccount::fromIdentity(result.identity);
     CredentialStore store;
     QString error;
     if (store.upsertAccount(stored, &error)) {
-        if (controller) {
-            controller->setLoggedIn(true);
-            controller->setProperty("statusText",
-                                    QStringLiteral("已登录 %1（凭据保护：%2）")
-                                        .arg(stored.name, store.protectionLevel()));
-        }
-    } else if (controller) {
-        controller->setProperty("statusText",
-                                QStringLiteral("登录成功但凭据未能保存：%1").arg(error));
+        const QString statusText = QStringLiteral("已登录 %1（凭据保护：%2）")
+                                       .arg(stored.name, store.protectionLevel());
+        postToOnboarding(controller, [statusText](OnboardingController *c) {
+            c->setLoggedIn(true);
+            c->setProperty("statusText", statusText);
+        });
+    } else {
+        const QString statusText =
+            QStringLiteral("登录成功但凭据未能保存：%1").arg(error);
+        postToOnboarding(controller, [statusText](OnboardingController *c) {
+            c->setProperty("statusText", statusText);
+        });
     }
 }
 
@@ -110,14 +124,16 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     // XDG 应用 ID、KDE 配色/图标/字体：尊重玩家显式设置的 QT_QPA_PLATFORMTHEME。
     kde_theme::applyDesktopIntegration(&app);
+    const auto initialSetup = loadOnboardingSettings();
+    // 首次运行引导中显式选择的深色/浅色覆盖桌面默认；system 保持 KDE 主题。
+    kde_theme::applyAppearanceOverride(initialSetup.appearance);
     StartupMeasure measure;
     measure.timer = timer;
     app.setApplicationName("Local Launcher");
-    app.setWindowIcon(QIcon(":/mountain.svg"));
+    app.setWindowIcon(QIcon(":/org.laoqijun2.local-launcher.svg"));
 
     const bool measureStartup = app.arguments().contains("--measure-startup");
     const bool measureRestore = app.arguments().contains("--measure-restore");
-    const auto initialSetup = loadOnboardingSettings();
 
     // Kirigami/QML 外壳的控制器与引擎：常驻整个进程，首页与引导共享同一套状态。
     // 测量入口跳过 QML 外壳，直接显示 Widgets 首页以保持原有首帧/恢复报告语义。
@@ -126,17 +142,17 @@ int main(int argc, char **argv)
     std::unique_ptr<QQmlApplicationEngine> qmlEngine;
     QPointer<QObject> qmlRoot;
 
-    const auto setup = loadOnboardingSettings();
     // 把首次运行引导里的下载源与代理选择写入持久化设置（已有显式选择时不被覆盖）。
-    if (setup.completed) {
+    if (initialSetup.completed) {
         SourcePreferenceStore sourceSettings;
         if (!sourceSettings.hasSavedChoice()) {
-            const auto mode = static_cast<DownloadSourceMode>(qBound(0, setup.downloadSourceMode, 2));
+            const auto mode = static_cast<DownloadSourceMode>(
+                qBound(0, initialSetup.downloadSourceMode, 2));
             sourceSettings.save(mode);
         }
         if (!QFileInfo::exists(launcherProxyConfigPath())) {
             LauncherProxyConfig proxy;
-            proxy.mode = static_cast<LauncherProxyMode>(qBound(0, setup.proxyMode, 3));
+            proxy.mode = static_cast<LauncherProxyMode>(qBound(0, initialSetup.proxyMode, 3));
             saveLauncherProxyConfig(proxy);
         }
     }

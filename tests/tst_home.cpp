@@ -36,6 +36,7 @@
 #include <QScopeGuard>
 #include <QScrollBar>
 #include <QSemaphore>
+#include <QStandardPaths>
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -5969,6 +5970,69 @@ private slots:
         QVERIFY2(instances->currentText().contains(QStringLiteral("Forge 47.4.32")),
                  qPrintable(instances->currentText()));
         QVERIFY(home.findChild<QPushButton *>("launch")->isEnabled());
+    }
+
+    void microsoftRefreshFailureKeepsMicrosoftAccountSelected()
+    {
+        const QString xdgBefore = qEnvironmentVariable("XDG_DATA_HOME");
+        const QString homeBefore = qEnvironmentVariable("HOME");
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        qputenv("HOME", temp.path().toUtf8());
+        qputenv("XDG_DATA_HOME", temp.filePath("share").toUtf8());
+        const auto restoreEnv = qScopeGuard([&] {
+            if (!homeBefore.isEmpty()) qputenv("HOME", homeBefore.toUtf8());
+            else qunsetenv("HOME");
+            if (!xdgBefore.isEmpty()) qputenv("XDG_DATA_HOME", xdgBefore.toUtf8());
+            else qunsetenv("XDG_DATA_HOME");
+        });
+
+        // 保存一个离线账号与一个已持久化凭据的微软账号，并明确选中后者。
+        {
+            AccountStore offline;
+            QString error;
+            QVERIFY(offline.add(QStringLiteral("OfflineBob"), &error).isValid());
+            StoredMicrosoftAccount stored;
+            stored.key = QStringLiteral("msa-uuid-1");
+            stored.name = QStringLiteral("Alex");
+            stored.uuid = stored.key;
+            stored.xuid = QStringLiteral("xuid-1");
+            stored.refreshToken = QStringLiteral("fake-refresh-token-refresh-test");
+            CredentialStore store;
+            QVERIFY2(store.upsertAccount(stored, &error), qPrintable(error));
+            const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+            QVERIFY(QDir().mkpath(appData));
+            QFile selection(appData + QStringLiteral("/msa-selection.json"));
+            QVERIFY(selection.open(QIODevice::WriteOnly));
+            selection.write(QJsonDocument(QJsonObject{{QStringLiteral("selected"), stored.key}})
+                                .toJson(QJsonDocument::Compact));
+            selection.close();
+        }
+
+        MicrosoftAuthSetup setup;
+        setup.config.clientId = QStringLiteral("fake-client-id-refresh-test");
+        setup.enableCredentialPersistence = true;
+        setup.http = [](const AuthRequest &, AuthResponse *response) {
+            response->status = 401;
+            response->body = "{\"error\":\"invalid_grant\"}";
+            return true;
+        };
+        setup.browser = [](const QUrl &) { return true; };
+        setup.callback = [](QString *) -> std::shared_ptr<AuthCallback> { return {}; };
+
+        Home home;
+        home.setMicrosoftAuthSetup(setup);
+        home.reloadExternalSettings();  // 触发启动时的静默刷新，注入的刷新必定失败
+        QTRY_VERIFY_WITH_TIMEOUT(label(home, "badge")->text().contains(
+                                     QStringLiteral("微软登录未完成")), 5000);
+        auto *account = combo(home, "account");
+        QCOMPARE(account->currentData().toString(), QStringLiteral("msa:msa-uuid-1"));
+        QVERIFY2(account->currentText().contains(QStringLiteral("需重新登录")),
+                 qPrintable(account->currentText()));
+        QCOMPARE(field(home, QStringLiteral("离线玩家名"))->text(),
+                 QStringLiteral("Alex"));
+        QVERIFY(label(home, "description")->text().contains(
+                    QStringLiteral("重新登录")));
     }
 };
 

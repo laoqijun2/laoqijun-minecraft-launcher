@@ -7,40 +7,35 @@ Kirigami.ScrollablePage {
     id: root
 
     property var controller: (typeof launcher !== "undefined" ? launcher : null)
-    property bool javaDetected: false
     property bool configureJava: false
     property int stepIndex: 0
 
+    readonly property bool includeJava: root.configureJava
+        || (root.controller ? root.controller.needJavaPage : true)
+    readonly property bool includeAppearance: root.controller ? root.controller.needAppearancePage : true
+    readonly property bool includeDownload: root.controller ? root.controller.needDownloadPage : true
+
     readonly property var steps: {
         var list = [];
-        if (!root.javaDetected || root.configureJava)
+        if (root.includeJava)
             list.push({ title: "Java 运行时", page: "pages/JavaPage.qml" });
+        if (root.includeAppearance)
         list.push({ title: "外观", page: "pages/AppearancePage.qml" });
+        if (root.includeDownload)
         list.push({ title: "下载源与代理", page: "pages/DownloadPage.qml" });
         list.push({ title: "微软账号", page: "pages/LoginPage.qml" });
         list.push({ title: "完成", page: "pages/FinishPage.qml" });
         return list;
     }
     readonly property int stepCount: steps.length
-    readonly property var currentStep: steps[Math.min(Math.max(stepIndex, 0), stepCount - 1)]
+    readonly property int clampedIndex: Math.min(Math.max(stepIndex, 0), stepCount - 1)
+    readonly property var currentStep: steps[root.clampedIndex]
 
     title: "首次运行引导 · " + (currentStep ? currentStep.title : "")
 
     onCurrentStepChanged: {
-        if (root.currentStep)
+        if (root.currentStep && !stepLoader.source.toString().endsWith(root.currentStep.page))
             stepLoader.setSource(root.currentStep.page, { "controller": root.controller })
-    }
-
-    onJavaDetectedChanged: {
-        var currentUrl = stepLoader.source.toString()
-        var newIndex = -1
-        for (var i = 0; i < steps.length; ++i) {
-            if (currentUrl.endsWith(steps[i].page)) {
-                newIndex = i
-                break
-            }
-        }
-        stepIndex = newIndex >= 0 ? newIndex : 0
     }
 
     Component.onCompleted: {
@@ -48,18 +43,20 @@ Kirigami.ScrollablePage {
             root.controller.detectJava()
     }
 
-    Connections {
-        target: root.controller
-        function onChanged() {
-            if (!root.controller)
-                return
-            var status = root.controller.statusText
-            var failed = status.indexOf("无法识别") >= 0
-                         || status.indexOf("未检测到") >= 0
-                         || status.indexOf("尚未指定") >= 0
-                         || status.indexOf("失败") >= 0
-            root.javaDetected = Boolean(root.controller.javaPath) && !failed
-        }
+    function nextStep() {
+        root.stepIndex = Math.min(root.clampedIndex + 1, root.stepCount - 1)
+    }
+
+    function reconfigureJava() {
+        if (root.controller)
+            root.controller.showJavaPage()
+        root.configureJava = true
+        root.stepIndex = 0
+    }
+
+    function signInMicrosoft() {
+        if (root.controller)
+            root.controller.signInMicrosoft()
     }
 
     ColumnLayout {
@@ -92,6 +89,14 @@ Kirigami.ScrollablePage {
         Loader {
             id: stepLoader
             Layout.fillWidth: true
+            onLoaded: {
+                if (item["skipRequested"])
+                    item["skipRequested"].connect(root.nextStep)
+                if (item["signInRequested"])
+                    item["signInRequested"].connect(root.signInMicrosoft)
+                if (item["configureJavaRequested"])
+                    item["configureJavaRequested"].connect(root.reconfigureJava)
+            }
         }
 
         QQC2.Label {
@@ -111,9 +116,9 @@ Kirigami.ScrollablePage {
 
             QQC2.Button {
                 text: "上一步"
-                enabled: root.stepIndex > 0 || root.configureJava
+                enabled: root.clampedIndex > 0 || root.configureJava
                 onClicked: {
-                    if (root.stepIndex > 0) {
+                    if (root.clampedIndex > 0) {
                         root.stepIndex--
                     } else if (root.configureJava) {
                         root.configureJava = false
@@ -122,31 +127,16 @@ Kirigami.ScrollablePage {
                 }
             }
             QQC2.Button {
-                text: root.stepIndex === root.stepCount - 1 ? "完成" : "下一步"
+                text: root.clampedIndex === root.stepCount - 1 ? "完成" : "下一步"
                 enabled: root.controller !== null
                 onClicked: {
-                    if (root.stepIndex === root.stepCount - 1) {
+                    if (root.clampedIndex === root.stepCount - 1) {
                         root.controller.finish()
                     } else {
-                        root.stepIndex = Math.min(root.stepIndex + 1, root.stepCount - 1)
+                        root.nextStep()
                     }
                 }
             }
-        }
-    }
-
-    Connections {
-        target: stepLoader.item
-        function onSkipRequested() {
-            root.stepIndex = Math.min(root.stepIndex + 1, root.stepCount - 1)
-        }
-        function onSignInRequested() {
-            if (root.controller)
-                root.controller.signInMicrosoft()
-        }
-        function onConfigureJavaRequested() {
-            root.configureJava = true
-            root.stepIndex = 0
         }
     }
 }

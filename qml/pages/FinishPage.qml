@@ -9,14 +9,12 @@ ColumnLayout {
     property string title: "完成"
     signal configureJavaRequested()
     spacing: Kirigami.Units.largeSpacing
-    signal skipRequested()
-    signal signInRequested()
-
+        
     function summaryText() {
         if (!root.controller)
             return "尚未连接引导控制器。"
         var appearanceNames = { system: "跟随系统", dark: "始终深色", light: "始终浅色" }
-        var sourceNames = ["自动（BMCLAPI 优先）", "仅官方源", "仅 BMCLAPI"]
+        var sourceNames = ["自动（测速选优）", "仅官方源", "仅 BMCLAPI"]
         var proxyNames = ["跟随系统", "直连", "HTTP 代理", "SOCKS5 代理"]
         var appearance = appearanceNames[root.controller.appearance] || "跟随系统"
         var source = sourceNames[root.controller.downloadSourceMode] || "自动"
