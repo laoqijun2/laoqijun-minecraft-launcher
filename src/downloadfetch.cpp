@@ -243,7 +243,10 @@ DownloadFetch httpDownloadFetch()
             response->streamed = sinkOpened && !resume.partPath.isEmpty();
             response->streamedBytes = response->streamed ? written : 0;
             response->validator = validatorOf(reply, target.host());
-            response->partial = offset > 0 && status == 206;
+            // 206 表示服务端执行了 Range 请求；200 表示返回了完整内容，断点续传不适用。
+            // 分块模式第一块从 0 开始（offset == 0），但请求同样带 Range 头，
+            // 因此以「是否发送了 Range」而不是「offset > 0」判定 partial。
+            response->partial = !range.isEmpty() && status == 206;
             response->totalSize = totalSizeOf(reply, status, bodySize);
             reply->deleteLater();
             if (status >= 300 && status < 400) {
