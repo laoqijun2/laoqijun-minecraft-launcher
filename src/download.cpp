@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -1095,10 +1096,24 @@ QVector<DownloadSourceTarget> downloadTargets(const QUrl &official, DownloadSour
     return targets;
 }
 
-DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
-                                  const DownloadSourcePolicy &policy,
-                                  const DownloadJsonFetch &fetch, qint64 maxBytes,
-                                  bool allowOtherSource)
+// 只有瞬时错误才在同一来源上重试；404/403 等明确的缺项立刻交给换源或 gating。
+bool retryableMetadataError(const QString &error)
+{
+    if (error.contains(QStringLiteral("404"))
+        || error.contains(QStringLiteral("403"))
+        || error.contains(QStringLiteral("Not Found"), Qt::CaseInsensitive))
+        return false;
+    if (rateLimited(error)) return true;
+    if (QRegularExpression(QStringLiteral("\\b5[0-9]{2}\\b")).match(error).hasMatch())
+        return true;
+    return classifyFetchError(error) == DownloadFailureKind::Timeout;
+}
+
+DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &category,
+                                      const DownloadSourcePolicy &policy,
+                                      const DownloadJsonFetch &fetch, qint64 maxBytes,
+                                      bool allowOtherSource, int retries,
+                                      int retryDelayMs, int rateLimitDelayMs)
 {
     DownloadMetadata meta;
     meta.category = category;
@@ -1131,25 +1146,36 @@ DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
         return meta;
     }
     QStringList failures;
+    const int attemptsPerSource = qMax(1, retries + 1);
     for (const auto &target : allowed) {
         meta.attemptedUrl = target.url.toString();
-        QByteArray body;
-        QString failure;
-        if (fetch(target.url, &body, &failure)) {
-            if (maxBytes > 0 && body.size() > maxBytes) {
-                failures << QStringLiteral("%1：%2 响应过大")
-                                .arg(downloadSourceName(target.source), category);
-                continue;
+        QString lastFailure;
+        for (int attempt = 0; attempt < attemptsPerSource; ++attempt) {
+            if (attempt > 0) {
+                const int delay = rateLimited(lastFailure) ? rateLimitDelayMs * attempt
+                                                           : retryDelayMs;
+                if (delay > 0) QThread::msleep(static_cast<unsigned long>(delay));
             }
-            meta.ok = true;
-            meta.body = body;
-            meta.source = target.source;
-            meta.switched = target.source != policy.preferred;
-            return meta;
+            QByteArray body;
+            QString failure;
+            if (fetch(target.url, &body, &failure)) {
+                if (maxBytes > 0 && body.size() > maxBytes) {
+                    lastFailure = QStringLiteral("%1 响应过大").arg(category);
+                    break;
+                }
+                meta.ok = true;
+                meta.body = body;
+                meta.source = target.source;
+                meta.switched = target.source != policy.preferred;
+                return meta;
+            }
+            lastFailure = failure.isEmpty() ? QStringLiteral("取数失败") : failure;
+            if (attempt + 1 < attemptsPerSource && retryableMetadataError(lastFailure))
+                continue;
+            break;
         }
         failures << QStringLiteral("%1：%2")
-                        .arg(downloadSourceName(target.source),
-                             failure.isEmpty() ? QStringLiteral("取数失败") : failure);
+                        .arg(downloadSourceName(target.source), lastFailure);
     }
     meta.error = failures.join(QStringLiteral("；"));
     if (policy.locked()) {
@@ -1162,6 +1188,66 @@ DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
                                  .arg(category, downloadSourceName(other));
     }
     return meta;
+}
+
+DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
+                                  const DownloadSourcePolicy &policy,
+                                  const DownloadJsonFetch &fetch, qint64 maxBytes,
+                                  bool allowOtherSource)
+{
+    return downloadMetadataImpl(official, category, policy, fetch, maxBytes, allowOtherSource,
+                                0, 0, 0);
+}
+
+bool MetadataPrefetchResult::ok() const
+{
+    for (const auto &item : items) {
+        if (!item.ok) return false;
+    }
+    return true;
+}
+
+MetadataPrefetchResult downloadMetadataBatch(const QVector<MetadataPrefetchItem> &items,
+                                             const DownloadSourcePolicy &policy,
+                                             const DownloadJsonFetch &fetch,
+                                             const MetadataPrefetchOptions &options)
+{
+    MetadataPrefetchResult result;
+    result.items.resize(items.size());
+    if (items.isEmpty()) return result;
+    if (!fetch) {
+        for (int index = 0; index < items.size(); ++index) {
+            result.items[index] = downloadMetadataImpl(items.at(index).official,
+                                                       items.at(index).category, policy, fetch,
+                                                       items.at(index).maxBytes,
+                                                       items.at(index).allowOtherSource, 0, 0, 0);
+        }
+        return result;
+    }
+    const int workers = qBound(1, options.concurrency, items.size());
+    const int retries = qMax(0, options.retries);
+    const int retryDelayMs = qMax(0, options.retryDelayMs);
+    const int rateLimitDelayMs = qMax(0, options.rateLimitDelayMs);
+    std::atomic<int> nextIndex{0};
+    QThreadPool pool;
+    pool.setMaxThreadCount(workers);
+    QVector<QFuture<void>> futures;
+    futures.reserve(workers);
+    for (int worker = 0; worker < workers; ++worker) {
+        futures.append(QtConcurrent::run(&pool, [&] {
+            for (;;) {
+                const int index = nextIndex.fetch_add(1);
+                if (index >= items.size()) return;
+                const auto &request = items.at(index);
+                result.items[index] = downloadMetadataImpl(
+                    request.official, request.category, policy, fetch, request.maxBytes,
+                    request.allowOtherSource, retries, retryDelayMs, rateLimitDelayMs);
+            }
+        }));
+    }
+    for (auto &future : futures) future.waitForFinished();
+    pool.waitForDone();
+    return result;
 }
 
 QUrl sourceUrl(const QUrl &official, DownloadSource source)

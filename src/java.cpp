@@ -149,8 +149,17 @@ DownloadMetadata downloadJson(const QUrl &url, const DownloadSourcePolicy &polic
         *body = response.body;
         return true;
     };
-    return downloadMetadata(url, QStringLiteral("Java 运行时清单"), policy, jsonFetch,
-                            kMaxJsonBytes, allowOtherSource);
+    MetadataPrefetchItem request;
+    request.official = url;
+    request.category = QStringLiteral("Java 运行时清单");
+    request.maxBytes = kMaxJsonBytes;
+    request.allowOtherSource = allowOtherSource;
+    MetadataPrefetchOptions options;
+    options.concurrency = 1;
+    options.retries = 1;
+    options.retryDelayMs = 200;
+    options.rateLimitDelayMs = 600;
+    return downloadMetadataBatch({request}, policy, jsonFetch, options).items.first();
 }
 
 } // namespace
