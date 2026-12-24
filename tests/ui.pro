@@ -21,7 +21,7 @@ HEADERS += ../src/home.h ../src/accounts.h ../src/readiness.h ../src/launch.h \
 RESOURCES += ../assets/art.qrc
 SOURCES += ../src/downloadsupport.cpp
 SOURCES += ../src/credentials.cpp
-LIBS += -lcrypto
+include(openssl.pri)
 QT += network
 SOURCES += ../src/theme.cpp
 DEFINES += LAUNCHER_NO_KEYCHAIN

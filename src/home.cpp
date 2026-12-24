@@ -570,25 +570,13 @@ QString Home::microsoftAccountKey(const QString &uuid)
 
 QString Home::loadCredentialSelection() const
 {
-    QFile file(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-               + QStringLiteral("/msa-selection.json"));
-    if (!file.open(QIODevice::ReadOnly)) return {};
-    const auto doc = QJsonDocument::fromJson(file.readAll());
-    return doc.isObject() ? doc.object().value(QStringLiteral("selected")).toString()
-                          : QString();
+    return ::loadCredentialSelection();
 }
 
 void Home::saveCredentialSelection()
 {
     if (!microsoftSetup.enableCredentialPersistence) return;
-    const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    QDir().mkpath(dir);
-    QSaveFile file(dir + QStringLiteral("/msa-selection.json"));
-    if (!file.open(QIODevice::WriteOnly)) return;
-    const auto body = QJsonDocument(QJsonObject{{QStringLiteral("selected"),
-                                                 selectedMicrosoftKey}})
-                          .toJson(QJsonDocument::Compact);
-    if (file.write(body) != body.size() || !file.commit()) file.cancelWriting();
+    ::saveCredentialSelection(selectedMicrosoftKey);
 }
 
 void Home::restoreMicrosoftAccounts()
@@ -628,18 +616,14 @@ void Home::microsoftRefreshFinished()
     if (result.ok()) {
         for (auto &saved : microsoftAccounts) {
             if (saved.key == selectedMicrosoftKey || saved.uuid == result.identity.uuid) {
-                saved.key = result.identity.uuid;
-                saved.name = result.identity.name;
-                saved.uuid = result.identity.uuid;
-                saved.xuid = result.identity.xuid;
-                saved.refreshToken = result.identity.refreshToken;
-                saved.updatedAt = QDateTime::currentDateTime();
+                saved = StoredMicrosoftAccount::fromIdentity(result.identity);
                 selectedMicrosoftKey = saved.key;
                 break;
             }
         }
         microsoftIdentity = result.identity;
         microsoftChosen = true;
+        microsoftNeedsRelogin = false;
         saveCredentialSelection();
         QString error;
         credentialStore.saveAccounts(microsoftAccounts, &error);
@@ -649,10 +633,31 @@ void Home::microsoftRefreshFinished()
                                     .arg(microsoftIdentity.name, credentialStore.protectionLevel())));
         return;
     }
-    microsoftChosen = false;
+    // 刷新失败绝不自动切到离线账号：保留所选的微软账号并要求重新登录，
+    // 在线访问令牌保持为空，启动前会阻止以离线身份冒充该玩家。
+    if (selectedMicrosoftKey.isEmpty() && !microsoftAccounts.isEmpty()) {
+        bool found = false;
+        for (const auto &saved : microsoftAccounts) {
+            if (saved.key == selectedMicrosoftKey) { found = true; break; }
+        }
+        if (!found) selectedMicrosoftKey = microsoftAccounts.first().key;
+    } else if (!microsoftAccounts.isEmpty()) {
+        selectedMicrosoftKey = microsoftAccounts.first().key;
+    }
+    microsoftNeedsRelogin = !microsoftAccounts.isEmpty();
+    microsoftChosen = microsoftNeedsRelogin;
     microsoftIdentity = MicrosoftIdentity{};
-    populateAccounts(accounts.selected().uuid);
+    if (microsoftNeedsRelogin) {
+        populateAccounts(microsoftAccountKey(selectedMicrosoftKey));
+        saveCredentialSelection();
+    } else {
+        populateAccounts(accounts.selected().uuid);
+    }
     showMicrosoftFailure(result);
+    if (microsoftNeedsRelogin) {
+        description->setText(QStringLiteral("恢复建议：") + result.suggestion
+                             + QStringLiteral("；当前微软账号需重新登录，不会自动改用离线身份。"));
+    }
 }
 
 void Home::signOutMicrosoftAccount()
@@ -668,6 +673,7 @@ void Home::signOutMicrosoftAccount()
     credentialStore.removeAccount(key, &error);
     microsoftIdentity = MicrosoftIdentity{};
     microsoftChosen = false;
+    microsoftNeedsRelogin = false;
     selectedMicrosoftKey = microsoftAccounts.isEmpty() ? QString()
                                                                      : microsoftAccounts.first().key;
     saveCredentialSelection();
@@ -727,14 +733,10 @@ void Home::microsoftSignInFinished()
         // 登录成功：记住这次会话的在线身份并自动选中它。
         microsoftIdentity = result.identity;
         microsoftChosen = true;
+        microsoftNeedsRelogin = false;
         if (microsoftSetup.enableCredentialPersistence) {
-            StoredMicrosoftAccount stored;
-            stored.key = result.identity.uuid;
-            stored.name = result.identity.name;
-            stored.uuid = result.identity.uuid;
-            stored.xuid = result.identity.xuid;
-            stored.refreshToken = result.identity.refreshToken;
-            stored.updatedAt = QDateTime::currentDateTime();
+            const StoredMicrosoftAccount stored =
+                StoredMicrosoftAccount::fromIdentity(result.identity);
             QString error;
             if (credentialStore.upsertAccount(stored, &error)) {
                 bool found = false;
@@ -1701,8 +1703,10 @@ void Home::populateAccounts(const QString &selection)
     int chosen = -1;
     // 已登录的微软账号列在离线账号之前，选择项用 "msa:" 前缀区分；
     // 在线身份保存在加密凭据库中，与 accounts.json 的离线账号分开管理。
-    if (microsoftIdentity.isValid()) {
-        if (microsoftAccounts.isEmpty()) {
+    const bool showMicrosoft = microsoftIdentity.isValid()
+        || (microsoftNeedsRelogin && !microsoftAccounts.isEmpty());
+    if (showMicrosoft) {
+        if (microsoftIdentity.isValid() && microsoftAccounts.isEmpty()) {
             // 会话级登录（未启用持久化，例如自动化测试）：仍把当前在线身份显示出来。
             const auto key = microsoftAccountKey(microsoftIdentity.uuid);
             account->addItem(QStringLiteral("%1（微软账号）").arg(microsoftIdentity.name), key);
@@ -1710,11 +1714,19 @@ void Home::populateAccounts(const QString &selection)
         } else {
             for (const auto &saved : microsoftAccounts) {
                 const auto key = microsoftAccountKey(saved.key);
-                account->addItem(QStringLiteral("%1（微软账号）").arg(saved.name), key);
+                const bool needsRelogin = microsoftNeedsRelogin && saved.key == selectedMicrosoftKey;
+                account->addItem(needsRelogin
+                                     ? QStringLiteral("%1（微软账号·需重新登录）").arg(saved.name)
+                                     : QStringLiteral("%1（微软账号）").arg(saved.name),
+                                 key);
                 if (key == selection) chosen = account->count() - 1;
             }
         }
-        if (chosen < 0 && !microsoftAccounts.isEmpty()) chosen = 0;
+        if (chosen < 0 && !microsoftAccounts.isEmpty()) {
+            chosen = 0;
+            if (microsoftNeedsRelogin)
+                selectedMicrosoftKey = account->itemData(chosen).toString().mid(4);
+        }
     }
     const auto saved = accounts.accounts();
     for (int index = 0; index < saved.size(); ++index) {
@@ -1729,9 +1741,17 @@ void Home::populateAccounts(const QString &selection)
     }
     if (account->itemData(chosen).toString().startsWith(QStringLiteral("msa:"))) {
         microsoftChosen = true;
-        player->setText(microsoftIdentity.name);
+        QString displayName = microsoftIdentity.name;
+        if (displayName.isEmpty()) {
+            const auto key = account->itemData(chosen).toString().mid(4);
+            for (const auto &saved : microsoftAccounts) {
+                if (saved.key == key) { displayName = saved.name; break; }
+            }
+        }
+        player->setText(displayName);
     } else {
         microsoftChosen = false;
+        microsoftNeedsRelogin = false;
         player->setText(account->itemText(chosen));
     }
     updateIdentityEditing();
@@ -1746,6 +1766,7 @@ void Home::chooseAccount(int index)
         if (microsoftAccounts.isEmpty() && microsoftIdentity.isValid()
             && key == microsoftAccountKey(microsoftIdentity.uuid)) {
             microsoftChosen = true;
+            microsoftNeedsRelogin = false;
             player->setText(microsoftIdentity.name);
             updateIdentityEditing();
             hint->setText(elideLine(QStringLiteral(
@@ -1781,6 +1802,7 @@ void Home::chooseAccount(int index)
         selectedMicrosoftKey = uuid;
         saveCredentialSelection();
         microsoftChosen = true;
+        microsoftNeedsRelogin = false;
         player->setText(microsoftIdentity.name);
         updateIdentityEditing();
         hint->setText(elideLine(QStringLiteral(
@@ -1789,6 +1811,7 @@ void Home::chooseAccount(int index)
     }
     if (key.isEmpty() || !accounts.select(key)) return;
     microsoftChosen = false;
+    microsoftNeedsRelogin = false;
     updateIdentityEditing();
     for (const auto &saved : accounts.accounts()) {
         if (saved.uuid != key) continue;

@@ -270,9 +270,10 @@ bool publishPart(const QString &partPath, const QString &finalPath, const Downlo
 
 enum class ChunkAttempt { Success, Degrade };
 
-// 大文件多连接 Range 分块：把 [0, totalSize) 切成若干区间，逐块写入同一 .part 的偏移处，
-// 每完成一块就把已完成区间原子写入 schema 2 的 .part.meta。服务端不支持 206、返回 429、
-// 或区间长度不符时降级为单连接顺序下载，保证断点续传与锁定源语义不被破坏。
+// 大文件多连接 Range 分块：把 [0, totalSize) 切成若干区间，最多 options.chunkCount 个
+// 请求并发执行，各自写入同一 .part 的互不重叠偏移；由 QMutex 串行化 schema 2 的
+// .part.meta 已完成区间更新。服务端不支持 206、返回 429、或区间长度不符时立即降级
+// 为单连接顺序下载，保证断点续传与锁定源语义不被破坏。
 ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath, const QUrl &url,
                           const QByteArray &validator, qint64 totalSize,
                           const DownloadFetch &fetch, const DownloadOptions &options,
@@ -302,45 +303,83 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath, con
     if (pending.isEmpty())
         return allRangesComplete(meta.completed, totalSize) ? ChunkAttempt::Success
                                                            : ChunkAttempt::Degrade;
-    for (const auto &range : pending) {
-        DownloadResume resume;
-        resume.offset = range.start;
-        resume.validator = meta.validator;
-        resume.partPath = partPath;
-        resume.rangeStart = range.start;
-        resume.rangeEnd = range.end;
-        DownloadResponse response;
-        QString chunkError;
-        ++outcome->attempts;
-        if (!fetch(url, resume, &response, &chunkError)) {
-            *error = chunkError;
-            return ChunkAttempt::Degrade;
-        }
-        if (!response.partial) {
-            shiftCompletedRangesForRestart(&meta);
-            saveChunkMeta(finalPath, meta);
-            *error = QStringLiteral("来源不支持 Range 分块，改用单连接下载");
-            return ChunkAttempt::Degrade;
-        }
-        if (!response.streamed) {
-            // 注入的测试接缝仍返回 body：按分块偏移写入 .part。
-            QFile writer(partPath);
-            if (!writer.open(QIODevice::ReadWrite) || !writer.seek(range.start)
-                || writer.write(response.body) != response.body.size()) {
-                *error = QStringLiteral("无法写入分块 %1-%2")
-                             .arg(range.start).arg(range.end);
-                return ChunkAttempt::Degrade;
+    const int workers = qBound(1, options.chunkCount, pending.size());
+    const QByteArray initialValidator = meta.validator;
+    QMutex metaMutex;
+    QMutex errorMutex;
+    std::atomic<bool> degraded{false};
+    std::atomic<int> chunkAttempts{0};
+    std::atomic<int> nextIndex{0};
+    QThreadPool pool;
+    pool.setMaxThreadCount(workers);
+    QVector<QFuture<void>> futures;
+    futures.reserve(workers);
+    for (int worker = 0; worker < workers; ++worker) {
+        futures.append(QtConcurrent::run(&pool, [&] {
+            for (;;) {
+                if (degraded.load()) return;
+                const int index = nextIndex.fetch_add(1);
+                if (index >= pending.size()) return;
+                const auto &range = pending.at(index);
+                DownloadResume resume;
+                resume.offset = range.start;
+                resume.validator = initialValidator;
+                resume.partPath = partPath;
+                resume.rangeStart = range.start;
+                resume.rangeEnd = range.end;
+                DownloadResponse response;
+                QString chunkError;
+                chunkAttempts.fetch_add(1);
+                if (!fetch(url, resume, &response, &chunkError)) {
+                    QMutexLocker lock(&errorMutex);
+                    if (error->isEmpty()) *error = chunkError;
+                    degraded.store(true);
+                    return;
+                }
+                if (!response.partial) {
+                    QMutexLocker lock(&errorMutex);
+                    if (error->isEmpty())
+                        *error = QStringLiteral("来源不支持 Range 分块，改用单连接下载");
+                    degraded.store(true);
+                    return;
+                }
+                if (!response.streamed) {
+                    // 注入的测试接缝仍返回 body：按分块偏移写入 .part。
+                    QFile writer(partPath);
+                    if (!writer.open(QIODevice::ReadWrite) || !writer.seek(range.start)
+                        || writer.write(response.body) != response.body.size()) {
+                        QMutexLocker lock(&errorMutex);
+                        if (error->isEmpty())
+                            *error = QStringLiteral("无法写入分块 %1-%2")
+                                         .arg(range.start).arg(range.end);
+                        degraded.store(true);
+                        return;
+                    }
+                }
+                const qint64 got = response.streamed ? response.streamedBytes : response.body.size();
+                if (got != range.end - range.start) {
+                    QMutexLocker lock(&errorMutex);
+                    if (error->isEmpty())
+                        *error = QStringLiteral("分块 %1-%2 只取得 %3 字节")
+                                     .arg(range.start).arg(range.end).arg(got);
+                    degraded.store(true);
+                    return;
+                }
+                QMutexLocker lock(&metaMutex);
+                if (!response.validator.isEmpty()) meta.validator = response.validator;
+                mergeByteRanges(meta.completed, range);
+                saveChunkMeta(finalPath, meta);
             }
-        }
-        const qint64 got = response.streamed ? response.streamedBytes : response.body.size();
-        if (got != range.end - range.start) {
-            *error = QStringLiteral("分块 %1-%2 只取得 %3 字节")
-                         .arg(range.start).arg(range.end).arg(got);
-            return ChunkAttempt::Degrade;
-        }
-        if (!response.validator.isEmpty()) meta.validator = response.validator;
-        mergeByteRanges(meta.completed, range);
+        }));
+    }
+    for (auto &future : futures) future.waitForFinished();
+    pool.waitForDone();
+    outcome->attempts += chunkAttempts.load();
+    if (degraded.load()) {
+        QMutexLocker lock(&metaMutex);
+        shiftCompletedRangesForRestart(&meta);
         saveChunkMeta(finalPath, meta);
+        return ChunkAttempt::Degrade;
     }
     return allRangesComplete(meta.completed, totalSize) ? ChunkAttempt::Success
                                                        : ChunkAttempt::Degrade;

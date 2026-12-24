@@ -10,8 +10,7 @@ ColumnLayout {
     signal signInRequested()
     signal skipRequested()
     spacing: Kirigami.Units.largeSpacing
-    signal configureJavaRequested()
-
+    
     Kirigami.Heading {
         Layout.fillWidth: true
         level: 2

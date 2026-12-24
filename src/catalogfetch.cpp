@@ -21,7 +21,8 @@ CatalogFetch httpFetch()
             return false;
         }
         QString lastError;
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        // 元数据批次已按项重试；这里只做一次重试，避免 3 次 × 批次重试造成请求放大。
+        for (int attempt = 0; attempt < 2; ++attempt) {
             if (attempt > 0) {
                 const int delay = lastError.contains(QStringLiteral("429")) ? 600 * attempt : 200;
                 QThread::msleep(static_cast<unsigned long>(delay));

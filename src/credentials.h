@@ -6,6 +6,8 @@
 #include <QString>
 #include <QVector>
 
+struct MicrosoftIdentity;
+
 // 微软账号的持久化凭据（ADR-0003 / 工单 36）。
 //
 // 启动器不读取、不保存 Microsoft 账号password：这里只保存微软刷新令牌
@@ -21,6 +23,7 @@ struct StoredMicrosoftAccount {
 
     QJsonObject toJson() const;
     static StoredMicrosoftAccount fromJson(const QJsonObject &obj);
+    static StoredMicrosoftAccount fromIdentity(const MicrosoftIdentity &identity);
 };
 
 // 凭据存储：优先系统凭据库（QtKeychain / Secret Service / Keychain / DPAPI），
@@ -69,3 +72,8 @@ private:
 
     bool clearPayload(QString *error);
 };
+
+// 当前选中的微软账号稳定键（msa-selection.json），Home 与 QML HomeController 共用。
+QString credentialSelectionPath();
+QString loadCredentialSelection();
+bool saveCredentialSelection(const QString &key);

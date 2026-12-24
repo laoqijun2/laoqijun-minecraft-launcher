@@ -19,9 +19,6 @@ namespace {
 constexpr int kProxySchema = 1;
 constexpr int kMirrorProbeSchema = 1;
 constexpr qint64 kProbeCacheMaxAgeMs = 30 * 60 * 1000;  // 30 分钟
-constexpr int kMaxProbeRedirects = 3;
-constexpr qint64 kProbeMinBytes = 64 * 1024;
-constexpr int kDefaultProbeTimeoutMs = 8000;
 
 // 应用数据目录下的配置文件路径。目录不可用时回落到主目录下的 .local-launcher，
 // 与 source.json / window.json 保持一致。
@@ -145,12 +142,6 @@ bool parseSourceKey(const QString &key, DownloadSource *source)
     return false;
 }
 
-bool betterProbeResult(const MirrorProbeResult &a, const MirrorProbeResult &b)
-{
-    if (a.ok != b.ok) return a.ok;
-    return a.elapsedMs < b.elapsedMs;
-}
-
 bool writeJsonAtomically(const QString &path, const QJsonObject &object, QString *error)
 {
     const QFileInfo info(path);
@@ -172,6 +163,13 @@ bool writeJsonAtomically(const QString &path, const QJsonObject &object, QString
 }
 
 } // namespace
+
+bool betterProbeResult(const MirrorProbeResult &a, const MirrorProbeResult &b)
+{
+    if (a.ok != b.ok) return a.ok;
+    if (!a.ok) return false;
+    return a.elapsedMs < b.elapsedMs;
+}
 
 bool LauncherProxyConfig::configured() const
 {

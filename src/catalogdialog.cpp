@@ -643,7 +643,7 @@ void CatalogDialog::fillLoaders(const QVector<LoaderCatalog> &catalogs)
     }
     loaderChoice->setCurrentIndex(0);
     loaderStatus->setText(statusParts.join(QStringLiteral("；")));
-    loaderStatus->setStyleSheet(anyLoaded ? kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px);")
+    loaderStatus->setStyleSheet(anyLoaded ? kde_theme::paletteTextStyle(QPalette::Mid, "font-size:12px;")
                                           : kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:12px;"));
     refreshOptiFineUi();
 }
@@ -1569,6 +1569,6 @@ void CatalogDialog::showPreviewFailure(const VersionPreview &preview)
 void CatalogDialog::setStatus(const QString &message, bool attention)
 {
     status->setText(message);
-    status->setStyleSheet(attention ? kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:13px);")
+    status->setStyleSheet(attention ? kde_theme::semanticTextStyle(kde_theme::SemanticColor::Warning, "font-size:13px;")
                                     : kde_theme::paletteTextStyle(QPalette::Mid, "font-size:13px;"));
 }

@@ -5,6 +5,7 @@
 
 // 首次运行引导写入应用数据目录的 setup.json（条件页；设置中可重开）。
 struct OnboardingSettings {
+    int schema = 1;           // setup.json 格式版本：1=旧版（显示所有页），2=条件页
     bool completed = false;
     QString javaPath;
     bool autoDetectJava = true;
@@ -39,6 +40,9 @@ class OnboardingController : public QObject {
     Q_PROPERTY(int proxyMode READ proxyMode WRITE setProxyMode NOTIFY changed)
     Q_PROPERTY(bool loggedIn READ loggedIn WRITE setLoggedIn NOTIFY changed)
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
+    Q_PROPERTY(bool needJavaPage READ needJavaPage NOTIFY changed)
+    Q_PROPERTY(bool needAppearancePage READ needAppearancePage NOTIFY changed)
+    Q_PROPERTY(bool needDownloadPage READ needDownloadPage NOTIFY changed)
 
 public:
     explicit OnboardingController(QObject *parent = nullptr);
@@ -53,6 +57,9 @@ public:
     int proxyMode() const { return m_settings.proxyMode; }
     bool loggedIn() const { return m_settings.loggedIn; }
     QString statusText() const { return m_statusText; }
+    bool needJavaPage() const;
+    bool needAppearancePage() const;
+    bool needDownloadPage() const;
 
     void setJavaPath(const QString &path);
     void setAutoDetectJava(bool enabled);
@@ -68,6 +75,8 @@ public:
     Q_INVOKABLE void chooseJavaPath(const QString &path);
     Q_INVOKABLE void signInMicrosoft();
     Q_INVOKABLE void finish();
+    // 从「完成」页返回强制重新配置 Java。
+    Q_INVOKABLE void showJavaPage();
     // 重新打开引导前重新读取 setup.json，避免沿用上次启动时的旧状态。
     Q_INVOKABLE void reload();
 
@@ -81,4 +90,5 @@ private:
 
     OnboardingSettings m_settings;
     QString m_statusText;
+    bool m_forceJavaPage = false;
 };

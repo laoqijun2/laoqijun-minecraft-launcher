@@ -7,7 +7,11 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QThread>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QUrl>
 #include <QtTest>
 
@@ -44,19 +48,38 @@ struct ChunkServer {
     int rangeRequests = 0;
     int sequentialRequests = 0;
     int chunkBytesWritten = 0;
+    int inFlight = 0;
+    int maxInFlight = 0;
+    int delayMs = 0;
+
+    QMutex mutex;
 
     DownloadFetch fetch()
     {
         return [this](const QUrl &, const DownloadResume &resume, DownloadResponse *response,
                       QString *error) {
             const bool chunk = resume.rangeStart >= 0 && resume.rangeEnd > resume.rangeStart;
+            {
+                QMutexLocker lock(&mutex);
+                ++inFlight;
+                maxInFlight = qMax(maxInFlight, inFlight);
+            }
+            const auto leave = qScopeGuard([this] {
+                QMutexLocker lock(&mutex);
+                --inFlight;
+            });
+            if (delayMs > 0) QThread::msleep(static_cast<unsigned long>(delayMs));
             if (chunk) {
-                ++rangeRequests;
-                if (rateLimitFirstChunk && rangeRequests == 1) {
+                int currentRequest = 0;
+                {
+                    QMutexLocker lock(&mutex);
+                    currentRequest = ++rangeRequests;
+                }
+                if (rateLimitFirstChunk && currentRequest == 1) {
                     *error = QStringLiteral("HTTP 429：Too Many Requests");
                     return false;
                 }
-                if (failFirstChunk && rangeRequests == 1) {
+                if (failFirstChunk && currentRequest == 1) {
                     *error = QStringLiteral("模拟分块中断");
                     return false;
                 }
@@ -77,7 +100,10 @@ struct ChunkServer {
                     *error = file.errorString();
                     return false;
                 }
-                chunkBytesWritten += slice.size();
+                {
+                    QMutexLocker lock(&mutex);
+                    chunkBytesWritten += slice.size();
+                }
                 response->streamed = true;
                 response->streamedBytes = slice.size();
                 response->partial = true;
@@ -85,7 +111,10 @@ struct ChunkServer {
                 response->totalSize = content.size();
                 return true;
             }
-            ++sequentialRequests;
+            {
+                QMutexLocker lock(&mutex);
+                ++sequentialRequests;
+            }
             if (resume.offset > 0) {
                 if (!supportsRange || resume.offset >= content.size()) {
                     response->body = content;
@@ -127,6 +156,35 @@ private slots:
         QCOMPARE(result.downloaded, 1);
         QVERIFY(server.rangeRequests >= 3);
         QCOMPARE(server.sequentialRequests, 0);
+        QCOMPARE(server.chunkBytesWritten, content.size());
+        QFile installed(temp.filePath(item.relativePath));
+        QVERIFY(installed.open(QIODevice::ReadOnly));
+        QCOMPARE(installed.readAll(), content);
+        QVERIFY(!QFileInfo::exists(temp.filePath(item.relativePath + QStringLiteral(".part.meta"))));
+    }
+
+    void rangeRequestsRunConcurrentlyAndVerifyChecksum()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto content = bigContent(9LL * 1024 * 1024 + 137);
+        const auto item = bigItem(content);
+        ChunkServer server;
+        server.content = content;
+        server.delayMs = 60;
+        DownloadOptions options;
+        options.chunkThresholdBytes = 8LL * 1024 * 1024;
+        options.chunkCount = 3;
+        const auto result = downloadFiles({item}, temp.path(), server.fetch(),
+                                          DownloadSource::Official, {}, options);
+        QVERIFY2(result.ok(), qPrintable(result.failures.join('\n')));
+        QCOMPARE(result.downloaded, 1);
+        QCOMPARE(server.rangeRequests, 3);
+        QCOMPARE(server.sequentialRequests, 0);
+        QVERIFY2(server.maxInFlight > 1,
+                 qPrintable(QString("range requests never overlapped: maxInFlight=%1")
+                                .arg(server.maxInFlight)));
+        QVERIFY(server.maxInFlight <= options.chunkCount);
         QCOMPARE(server.chunkBytesWritten, content.size());
         QFile installed(temp.filePath(item.relativePath));
         QVERIFY(installed.open(QIODevice::ReadOnly));
@@ -187,7 +245,7 @@ private slots:
         const auto result = downloadFiles({item}, temp.path(), server.fetch(),
                                           DownloadSource::Official, {}, options);
         QVERIFY2(result.ok(), qPrintable(result.failures.join('\n')));
-        QCOMPARE(server.rangeRequests, 1);
+        QVERIFY(server.rangeRequests >= 1);
         QVERIFY(server.sequentialRequests > 0);
     }
 
@@ -207,7 +265,7 @@ private slots:
         const auto result = downloadFiles({item}, temp.path(), server.fetch(),
                                           DownloadSource::Official, {}, options);
         QVERIFY2(result.ok(), qPrintable(result.failures.join('\n')));
-        QCOMPARE(server.rangeRequests, 1);
+        QVERIFY(server.rangeRequests >= 1);
         QVERIFY(server.sequentialRequests > 0);
     }
 };

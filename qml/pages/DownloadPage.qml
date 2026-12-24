@@ -8,10 +8,7 @@ ColumnLayout {
     property var controller: null
     property string title: "下载源与代理"
     spacing: Kirigami.Units.largeSpacing
-    signal skipRequested()
-    signal signInRequested()
-    signal configureJavaRequested()
-
+            
     Kirigami.Heading {
         Layout.fillWidth: true
         level: 2
@@ -22,7 +19,7 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         color: Kirigami.Theme.textColor
-        text: "自动模式优先使用 BMCLAPI 镜像，失败时按文件回退官方源；"
+        text: "自动模式按轻量测速缓存选择更快的下载源，失败时按文件回退另一来源；"
               + "锁定下载源后不会在未经许可的情况下改用其他来源。"
     }
 
@@ -34,7 +31,7 @@ ColumnLayout {
     QQC2.RadioButton {
         id: autoSource
         Layout.fillWidth: true
-        text: "自动（BMCLAPI 优先，失败按文件换源）"
+        text: "自动（测速选优，失败按文件换源）"
         checked: !root.controller || root.controller.downloadSourceMode === 0
         onToggled: {
             if (checked && root.controller)

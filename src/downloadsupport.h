@@ -52,6 +52,12 @@ QString mirrorProbeCachePath();
 QVector<MirrorProbeResult> loadMirrorProbeCache();
 bool saveMirrorProbeCache(const QVector<MirrorProbeResult> &results);
 
+// 镜像测速共享常量与结果排序（downloadsupport.cpp / downloadsupportnet.cpp 共用）。
+constexpr int kMaxProbeRedirects = 3;
+constexpr qint64 kProbeMinBytes = 64 * 1024;
+constexpr int kDefaultProbeTimeoutMs = 8000;
+bool betterProbeResult(const MirrorProbeResult &a, const MirrorProbeResult &b);
+
 // 对官方源与 BMCLAPI 发送真实 HTTP GET 测速（默认 8 秒超时、最多跟随 3 次重定向，
 // 读到至少 64KiB 或完整小响应即停止），按用时升序返回可用结果。
 // 自动化测试不调用此函数，因此不会联网。

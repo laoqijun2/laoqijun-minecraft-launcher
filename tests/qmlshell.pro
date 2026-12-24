@@ -1,5 +1,6 @@
 QT += core gui qml quick quickcontrols2 concurrent network testlib
-unix: LIBS += -lz -lcrypto
+unix: LIBS += -lz
+include(openssl.pri)
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TARGET = tst_qmlshell

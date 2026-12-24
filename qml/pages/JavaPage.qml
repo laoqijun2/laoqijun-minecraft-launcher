@@ -9,10 +9,7 @@ ColumnLayout {
     property var controller: null
     property string title: "Java 运行时"
     spacing: Kirigami.Units.largeSpacing
-    signal skipRequested()
-    signal signInRequested()
-    signal configureJavaRequested()
-
+            
     function syncFromController() {
         if (!root.controller)
             return

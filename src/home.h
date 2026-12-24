@@ -231,6 +231,8 @@ private:
     bool shuttingDown = false;
     bool microsoftPending = false;
     bool microsoftChosen = false;
+    // 静默刷新失败：保留所选微软账号并标记为需重新登录，绝不自动改用离线身份。
+    bool microsoftNeedsRelogin = false;
     // 玩家在后台登录结束前点了「取消登录」：即使结果已成功也不切换身份。
     bool microsoftCancelRequested = false;
     // 设备码登录时玩家需要看到的代码；等待期间不被阶段提示覆盖。
