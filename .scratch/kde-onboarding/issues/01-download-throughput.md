@@ -23,3 +23,5 @@
 - 新增 `tests/tst_metaprefetch.cpp` 与 `tests/metaprefetch.pro`（已加入 `scripts/check.sh`），通过注入 `DownloadJsonFetch` 覆盖并发执行、并发上限、瞬时重试与 404 不重试、锁定 gating 与单项授权、类别顺序与来源规则；全部通过。
 - 新增 `tests/tst_chunked.cpp` 覆盖 ≥8 MB 分块、区间续传、429/非 206 降级；`tests/tst_downloadsupport.cpp` 覆盖代理解析、脱敏与区间工具；全部通过。
 - 真实下载吞吐与代理实测仍待完成（≥8 MB Range 分块的真实网络证据见 `docs/evidence/integrated-validation.md`，本次链路未测得提速）。
+- 集成分支收尾：`integration/kde-onboarding` @ `092be36`，最终验证 `scripts/check.sh` 34 套 / 668 passed / 0 failed / 2 项按设计跳过（`importzip` 真实包、`compat` 冻结缓存），`qmllint` 与 `desktop-file-validate` 均通过。证据见 [docs/evidence/integrated-validation.md](../../../docs/evidence/integrated-validation.md) 与 [docs/evidence/kde-session-theme-validation.md](../../../docs/evidence/kde-session-theme-validation.md)。
+- 6 项验收条件中 5 项 `[x]` 已完成（轻量测速与源锁定/回退、文件并发 4→6–8 与流式 `.part`、≥8 MB 并发 Range 分块与 `.part.meta` 区间续传/校验/降级、系统与应用内代理及凭据隔离、单元测试覆盖）；剩余 `[ ]`「元数据并行预取」有意保持未勾选：`downloadMetadataBatch` 作为有界并发接缝已由 `tst_metaprefetch` 覆盖并接入四类元数据的单项瞬时重试，但现有生产调用点均为单项批次或存在先后 URL 依赖，未把 concurrency > 1 的真实多 URL 并发批次接入生产路径，勾选会高估已完成范围。真实网络 ≥8 MB 并发分块已验证 SHA1 正确，但本次链路 2010.67 ms 慢于单连接 1527.14 ms，不声称提速。
