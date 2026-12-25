@@ -61,8 +61,6 @@ run_suite optifinecombo tests/optifinecombo.pro tst_optifinecombo
 run_suite versionmodel tests/versionmodel.pro tst_versionmodel
 run_suite downloadcontroller tests/downloadcontroller.pro tst_downloadcontroller
 run_suite quit tests/quit.pro tst_quit QT_QPA_PLATFORM=offscreen
-run_suite ui tests/ui.pro tst_home QT_QPA_PLATFORM=offscreen
-run_suite homecontroller tests/homecontroller.pro tst_homecontroller QT_QPA_PLATFORM=offscreen
 run_suite accountscontroller tests/accountscontroller.pro tst_accountscontroller QT_QPA_PLATFORM=offscreen
 run_suite settingscontroller tests/settingscontroller.pro tst_settingscontroller QT_QPA_PLATFORM=offscreen
 run_suite modscontroller tests/modscontroller.pro tst_modscontroller QT_QPA_PLATFORM=offscreen

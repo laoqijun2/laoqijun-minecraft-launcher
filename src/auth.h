@@ -229,3 +229,15 @@ private:
     bool callbackUnavailable = false;
     QString pendingRefreshToken;
 };
+
+// 微软登录接缝：界面测试注入可控官方响应、虚构浏览器与本地回调，不联网；
+// 真实启动器在 main.cpp 注入 authfetch.cpp 的实现。未配置 clientId 时不会发出请求。
+// 原先随 Widgets Home 界面定义；Widgets 界面删除后迁到这里，供 AccountsController 与自动化测试共用。
+struct MicrosoftAuthSetup {
+    MicrosoftAppConfig config;
+    AuthHttp http;
+    AuthBrowser browser;
+    AuthCallbackFactory callback;
+    // 真实启动器启用；自动化测试默认关闭，避免读取或写入开发者的真实凭据库。
+    bool enableCredentialPersistence = false;
+};

@@ -2,11 +2,16 @@
 #include "import.h"
 #include "instances.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
+#include <QMutex>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -95,6 +100,119 @@ QByteArray storedZip(const QList<QPair<QByteArray, QByteArray>> &entries)
     return archive;
 }
 
+// 描述声明的下载地址：客户端、依赖库、资源索引、日志配置与资源对象（沿用 tst_importzip 夹具）。
+const QString clientUrl = "https://launcher.mojang.com/v1/objects/aa/client.jar";
+const QString libraryUrl = "https://libraries.minecraft.net/core.jar";
+const QString indexUrl = "https://launchermeta.mojang.com/v1/packages/5.json";
+const QString logUrl = "https://launcher.mojang.com/v1/objects/bb/client-1.12.xml";
+const QString assetUrl =
+    "https://resources.download.minecraft.net/a9/a9993e364706816aba3e25717850c26c9cd0d89d";
+
+const QByteArray sourcedIndexJson =
+    R"({"objects":{"a.ogg":{"hash":"a9993e364706816aba3e25717850c26c9cd0d89d","size":3}}})";
+
+QString sha1Hex(const QByteArray &bytes)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex());
+}
+
+// 只提供版本描述、但描述里带齐地址与校验值：导入按声明的地址准备全部文件。
+QByteArray sourcedExperimentalJson(const QString &id)
+{
+    QJsonObject root;
+    root.insert("id", id);
+    root.insert("type", "pending");
+    root.insert("mainClass", "net.minecraft.client.main.Main");
+    root.insert("arguments",
+                QJsonObject{{"jvm", QJsonArray{"-Djava.library.path=${natives_directory}", "-cp",
+                                               "${classpath}"}},
+                            {"game", QJsonArray{"--username", "${auth_player_name}", "--version",
+                                                "${version_name}", "--gameDir",
+                                                "${game_directory}", "--assetsDir",
+                                                "${assets_root}", "--assetIndex",
+                                                "${assets_index_name}"}}});
+    root.insert("javaVersion", QJsonObject{{"majorVersion", 17}});
+    root.insert("downloads",
+                QJsonObject{{"client", QJsonObject{{"size", 3},
+                                                   {"sha1", sha1Hex("abc")},
+                                                   {"url", clientUrl}}}});
+    root.insert("logging",
+                QJsonObject{{"client",
+                             QJsonObject{
+                                 {"argument", "-Dlog4j.configurationFile=${path}"},
+                                 {"file", QJsonObject{{"id", "client-1.12.xml"},
+                                                      {"size", 3},
+                                                      {"sha1", sha1Hex("cfg")},
+                                                      {"url", logUrl}}}}}});
+    root.insert("assetIndex", QJsonObject{{"id", "5"},
+                                          {"size", sourcedIndexJson.size()},
+                                          {"sha1", sha1Hex(sourcedIndexJson)},
+                                          {"url", indexUrl}});
+    root.insert("libraries",
+                QJsonArray{QJsonObject{
+                    {"name", "org.example:core:1.0"},
+                    {"downloads",
+                     QJsonObject{{"artifact", QJsonObject{{"path", "core.jar"},
+                                                          {"size", 3},
+                                                          {"sha1", sha1Hex("lib")},
+                                                          {"url", libraryUrl}}}}}}});
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+// 录制的取数与下载响应：导入按描述声明的地址取文件，测试不联网。
+struct FakeSources {
+    QMap<QString, QByteArray> metadata;  // 元数据（资源索引等）
+    QMap<QString, QByteArray> files;     // 客户端、依赖库、资源对象与日志配置
+    mutable QMutex mutex;
+    QStringList requestedFiles;
+    QStringList requestedMetadata;
+
+    CatalogFetch fetch()
+    {
+        return [this](const QUrl &url, QByteArray *body, QString *error) {
+            {
+                QMutexLocker lock(&mutex);
+                requestedMetadata << url.toString();
+            }
+            if (!metadata.contains(url.toString())) {
+                if (error) *error = QString("没有录制的元数据 %1").arg(url.toString());
+                return false;
+            }
+            *body = metadata.value(url.toString());
+            return true;
+        };
+    }
+
+    DownloadFetch download()
+    {
+        return [this](const QUrl &url, const DownloadResume &resume,
+                      DownloadResponse *response, QString *error) {
+            {
+                QMutexLocker lock(&mutex);
+                requestedFiles << url.toString();
+            }
+            if (!files.contains(url.toString())) {
+                if (error) *error = QString("没有录制的文件 %1").arg(url.toString());
+                return false;
+            }
+            response->body = files.value(url.toString());
+            response->partial = false;
+            response->totalSize = response->body.size();
+            const auto offset = resume.offset;
+            if (offset > 0) {
+                if (offset >= response->body.size()) {
+                    response->body.clear();
+                    return true;
+                }
+                response->body.remove(0, int(offset));
+            }
+            return true;
+        };
+    }
+
+    ImportSetup setup() { return ImportSetup{fetch(), download(), DownloadSource::Official}; }
+};
+
 // 测试夹具：真实的本地游戏目录（版本、依赖库、资源、存档、模组、配置）与假 Java。
 class Fixture {
 public:
@@ -127,6 +245,27 @@ public:
         putFile(game + "/config/键位.txt", "keys");
         putFile(java, "#!/bin/sh\nexit 0\n");
         QFile::setPermissions(java, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    }
+
+    static void makeVersion(const QString &directory, const QString &id)
+    {
+        const QJsonObject root{
+            {"id", id},
+            {"type", "release"},
+            {"mainClass", "net.minecraft.client.main.Main"},
+            {"arguments", QJsonObject{
+                {"game", QJsonArray{"--version", "--username", "${auth_player_name}",
+                                    "--gameDir", "${game_directory}"}},
+                {"jvm", QJsonArray{"-cp"}}}},
+            {"javaVersion", QJsonObject{{"majorVersion", 17}}},
+            {"downloads", QJsonObject{{"client", QJsonObject{{"size", 3}}}}},
+            {"libraries", QJsonArray{QJsonObject{
+                {"downloads", QJsonObject{{"artifact", QJsonObject{
+                    {"path", "core.jar"}, {"size", 3}}}}}}}},
+            {"assetIndex", QJsonObject{{"id", "5"}}},
+        };
+        putFile(directory + "/" + id + ".json", QJsonDocument(root).toJson());
+        putFile(directory + "/" + id + ".jar", "abc");
     }
 
     // 完整实验版 ZIP：描述、客户端、依赖库、资源索引与日志配置都在包内。
@@ -502,6 +641,148 @@ private slots:
         controller.setSourcePath(fixture.game);
         QVERIFY(controller.preview());
         QVERIFY(controller.canImport());
+    }
+
+    // 游戏目录里有多个版本：预览默认取排序靠前的版本，chooseVersion 切换后按选定版本导入。
+    void chooseVersionSwitchesGameDirectoryVersion()
+    {
+        Fixture fixture;
+        const auto older = fixture.game + "/versions/1.19.2";
+        Fixture::makeVersion(older, "1.19.2");
+        ImportControllerOptions options;
+        options.instancesFile = fixture.instancesFile;
+        options.instancesRoot = fixture.instancesRoot;
+        options.javaExecutable = fixture.java;
+        options.readOnboardingJava = false;
+        ImportController controller(options);
+        controller.setSourcePath(fixture.game);
+        QVERIFY(controller.preview());
+        QVERIFY(controller.previewReady());
+        QCOMPARE(controller.previewKind(), QString("game"));
+        QCOMPARE(controller.versions().size(), 2);
+        QVERIFY(controller.versions().contains(fixture.version));
+        QVERIFY(controller.versions().contains(older));
+        // 默认选排序在前的 1.19.2；切换版本后预览与待复制内容随之更新。
+        QCOMPARE(controller.problemsText(), QString("文件齐备，可启动。"));
+        QCOMPARE(controller.previewVersion(), QString("1.19.2"));
+        QCOMPARE(controller.selectedVersion(), older);
+        QVERIFY(controller.selectedItems().contains("mods/先装.jar"));
+        QVERIFY(controller.canImport());
+
+        QVERIFY(controller.chooseVersion(fixture.version));
+        QCOMPARE(controller.previewVersion(), QString("1.20.1"));
+        QCOMPARE(controller.selectedVersion(), fixture.version);
+        QCOMPARE(controller.problemsText(), QString("文件齐备，可启动。"));
+        QVERIFY(controller.canImport());
+        QVERIFY(controller.selectedItems().contains("mods/先装.jar"));
+        QVERIFY(controller.selectedItems().contains("mods/后装.jar"));
+
+        controller.setTargetName("切换版本");
+        controller.startImport();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.imported() && !controller.importing(), 8000);
+        QVERIFY2(controller.imported(), qPrintable(controller.error()));
+        InstanceStore store(fixture.instancesFile, fixture.instancesRoot);
+        QCOMPARE(store.instances().size(), 1);
+        const auto created = store.instance(controller.importedInstanceId());
+        QVERIFY(created.isValid());
+        QCOMPARE(created.gameVersion, QString("1.20.1"));
+        QCOMPARE(created.versionDirectory, fixture.version);
+        QVERIFY(QFileInfo(created.savesDirectory() + "/world/level.dat").isFile());
+        QVERIFY(QFileInfo(created.modsDirectory() + "/先装.jar").isFile());
+        QVERIFY(QFileInfo(created.modsDirectory() + "/后装.jar").isFile());
+    }
+
+    // 只提供描述的实验版包：控制器按声明的地址准备缺失文件并建立可启动实例，压缩包原样保留。
+    void descriptorOnlyZipPreparedThroughController()
+    {
+        Fixture fixture;
+        const auto id = QString("1.20.1-exp-prepared");
+        const auto archive = fixture.temp.filePath("只提供描述.zip");
+        putFile(archive, storedZip({{(id + '/' + id + ".json").toUtf8(),
+                                     sourcedExperimentalJson(id)}}));
+        const auto archiveBefore = contents(archive);
+        FakeSources sources;
+        sources.metadata.insert(indexUrl, sourcedIndexJson);
+        sources.files.insert(clientUrl, "abc");
+        sources.files.insert(libraryUrl, "lib");
+        sources.files.insert(logUrl, "cfg");
+        sources.files.insert(assetUrl, "abc");
+
+        ImportControllerOptions options;
+        options.instancesFile = fixture.instancesFile;
+        options.instancesRoot = fixture.instancesRoot;
+        options.javaExecutable = fixture.java;
+        options.readOnboardingJava = false;
+        options.setup = sources.setup();
+        ImportController controller(options);
+        QSignalSpy importedSpy(&controller, &ImportController::instanceImported);
+        controller.setSourcePath(archive);
+        QVERIFY(controller.preview());
+        QVERIFY(controller.previewReady());
+        QCOMPARE(controller.previewKind(), QString("zip"));
+        QCOMPARE(controller.previewVersion(), id);
+        QVERIFY2(controller.problemsText().contains("准备"), qPrintable(controller.problemsText()));
+        QVERIFY(controller.canImport());
+        QCOMPARE(controller.copyCount(), 0);
+        // 有下载实现时，缺失文件已进入「需准备」清单而不是待补项。
+        QCOMPARE(controller.pendingCount(), 0);
+        QVERIFY2(controller.summary().contains("需准备"), qPrintable(controller.summary()));
+
+        controller.setTargetName("准备好");
+        controller.startImport();
+        QVERIFY(controller.importing());
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.importing(), 15000);
+        QVERIFY2(controller.imported(), qPrintable(controller.error()));
+        QCOMPARE(importedSpy.count(), 1);
+        QVERIFY(controller.resultText().contains("已导入实验版实例 准备好"));
+        InstanceStore store(fixture.instancesFile, fixture.instancesRoot);
+        QCOMPARE(store.instances().size(), 1);
+        const auto created = store.instance(controller.importedInstanceId());
+        QVERIFY(created.isValid());
+        QCOMPARE(created.gameVersion, id);
+        QVERIFY2(created.versionDirectory.startsWith(fixture.managedRoot),
+                 qPrintable(created.versionDirectory));
+        // 托管隔离目录里按清单落盘：描述、客户端、依赖库、资源索引、资源对象与日志配置。
+        QVERIFY(QFileInfo(created.versionDirectory + '/' + id + ".json").isFile());
+        QCOMPARE(contents(created.versionDirectory + '/' + id + ".jar"), QByteArray("abc"));
+        QCOMPARE(contents(created.gameRoot + "/libraries/core.jar"), QByteArray("lib"));
+        QCOMPARE(contents(created.gameRoot + "/assets/indexes/5.json"), sourcedIndexJson);
+        QCOMPARE(contents(created.gameRoot + "/assets/objects/a9/"
+                          "a9993e364706816aba3e25717850c26c9cd0d89d"),
+                 QByteArray("abc"));
+        QCOMPARE(contents(created.gameRoot + "/assets/log_configs/client-1.12.xml"),
+                 QByteArray("cfg"));
+        QCOMPARE(contents(archive), archiveBefore);
+        QVERIFY2(sources.requestedFiles.contains(clientUrl), "应请求声明的客户端地址");
+        QVERIFY2(sources.requestedFiles.contains(libraryUrl), "应请求声明的依赖库地址");
+        QVERIFY2(sources.requestedMetadata.contains(indexUrl), "应取声明的资源索引");
+    }
+
+    // 损坏的压缩包：预览直接失败并说明原因，不可导入，也不建立实例。
+    void corruptZipRejectedByController()
+    {
+        Fixture fixture;
+        ImportControllerOptions options;
+        options.instancesFile = fixture.instancesFile;
+        options.instancesRoot = fixture.instancesRoot;
+        options.javaExecutable = fixture.java;
+        options.readOnboardingJava = false;
+        ImportController controller(options);
+        const auto corrupt = fixture.temp.filePath("坏.zip");
+        putFile(corrupt, "这不是压缩包");
+        controller.setSourcePath(corrupt);
+        QVERIFY(!controller.preview());
+        QVERIFY(!controller.previewReady());
+        QVERIFY2(controller.problemsText().contains("zip"), qPrintable(controller.problemsText()));
+        QCOMPARE(controller.problemsLevel(), 2);
+        QVERIFY(!controller.canImport());
+        // 未成功预览时直接开始导入：拒绝并说明先预览。
+        controller.startImport();
+        QVERIFY2(controller.error().contains("预览"), qPrintable(controller.error()));
+        QVERIFY(!controller.importing());
+        QVERIFY(!controller.imported());
+        InstanceStore store(fixture.instancesFile, fixture.instancesRoot);
+        QCOMPARE(store.instances().size(), 0);
     }
 };
 

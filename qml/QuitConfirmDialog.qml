@@ -1,5 +1,4 @@
-// 关闭确认对话框：独立组件，只依赖 AppController 的公开属性与调用入口，不依赖旧 HomePage 结构，
-// 后续批 1 外壳重写可直接复用。
+// 关闭确认对话框：独立组件，只依赖 AppController 的公开属性与调用入口，由 Main.qml 挂载。
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts

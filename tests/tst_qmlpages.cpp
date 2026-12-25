@@ -6,7 +6,7 @@
 #include "settingscontroller.h"
 #include "theme.h"
 
-#include <QApplication>
+#include <QGuiApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -934,7 +934,7 @@ private slots:
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("laoqijun");
     QCoreApplication::setApplicationName("tst_qmlpages");
     QmlPagesTests tests;

@@ -25,18 +25,26 @@ Kirigami.ScrollablePage {
         return Kirigami.Theme.neutralTextColor
     }
 
-    function openImportDialog() {
-        if (importDialog.controller) {
-            importDialog.controller.reset()
+    // 导入对话框按需创建（首次打开才实例化，避免首帧构造整组文件选择/列表控件，降低启动耗时与空闲占用）。
+    function prepareImportDialog(dialog) {
+        if (dialog.controller) {
+            dialog.controller.reset()
             if (page.controller) {
                 var source = page.controller.currentInstanceVersionDirectory
                 if (!source)
                     source = page.controller.gamePath
                 if (source)
-                    importDialog.controller.sourcePath = source
+                    dialog.controller.sourcePath = source
             }
         }
-        importDialog.open()
+    }
+    function openImportDialog() {
+        if (importLoader.item) {
+            page.prepareImportDialog(importLoader.item)
+            importLoader.item.open()
+        } else {
+            importLoader.active = true
+        }
     }
 
     // destructive 按钮：使用主题负向色（不写死颜色值），与普通按钮明显区分。
@@ -525,7 +533,14 @@ Kirigami.ScrollablePage {
     }
 
     property string actionMessage: ""
-    ImportDialog {
-        id: importDialog
+    Loader {
+        id: importLoader
+        objectName: "importDialogLoader"
+        active: false
+        source: "../dialogs/ImportDialog.qml"
+        onLoaded: {
+            page.prepareImportDialog(item)
+            item.open()
+        }
     }
 }

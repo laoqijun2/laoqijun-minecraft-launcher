@@ -6,7 +6,7 @@
 #include "moddeps.h"
 #include "versionmeta.h"
 
-#include <QApplication>
+#include <QGuiApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -791,7 +791,7 @@ private slots:
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("laoqijun");
     QCoreApplication::setApplicationName("tst_modscontroller");
     ModsControllerTests tests;

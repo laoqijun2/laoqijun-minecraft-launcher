@@ -3,10 +3,10 @@
 #include "auth.h"
 #include "windowpolicy.h"
 
-#include <QApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlApplicationEngine>
@@ -15,7 +15,6 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
-#include <QWidget>
 #include <QWindow>
 #include <QtTest>
 
@@ -309,7 +308,7 @@ private slots:
         QVERIFY(controller.busySummary().contains("下载或安装"));
     }
 
-    // 退出中忽略 Restore / 重新显示窗口；窗口动作始终只保留一个可见顶层窗口。
+    // 退出中忽略 Restore / 重新显示窗口；窗口策略只作用于 QML 主窗口，且始终只有一个可见窗口。
     void restoreIsIgnoredWhileQuittingAndOnlyOneWindowIsVisible()
     {
         QTemporaryDir dir;
@@ -318,60 +317,33 @@ private slots:
         QWindow mainWindow;
         mainWindow.resize(320, 200);
         mainWindow.show();
-        QWidget classicWindow;
-        classicWindow.resize(320, 200);
-        classicWindow.show();
         controller.setMainWindow(&mainWindow);
-        controller.setClassicWindow(&classicWindow);
 
-        // 初始：QML 主窗口可见，经典 Home 隐藏。
-        classicWindow.hide();
+        // 初始：QML 主窗口可见。
         QTest::qWait(20);
         QVERIFY(mainWindow.isVisible());
-        QVERIFY(!classicWindow.isVisible());
-        QCOMPARE(controller.classicWindowVisible(), false);
-
-        // 打开经典 Home：隐藏 QML 窗口，只保留一个可见顶层窗口。
-        controller.showClassic();
-        QTest::qWait(20);
-        QVERIFY(classicWindow.isVisible());
-        QVERIFY(!mainWindow.isVisible());
-        QCOMPARE(controller.classicWindowVisible(), true);
-        QCOMPARE(controller.property("classicWindowVisible").toBool(), true);
-
-        // 关闭经典 Home 返回 QML：经典窗口隐藏，QML 窗口恢复可见。
-        controller.hideClassic();
-        QTest::qWait(20);
-        QVERIFY(mainWindow.isVisible());
-        QVERIFY(!classicWindow.isVisible());
 
         // 窗口策略 HideUntilExit：游戏开始运行后隐藏当前可见窗口，游戏结束恢复。
-        controller.showClassic();
-        QTest::qWait(20);
         WindowPolicy policy(WindowPreference::HideUntilExit);
         policy.setIntentHandler([&controller](WindowIntent intent) { controller.handleWindowIntent(intent); });
         policy.launchStarting();
         policy.launchSucceeded();
         QTest::qWait(20);
-        QVERIFY(!classicWindow.isVisible());
         QVERIFY(!mainWindow.isVisible());
         policy.gameEnded();
         QTest::qWait(20);
-        QVERIFY(classicWindow.isVisible());
-        QVERIFY(!mainWindow.isVisible());
+        QVERIFY(mainWindow.isVisible());
 
         // 再次隐藏后进入退出流程：迟到/并发的 Restore 与显示窗口请求一律忽略。
         policy.launchStarting();
         policy.launchSucceeded();
         QTest::qWait(20);
-        QVERIFY(!classicWindow.isVisible());
+        QVERIFY(!mainWindow.isVisible());
         controller.confirmClose();
         QCOMPARE(controller.quitting(), true);
         controller.restoreActive();
         controller.handleWindowIntent(WindowIntent::Restore);
-        controller.showClassic();
         QCoreApplication::processEvents();
-        QVERIFY(!classicWindow.isVisible());
         QVERIFY(!mainWindow.isVisible());
     }
 
@@ -730,7 +702,7 @@ int main(int argc, char **argv)
     qputenv("HOME", userHome.path().toUtf8());
     qputenv("XDG_DATA_HOME", (userHome.path() + "/share").toUtf8());
     qputenv("XDG_CONFIG_HOME", (userHome.path() + "/config").toUtf8());
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     QuitTests tests;
     return QTest::qExec(&tests, argc, argv);
 }

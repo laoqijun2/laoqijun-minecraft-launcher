@@ -1,4 +1,4 @@
-QT += widgets concurrent testlib
+QT += core concurrent testlib
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TARGET = tst_import

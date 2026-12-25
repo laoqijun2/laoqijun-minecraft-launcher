@@ -5,7 +5,7 @@
 #include "credentials.h"
 #include "launch.h"
 
-#include <QApplication>
+#include <QGuiApplication>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
@@ -1158,7 +1158,7 @@ private slots:
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("laoqijun");
     QCoreApplication::setApplicationName("tst_accountscontroller");
     AccountsControllerTests tests;

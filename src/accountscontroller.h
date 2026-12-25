@@ -3,7 +3,6 @@
 #include "accounts.h"
 #include "auth.h"
 #include "credentials.h"
-#include "home.h" // MicrosoftAuthSetup（Home 删除前暂由此提供；见报告接线说明）
 #include "launchidentity.h"
 
 #include <QFutureWatcher>

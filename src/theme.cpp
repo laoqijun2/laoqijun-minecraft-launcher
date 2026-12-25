@@ -9,7 +9,6 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStyleHints>
-#include <QPalette>
 #include <memory>
 
 namespace {
@@ -228,85 +227,4 @@ bool kde_theme::isDarkScheme()
     if (const auto *hints = QGuiApplication::styleHints())
         return hints->colorScheme() == Qt::ColorScheme::Dark;
     return false;
-}
-
-QColor kde_theme::semanticColor(SemanticColor role)
-{
-    const bool dark = isDarkScheme();
-    switch (role) {
-    case SemanticColor::Success:
-        return dark ? QColor(0x6b, 0xe1, 0xb1) : QColor(0x0f, 0x7a, 0x53);
-    case SemanticColor::Warning:
-        return dark ? QColor(0xff, 0xce, 0x90) : QColor(0xa6, 0x5a, 0x00);
-    case SemanticColor::Error:
-        return dark ? QColor(0xff, 0x9f, 0x9f) : QColor(0xb4, 0x26, 0x26);
-    case SemanticColor::Muted:
-        return dark ? QColor(0x92, 0xa7, 0xa6) : QColor(0x5b, 0x6b, 0x6b);
-    case SemanticColor::Accent:
-        return QGuiApplication::palette().color(QPalette::Highlight);
-    }
-    return QGuiApplication::palette().color(QPalette::WindowText);
-}
-
-QString kde_theme::semanticColorHex(SemanticColor role)
-{
-    return semanticColor(role).name(QColor::HexRgb);
-}
-
-QString kde_theme::paletteTextStyle(QPalette::ColorRole role, const QString &extra)
-{
-    const auto color = QGuiApplication::palette().color(role).name(QColor::HexRgb);
-    return extra.isEmpty() ? QStringLiteral("color:%1;").arg(color)
-                                       : QStringLiteral("color:%1;%2").arg(color, extra);
-}
-
-QString kde_theme::semanticTextStyle(SemanticColor role, const QString &extra)
-{
-    return extra.isEmpty()
-        ? QStringLiteral("color:%1;").arg(semanticColorHex(role))
-        : QStringLiteral("color:%1;%2").arg(semanticColorHex(role), extra);
-}
-
-QString kde_theme::paletteStyleSheet(const QPalette &palette)
-{
-    const auto window = palette.color(QPalette::Window).name(QColor::HexRgb);
-    const auto base = palette.color(QPalette::Base).name(QColor::HexRgb);
-    const auto text = palette.color(QPalette::Text).name(QColor::HexRgb);
-    const auto windowText = palette.color(QPalette::WindowText).name(QColor::HexRgb);
-    const auto button = palette.color(QPalette::Button).name(QColor::HexRgb);
-    const auto buttonText = palette.color(QPalette::ButtonText).name(QColor::HexRgb);
-    const auto border = palette.color(QPalette::Mid).name(QColor::HexRgb);
-    const auto highlight = palette.color(QPalette::Highlight).name(QColor::HexRgb);
-    const auto highlightedText = palette.color(QPalette::HighlightedText).name(QColor::HexRgb);
-    const auto accentText = palette.color(QPalette::HighlightedText).name(QColor::HexRgb);
-    return QStringLiteral(R"(
-        QWidget { background: %1; color: %2; }
-        QLineEdit { color: %3; background: %4; border: 1px solid %5;
-                    border-radius: 9px; padding: 0 14px; font-size: 14px;
-                    selection-background-color: %6; selection-color: %7; }
-        QLineEdit:focus { border-color: %6; }
-        QComboBox { color: %3; background: %4; border: 1px solid %5;
-                    border-radius: 9px; padding: 0 12px; font-size: 14px; }
-        QComboBox:focus { border-color: %6; }
-        QComboBox::drop-down { border: none; width: 26px; }
-        QComboBox QAbstractItemView { color: %3; background: %4;
-                                      border: 1px solid %5; outline: none;
-                                      selection-background-color: %6; selection-color: %7; }
-        QPushButton { color: %8; font-size: 14px; font-weight: 500;
-                      background: %9; border: 1px solid %5; border-radius: 9px; }
-        QPushButton:hover { background: %6; color: %7; }
-        QPushButton:focus { border-color: %6; }
-        QPushButton:pressed { background: %5; }
-        QPushButton:disabled, QLineEdit:disabled { color: %5; }
-        QPushButton#check { color: %7; font-size: 15px; font-weight: 600;
-                            background: %6; border: 2px solid transparent; }
-        QPushButton#check:focus, QPushButton#check:hover { border-color: %2; }
-        QPushButton#check:pressed { background: %5; }
-        QPushButton#details { border: none; background: transparent; color: %6; }
-        QPushButton#details:hover, QPushButton#details:focus { text-decoration: underline; }
-        QDialog { background: %1; }
-        QPlainTextEdit { background: %4; color: %3; border: 1px solid %5; padding: 10px; }
-    )")
-        .arg(window, windowText, text, base, border, highlight, highlightedText, buttonText,
-             button);
 }

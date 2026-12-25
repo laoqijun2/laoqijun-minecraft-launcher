@@ -1,4 +1,4 @@
-QT += widgets concurrent network testlib
+QT += core concurrent network testlib
 unix: LIBS += -lz
 include(openssl.pri)
 CONFIG += console testcase c++17

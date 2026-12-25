@@ -1,4 +1,4 @@
-QT += core gui widgets qml quick quickcontrols2 concurrent network testlib
+QT += core gui qml quick quickcontrols2 concurrent network testlib
 unix: LIBS += -lz
 include(openssl.pri)
 CONFIG += console testcase c++17

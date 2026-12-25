@@ -29,8 +29,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <QGuiApplication>
 #include <QUrl>
-#include <QWidget>
 #include <QWindow>
 
 #include <functional>
@@ -460,7 +460,7 @@ QObject *loadShell(QQmlApplicationEngine &engine, AppController *app, DownloadCo
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty()) return nullptr;
     QObject *root = engine.rootObjects().first();
-    // 与 main.cpp 一致：把 QML 主窗口交给 AppController，经典 Home 切换与关闭确认才作用于它。
+    // 与 main.cpp 一致：把 QML 主窗口交给 AppController，关闭确认与窗口策略才作用于它。
     if (app) app->setMainWindow(qobject_cast<QWindow *>(root));
     return root;
 }
@@ -587,16 +587,13 @@ private slots:
         QCOMPARE(root->property("currentNav").toString(), QString("download"));
     }
 
-    // ---------------------------------------------------------------- 外壳：占位与经典界面过渡桥
-    void placeholderForMissingPageShowsClassicAndOnboardingActions()
+    // ---------------------------------------------------------------- 外壳：页面加载失败占位、重试与引导入口
+    void placeholderForMissingPageOffersRetryAndOnboarding()
     {
         IsolatedHome home;
         QTemporaryDir dir;
         AppController app(dir.path() + "/quit.json");
         app.setPersistConfirmOnClose(false);
-        QWidget classic;
-        classic.resize(320, 200);
-        app.setClassicWindow(&classic);
         OnboardingController onboarding;
         QQmlApplicationEngine engine;
         QObject *root = loadShell(engine, &app, nullptr, &onboarding, false);
@@ -605,24 +602,26 @@ private slots:
         QVERIFY(window);
         QVERIFY(window->isVisible());
 
-        // 强制页面加载失败：出现友好占位，不空白、不崩溃。
+        // 强制页面加载失败：出现说明与重试/引导入口，不空白、不崩溃。
         root->setProperty("pageSourceOverride", "pages/__missing_page__.qml");
         QTRY_VERIFY(objVisible(find(root, "pagePlaceholder")));
-        QCOMPARE(objText(find(root, "placeholderTitle")), QString("页面尚未就绪"));
+        QCOMPARE(objText(find(root, "placeholderTitle")), QString("页面加载失败或尚未就绪"));
         QCOMPARE(find(root, "pagePlaceholder")->property("pageKey").toString(), QString("home"));
-        QVERIFY(objVisible(find(root, "openClassicButton")));
+        QVERIFY(objVisible(find(root, "retryButton")));
+        QCOMPARE(objText(find(root, "retryButton")), QString("重试"));
         QVERIFY(objVisible(find(root, "reopenOnboardingButton")));
         QVERIFY(!objVisible(find(root, "placeholderBackButton")));
-        QVERIFY(objText(find(root, "placeholderText")).contains("经典界面"));
+        // 经典界面入口已随 Widgets 界面层删除。
+        QVERIFY(find(root, "openClassicButton") == nullptr);
+        QVERIFY(objText(find(root, "placeholderText")).contains("重试"));
+        QVERIFY(objText(find(root, "placeholderText")).contains("引导"));
 
-        // 「打开经典界面」：隐藏 QML 窗口、显示经典 Home（过渡期只保留一个可见顶层窗口）。
-        QVERIFY(invokeNoArg(find(root, "openClassicButton"), "clicked"));
-        QTRY_VERIFY(classic.isVisible());
-        QTRY_VERIFY(!window->isVisible());
-        // 返回 QML 窗口（经典 Home 的「回到新界面 / 关闭」等价入口）。
-        app.hideClassic();
-        QTRY_VERIFY(window->isVisible());
-        QVERIFY(!classic.isVisible());
+        // 「重试」重新加载当前页面：短暂清空页面源后再次加载；缺失页仍失败并回到占位。
+        QVERIFY(invokeNoArg(find(root, "retryButton"), "clicked"));
+        QCOMPARE(root->property("pageLoadPending").toBool(), true);
+        QTRY_COMPARE(root->property("pageLoadPending").toBool(), false);
+        QTRY_VERIFY(objVisible(find(root, "pagePlaceholder")));
+        QCOMPARE(find(root, "pagePlaceholder")->property("pageKey").toString(), QString("home"));
 
         // 占位首页的「重新运行首次运行引导」：launcher.reload + onboardingNeeded=true → 向导出现。
         QVERIFY(invokeNoArg(find(root, "reopenOnboardingButton"), "clicked"));
@@ -641,11 +640,21 @@ private slots:
         QTRY_VERIFY(objVisible(find(root, "pagePlaceholder")));
         QCOMPARE(find(root, "pagePlaceholder")->property("pageKey").toString(), QString("download"));
         QVERIFY(objVisible(find(root, "placeholderBackButton")));
-        QVERIFY(!objVisible(find(root, "openClassicButton")));
-        QCOMPARE(objText(find(root, "placeholderTitle")), QString("页面尚未就绪"));
-        // 占位页的「返回首页」。
+        QVERIFY(objVisible(find(root, "retryButton")));
+        QVERIFY(!objVisible(find(root, "reopenOnboardingButton")));
+        QVERIFY(find(root, "openClassicButton") == nullptr);
+        QCOMPARE(objText(find(root, "placeholderTitle")), QString("页面加载失败或尚未就绪"));
+        QVERIFY(objText(find(root, "placeholderText")).contains("返回首页"));
+        // 占位页的「返回首页」：回到首页占位。
         QVERIFY(invokeNoArg(find(root, "placeholderBackButton"), "clicked"));
         QTRY_COMPARE(root->property("currentNav").toString(), QString("home"));
+        QTRY_VERIFY(objVisible(find(root, "pagePlaceholder")));
+        QCOMPARE(find(root, "pagePlaceholder")->property("pageKey").toString(), QString("home"));
+
+        // 恢复正常页面源后重试：重新加载真实首页，占位消失。
+        root->setProperty("pageSourceOverride", "");
+        QTRY_VERIFY(find(root, "page-home") != nullptr || find(root, "pagePlaceholder") == nullptr
+                    || !objVisible(find(root, "pagePlaceholder")));
     }
 
     // ---------------------------------------------------------------- 外壳：关闭确认对话框
@@ -1279,7 +1288,7 @@ int main(int argc, char **argv)
     QDir().mkpath(userHome.path() + "/.config");
     QDir().mkpath(userHome.path() + "/.local/share");
     QDir().mkpath(userHome.path() + "/.cache");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     QmlShellTests tests;
     return QTest::qExec(&tests, argc, argv);
 }

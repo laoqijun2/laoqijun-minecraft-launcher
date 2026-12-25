@@ -26,8 +26,10 @@ Kirigami.ApplicationWindow {
     // 当前导航页：home / download / instances / mods / accounts / settings。
     property string currentNav: "home"
     // 仅用于测试与排障：设为非空时强制用该 QML 路径加载（例如 "pages/__missing__.qml"），
-    // 用来验证「页面尚未就绪」占位态；正常运行保持空字符串。
+    // 用来验证「页面加载失败或尚未就绪」占位态；正常运行保持空字符串。
     property string pageSourceOverride: ""
+    // 页面加载失败后点「重试」时短暂清空页面源再恢复，触发 Loader 重新加载同一页面。
+    property bool pageLoadPending: false
 
     readonly property var navItems: [
         { key: "home", label: "首页", icon: "go-home" },
@@ -70,6 +72,13 @@ Kirigami.ApplicationWindow {
     function finishOnboarding() {
         root.onboardingNeeded = false
         root.currentNav = "home"
+    }
+    // 重试加载当前页面：清空页面源让 Loader 卸载，下一轮事件循环再恢复绑定并重新加载。
+    function retryPage() {
+        if (root.pageLoadPending)
+            return
+        root.pageLoadPending = true
+        Qt.callLater(function() { root.pageLoadPending = false })
     }
 
     // 关闭按钮/窗口关闭统一交给 AppController：先弹确认，不直接退出；确认后由控制器取消任务、
@@ -252,7 +261,7 @@ Kirigami.ApplicationWindow {
                 anchors.fill: parent
                 // 引导显示期间不加载主界面页面（低占用）；离开引导后再按当前导航加载。
                 active: !root.onboardingNeeded
-                source: root.onboardingNeeded ? "" : root.currentPageSource
+                source: root.onboardingNeeded || root.pageLoadPending ? "" : root.currentPageSource
             }
 
             // 加载中：小尺寸 BusyIndicator + 文案（避免骨架屏闪烁）。
@@ -273,8 +282,8 @@ Kirigami.ApplicationWindow {
                 }
             }
 
-            // 页面文件尚未提供或加载失败：友好占位，不空白、不崩溃。
-            // 首页占位提供「打开经典界面」（过渡期保留经典 Home）与重新运行引导入口。
+            // 页面文件加载失败或尚未就绪：说明情况并提供「重试」/「返回首页」，不空白、不崩溃。
+            // 首页占位保留「重新运行首次运行引导」入口。
             Item {
                 id: pagePlaceholder
                 objectName: "pagePlaceholder"
@@ -299,7 +308,7 @@ Kirigami.ApplicationWindow {
                         objectName: "placeholderTitle"
                         Layout.alignment: Qt.AlignHCenter
                         level: 2
-                        text: "页面尚未就绪"
+                        text: "页面加载失败或尚未就绪"
                         color: Kirigami.Theme.textColor
                     }
                     QQC2.Label {
@@ -309,21 +318,17 @@ Kirigami.ApplicationWindow {
                         wrapMode: Text.WordWrap
                         color: Kirigami.Theme.neutralTextColor
                         text: root.currentNav === "home"
-                              ? "QML 首页尚未接入；批 1 可先打开经典界面使用全部功能。"
-                              : "这个页面还没有接入，稍后会在这里提供。"
+                              ? "QML 首页加载失败或尚未就绪。可以重试加载；也可以重新运行首次运行引导。"
+                              : "这个页面加载失败或尚未就绪。可以重试加载，或返回首页。"
                     }
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: Kirigami.Units.smallSpacing
                         QQC2.Button {
-                            objectName: "openClassicButton"
-                            visible: root.currentNav === "home"
+                            objectName: "retryButton"
                             highlighted: true
-                            text: "打开经典界面"
-                            onClicked: {
-                                if (root.appController)
-                                    root.appController.showClassic()
-                            }
+                            text: "重试"
+                            onClicked: root.retryPage()
                         }
                         QQC2.Button {
                             objectName: "reopenOnboardingButton"

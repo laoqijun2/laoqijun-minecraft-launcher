@@ -8,10 +8,9 @@
 #include <QVector>
 #include <functional>
 
-class QWidget;
 class QWindow;
 
-// 关闭确认与优雅退出协调器。不依赖任何界面控件（经典 Home 过渡期通过 QWidget 指针注入），
+// 关闭确认与优雅退出协调器。不依赖任何界面控件（只持有唯一 QML 主窗口的 QWindow 指针），
 // 可被 QML 外壳、测量入口与自动化测试共用：
 //  - 关闭协调：requestClose() 弹确认（不直接退出）；confirmClose() 幂等退出：置退出中 →
 //    取消全部已登记任务 → 有界等待（总 ≤1.5 s，分片处理事件不冻结界面）→ 游戏运行中则
@@ -19,7 +18,7 @@ class QWindow;
 //  - 任务取消注册表：进行中的可取消任务登记 kind/label 与取消回调；完成后自行注销。
 //    busySummary 按 kind/label 生成在途任务说明（下载或安装、微软登录、启动准备、
 //    版本清单、模组前置库、就绪检查）。
-//  - 窗口动作：只允许一个可见顶层窗口（QML 主窗口 / 经典 Home）；窗口策略的
+//  - 窗口动作：只操作唯一的 QML 主窗口；窗口策略的
 //    Hide/Restore/Quit 意图由这里执行，退出中忽略 Restore/显示窗口。
 //  - 关闭时确认：默认每次关闭都弹确认；开关持久化到应用数据目录的 quit.json。
 class AppController : public QObject {
@@ -30,7 +29,6 @@ class AppController : public QObject {
     Q_PROPERTY(bool canQuit READ canQuit NOTIFY quittingChanged)
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
     Q_PROPERTY(bool confirmOnClose READ confirmOnClose WRITE setConfirmOnClose NOTIFY confirmOnCloseChanged)
-    Q_PROPERTY(bool classicWindowVisible READ classicWindowVisible NOTIFY windowVisibilityChanged)
     // 下载源状态文案（例如「自动 · 当前首选 BMCLAPI」「仅官方源」「自动 · 正在测速…」）：
     // 启动时由 main.cpp 按 source.json / 测速缓存 / 后台探测结果更新，QML 绑定展示。
     Q_PROPERTY(QString sourceStatusText READ sourceStatusText NOTIFY sourceStatusChanged)
@@ -49,7 +47,7 @@ public:
     bool hasActiveTasks() const { return !m_tasks.isEmpty(); }
     int activeTaskCount() const { return m_tasks.size(); }
     int quitWaitTimeoutMs() const { return m_quitWaitMs; }
-    // 没有可显示的确认对话框时（QML 未加载、测量入口、回落经典 Home），关闭直接走确认退出。
+    // 没有可显示的确认对话框时（QML 未加载、测量入口），关闭直接走确认退出。
     void setQuitDialogAvailable(bool available);
     bool quitDialogAvailable() const { return m_dialogAvailable; }
 
@@ -71,16 +69,12 @@ public:
     void removeCancelable(const QString &id);
 
     // ---- 窗口动作 ----
+    // 注入唯一的 QML 主窗口（Main.qml 根对象）；窗口策略 Hide/Restore/Quit 作用于它。
     void setMainWindow(QWindow *window);
-    void setClassicWindow(QWidget *widget);
-    bool classicWindowVisible() const;
-    // 隐藏当前可见窗口（供窗口策略 Hide 使用），并记住应在 Restore 时恢复哪一个。
+    // 隐藏主窗口（供窗口策略 Hide 使用），并记住应在 Restore 时恢复。
     Q_INVOKABLE void hideAll();
-    // 恢复因策略隐藏的窗口；退出中忽略。
+    // 恢复因策略隐藏的主窗口；退出中忽略。
     Q_INVOKABLE void restoreActive();
-    // 经典 Home ↔ QML 主窗口切换：同一时刻只有一个可见顶层窗口。
-    Q_INVOKABLE void hideClassic();
-    Q_INVOKABLE void showClassic();
     // 页面间导航（QML 外壳用）：只发出请求，由 Main.qml 切换当前页；空字符串忽略。
     Q_INVOKABLE void navigate(const QString &page);
     // 下载源状态文案由 main.cpp 的源策略/异步探测更新；QML 只做展示。
@@ -109,7 +103,6 @@ signals:
     void busyChanged();
     void quittingChanged();
     void confirmOnCloseChanged();
-    void windowVisibilityChanged();
     // 确认退出流程已启动（对话框隐藏后发出）。
     void closeConfirmed();
     // detach 完成、即将调用 QCoreApplication::quit() 时发出。
@@ -130,13 +123,11 @@ private:
     bool saveSettings(QString *error = nullptr) const;
     void setDialogVisible(bool visible);
     void showMainWindow();
-    void showClassicWindow();
 
     QVector<Task> m_tasks;
     quint64 m_taskSequence = 0;
     QString m_settingsPath;
     QPointer<QWindow> m_mainWindow;
-    QPointer<QWidget> m_classicWindow;
     std::function<void()> m_detachHandler;
     std::function<bool()> m_gameRunningProvider;
     std::function<void()> m_forceExitHandler;
@@ -148,7 +139,6 @@ private:
     bool m_quitting = false;
     int m_quitWaitMs = 1500;
     QString m_sourceStatusText;
-    // 窗口策略 Hide 隐藏了哪个窗口，Restore 时恢复它。
-    enum class HiddenTarget { None, Main, Classic };
-    HiddenTarget m_hiddenTarget = HiddenTarget::None;
+    // 窗口策略 Hide 是否隐藏了主窗口，Restore 时恢复它。
+    bool m_hiddenByPolicy = false;
 };

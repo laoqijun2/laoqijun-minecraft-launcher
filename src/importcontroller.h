@@ -28,7 +28,7 @@ struct ImportControllerOptions {
 // 本地导入控制器：把 ImportApp 的预览/导入逻辑暴露给 QML 与测试。
 // 只复制选定的可写内容（存档、模组、配置），只读内容复用原件、不移动原件；
 // 重复导入、失败回滚、取消与实验版压缩包按版本描述补齐都沿用 ImportApp 的语义。
-// preview() 同步读取来源（与 ImportDialog 的预览行为一致）；startImport() 在后台线程
+// preview() 同步读取来源（沿用旧导入界面时期的预览语义）；startImport() 在后台线程
 // 执行并支持取消，进度经排队回到界面线程。
 class ImportController : public QObject {
     Q_OBJECT

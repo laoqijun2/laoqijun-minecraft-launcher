@@ -1,4 +1,4 @@
-QT += widgets concurrent network testlib
+QT += core concurrent network testlib
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TARGET = tst_importzip

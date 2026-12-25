@@ -12,7 +12,6 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QThread>
-#include <QWidget>
 #include <QWindow>
 
 namespace {
@@ -253,60 +252,25 @@ void AppController::removeCancelable(const QString &id)
 void AppController::setMainWindow(QWindow *window)
 {
     m_mainWindow = window;
-    emit windowVisibilityChanged();
-}
-
-void AppController::setClassicWindow(QWidget *widget)
-{
-    m_classicWindow = widget;
-    emit windowVisibilityChanged();
-}
-
-bool AppController::classicWindowVisible() const
-{
-    return m_classicWindow && m_classicWindow->isVisible();
 }
 
 void AppController::showMainWindow()
 {
     if (!m_mainWindow)
         return;
-    if (m_classicWindow && m_classicWindow->isVisible())
-        m_classicWindow->hide();
+    m_hiddenByPolicy = false;
     m_mainWindow->show();
     m_mainWindow->raise();
     m_mainWindow->requestActivate();
-    m_hiddenTarget = HiddenTarget::None;
-    emit windowVisibilityChanged();
-}
-
-void AppController::showClassicWindow()
-{
-    if (!m_classicWindow)
-        return;
-    // 仅允许一个可见顶层窗口：显示经典 Home 前先隐藏 QML 主窗口。
-    if (m_mainWindow && m_mainWindow->isVisible())
-        m_mainWindow->hide();
-    m_classicWindow->show();
-    m_classicWindow->raise();
-    m_classicWindow->activateWindow();
-    m_hiddenTarget = HiddenTarget::None;
-    emit windowVisibilityChanged();
 }
 
 void AppController::hideAll()
 {
-    const bool mainVisible = m_mainWindow && m_mainWindow->isVisible();
-    const bool classicVisible = m_classicWindow && m_classicWindow->isVisible();
-    if (!mainVisible && !classicVisible)
+    if (!m_mainWindow || !m_mainWindow->isVisible())
         return;
-    // 记住当前可见的窗口，恢复模式（Restore）时还原它。
-    m_hiddenTarget = classicVisible ? HiddenTarget::Classic : HiddenTarget::Main;
-    if (m_classicWindow)
-        m_classicWindow->hide();
-    if (m_mainWindow)
-        m_mainWindow->hide();
-    emit windowVisibilityChanged();
+    // 记住主窗口因策略被隐藏，恢复模式（Restore）时还原它。
+    m_hiddenByPolicy = true;
+    m_mainWindow->hide();
 }
 
 void AppController::restoreActive()
@@ -314,33 +278,10 @@ void AppController::restoreActive()
     // 退出中忽略 Restore：游戏结束/崩溃的迟到信号不得重新显示正在退出的窗口。
     if (m_quitting)
         return;
-    const HiddenTarget target = m_hiddenTarget;
-    if (target == HiddenTarget::None)
+    if (!m_hiddenByPolicy)
         return;
-    m_hiddenTarget = HiddenTarget::None;
-    if (target == HiddenTarget::Classic)
-        showClassicWindow();
-    else
-        showMainWindow();
-}
-
-void AppController::hideClassic()
-{
-    if (m_quitting)
-        return;
-    if (m_classicWindow && m_classicWindow->isVisible())
-        m_classicWindow->hide();
-    if (m_mainWindow)
-        showMainWindow();
-    else
-        emit windowVisibilityChanged();
-}
-
-void AppController::showClassic()
-{
-    if (m_quitting)
-        return;
-    showClassicWindow();
+    m_hiddenByPolicy = false;
+    showMainWindow();
 }
 
 void AppController::navigate(const QString &page)

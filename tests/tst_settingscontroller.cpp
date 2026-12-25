@@ -7,7 +7,7 @@
 #include "theme.h"
 #include "windowpolicy.h"
 
-#include <QApplication>
+#include <QGuiApplication>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -668,7 +668,7 @@ private slots:
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("laoqijun");
     QCoreApplication::setApplicationName("tst_settingscontroller");
     SettingsControllerTests tests;

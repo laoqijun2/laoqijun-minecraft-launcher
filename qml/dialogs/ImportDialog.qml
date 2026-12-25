@@ -233,7 +233,9 @@ QQC2.Dialog {
             spacing: Kirigami.Units.smallSpacing
             visible: root.controller ? root.controller.importing : false
             QQC2.BusyIndicator {
-                running: visible
+                // 跟随所在 RowLayout 的 visible；直接写 running: visible 会绑定到指示器自身（恒为 true），
+                // 导致对话框关闭时仍持续动画、空闲 CPU 升高。
+                running: parent.visible
                 implicitWidth: Kirigami.Units.gridUnit
                 implicitHeight: Kirigami.Units.gridUnit
             }

@@ -1,5 +1,3 @@
-#include "home.h"
-
 #include "accountscontroller.h"
 #include "appcontroller.h"
 #include "auth.h"
@@ -9,7 +7,6 @@
 #include "download.h"
 #include "downloadcontroller.h"
 #include "downloadsupport.h"
-#include "homecontroller.h"
 #include "importcontroller.h"
 #include "install.h"
 #include "instancescontroller.h"
@@ -18,10 +15,10 @@
 #include "settingscontroller.h"
 #include "theme.h"
 
-#include <QApplication>
 #include <QElapsedTimer>
-#include <QEvent>
 #include <QEventLoop>
+#include <QGuiApplication>
+#include <QIcon>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -29,6 +26,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLibraryInfo>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -50,26 +48,8 @@
 // 版本清单/描述取数的取消入口（src/catalogfetch.cpp）：确认退出时中止在途网络请求。
 void cancelActiveCatalogFetch();
 
-// 经典 Home 的恢复测量入口（--measure-restore）：窗口安装本过滤器，在首个 Paint 时打印时点并保留窗口。
-// --measure-startup 已改为 QML 首帧口径（QQuickWindow::frameSwapped），见 main() 内说明。
-class StartupMeasure : public QObject {
-public:
-    QElapsedTimer timer;
-    bool quitOnPaint = true;
-
-    bool eventFilter(QObject *object, QEvent *event) override
-    {
-        if (event->type() == QEvent::Paint) {
-            object->removeEventFilter(this);
-            std::printf("%s first interactive paint: %.2f ms\n",
-                        qPrintable(QGuiApplication::platformName()), timer.nsecsElapsed() / 1e6);
-            std::fflush(stdout);
-            if (quitOnPaint)
-                QTimer::singleShot(0, this, [] { QCoreApplication::quit(); });
-        }
-        return false;
-    }
-};
+// 启动耗时测量（--measure-startup）使用 QML 首帧口径（QQuickWindow::frameSwapped），见 main() 内说明；
+// 旧 Home 的 --measure-restore（StartupMeasure）随 Widgets 界面层一并删除。
 
 // 首次运行引导的微软登录入口：复用 auth.cpp 的官方登录链，成功后把刷新令牌
 // 交给 CredentialStore；失败提示只进 statusText，绝不显示令牌或授权码。
@@ -175,7 +155,17 @@ int main(int argc, char **argv)
 {
     QElapsedTimer timer;
     timer.start();
-    QApplication app(argc, argv);
+    // ---- 控件风格：KDE 会话下优先使用 org.kde.desktop（qqc2-desktop-style）----
+    // 与 KDE 原生应用控件外观一致；同时避开 Qt 6.12 在 KDE 下默认启用的 org.kde.breeze 风格在空闲时
+    // 持续动画/重绘的问题（实测空闲 CPU 从 >100% 降到 0%）。玩家显式设置 QT_QUICK_CONTROLS_STYLE 时尊重之；
+    // 未安装 org.kde.desktop 时保持 Qt 默认，不阻断启动。
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
+        const QString desktopStyle = QLibraryInfo::path(QLibraryInfo::QmlImportsPath)
+            + QString("/org/kde/desktop");
+        if (QDir(desktopStyle).exists())
+            qputenv("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");
+    }
+    QGuiApplication app(argc, argv);
     // 在读取任何设置前设置应用名，继续使用已有的账号、实例与引导配置目录。
     app.setApplicationName("Local Launcher");
     app.setApplicationDisplayName("laoqijun-minecraft-launcher");
@@ -184,12 +174,9 @@ int main(int argc, char **argv)
     const auto initialSetup = loadOnboardingSettings();
     // 首次运行引导中显式选择的深色/浅色覆盖桌面默认；system 保持 KDE 主题。
     kde_theme::applyAppearanceOverride(initialSetup.appearance);
-    StartupMeasure measure;
-    measure.timer = timer;
     app.setWindowIcon(QIcon(":/org.laoqijun2.local-launcher.svg"));
 
     const bool measureStartup = app.arguments().contains("--measure-startup");
-    const bool measureRestore = app.arguments().contains("--measure-restore");
     // 验证入口：--quit-after <ms>（或 --quit-after=<ms>）到点后 requestClose() 并自动 confirmClose()，
     // 用来测量真实进程的退出耗时与残留；ms=0 立即触发。
     int quitAfterMs = -1;
@@ -276,8 +263,7 @@ int main(int argc, char **argv)
 
     // 控制器与引导常驻整个进程：首页、下载页与引导共享同一套状态。
     OnboardingController onboardingController;
-    HomeController homeController;
-    // 关闭确认、任务取消注册表、窗口动作与 detach 协调；经典 Home 过渡期一并接入。
+    // 关闭确认、任务取消注册表、窗口动作与 detach 协调；QML 主窗口加载成功后注入。
     AppController appController;
     // 引导登录 worker 使用受管线程池（单线程）：退出时 cancel() 后 clear() + 有界等待，
     // 不把最长约 900 秒的阻塞登录留在全局 QThreadPool 上。
@@ -305,7 +291,7 @@ int main(int argc, char **argv)
     // 玩家显式保存的选择（source.json）决定自动 / 仅官方源 / 仅 BMCLAPI；锁定模式不探测、不换源。
     // 自动模式：先用本地测速缓存（未过期且可用）作为首选；没有可用缓存时先用环境变量/默认官方源，
     // 待窗口显示后再在后台线程测速（官方源 vs BMCLAPI）并写入 mirror-probe.json，完成后更新首选来源、
-    // 下载页状态与 DownloadController/经典 Home 的来源策略；首帧路径不发起任何网络请求。
+    // 下载页状态与 DownloadController 的来源策略；首帧路径不发起任何网络请求。
     const auto envPreferred = downloadSourceFromEnvironment();
     SourcePreferenceStore sourceStore;
     sourceStore.load();
@@ -329,7 +315,7 @@ int main(int argc, char **argv)
         }
     }
     // 测量入口不启动后台探测（--measure-startup 在首帧后立即退出，避免探测线程拖长退出）。
-    const bool runProbe = probePending && !measureStartup && !measureRestore;
+    const bool runProbe = probePending && !measureStartup;
     const auto sourceStatusText = [](const DownloadSourcePolicy &current, bool probing) -> QString {
         if (current.mode == DownloadSourceMode::Auto) {
             return probing ? QString("自动 · 正在测速…")
@@ -339,7 +325,7 @@ int main(int argc, char **argv)
     };
     appController.setSourceStatusText(sourceStatusText(policy, runProbe));
 
-    // 下载页控制器：与经典 Home / CatalogDialog 相同的真实取数与目录；QML 以上下文属性 downloads 绑定。
+    // 下载页控制器：使用真实的取数与目录；QML 以上下文属性 downloads 绑定。
     const auto makeCatalogSetup = [&policy] {
         return CatalogSetup{httpFetch(), CatalogCache::defaults(), {}, policy};
     };
@@ -350,8 +336,6 @@ int main(int argc, char **argv)
                             QStandardPaths::findExecutable(QString("java"))};
     };
     DownloadController downloadsController(makeCatalogSetup(), makeInstallSetup());
-
-    Home window;
 
     // ---- 批 2/3 控制器：设置、账号、实例与启动、导入、模组 ----
     // 声明顺序：AppController 必须早于 AccountsController/ModsController（它们持有其裸指针），
@@ -372,7 +356,7 @@ int main(int argc, char **argv)
     });
     QObject::connect(&accountsController, &AccountsController::currentIdentityChanged,
                      &instancesController, &InstancesController::refreshIdentity);
-    // 窗口策略意图与任务取消登记：与经典 Home 走同一个 AppController。
+    // 窗口策略意图与任务取消登记：统一走 AppController。
     instancesController.setWindowIntentHandler([&appController](WindowIntent intent) {
         appController.handleWindowIntent(intent);
     });
@@ -399,16 +383,14 @@ int main(int argc, char **argv)
          policy},
         &appController);
 
-    // 关闭/退出与窗口动作接线：经典 Home 的关闭按钮、窗口策略意图、游戏 detach 与在途任务
-    // 全部接入 AppController；QML 主窗口在加载成功后注入。
-    appController.setClassicWindow(&window);
-    // 退出确认后游戏继续运行：QML 实例页/经典 Home 启动的游戏都要 detach，两者都可能正在运行。
-    appController.setDetachHandler([&window, &instancesController] {
-        window.detachGame();
+    // 关闭/退出与窗口动作接线：窗口策略意图、游戏 detach 与在途任务全部接入 AppController；
+    // QML 主窗口在加载成功后通过 setMainWindow 注入，窗口动作只作用于它。
+    // 退出确认后游戏继续运行：QML 实例页启动的游戏交给系统继续，不随启动器退出而结束。
+    appController.setDetachHandler([&instancesController] {
         instancesController.detachGame();
     });
-    appController.setGameRunningProvider([&window, &instancesController] {
-        return window.gameRunning() || instancesController.gameRunning();
+    appController.setGameRunningProvider([&instancesController] {
+        return instancesController.gameRunning();
     });
     appController.setGlobalCancelHandler([] { cancelActiveCatalogFetch(); });
     appController.setForceExitHandler([&timer] {
@@ -418,49 +400,6 @@ int main(int argc, char **argv)
         std::fflush(nullptr);
         std::_Exit(0);
     });
-    window.setCloseHandler([&appController] { appController.requestClose(); });
-    window.setCancelableRegistry(
-        [&appController](const QString &kind, const QString &label, std::function<void()> cancel) {
-            return appController.registerCancelable(kind, label, std::move(cancel));
-        },
-        [&appController](const QString &id) { appController.removeCancelable(id); });
-    window.setCatalogSetup(makeCatalogSetup());
-    window.setInstallSetup(makeInstallSetup());
-    // 导入实验版压缩包时同样走官方取数与下载：包内只有版本描述时按描述声明的地址补齐文件。
-    window.setImportSetup({httpFetch(), httpDownloadFetch(), policy.preferred});
-    // 模组前置库：只查询官方 Modrinth 的 Fabric API 项目并核对 SHA1/大小；缓存位于
-    // 应用数据目录，与实例 mods 目录分开，预览不会改动实例文件。
-    window.setModDependencySetup(
-        {httpFetch(), httpDownloadFetch(),
-         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-             + QString("/cache/moddeps"),
-         policy});
-    // 微软登录接缝：本机未跟踪 src/auth_local.h 提供项目自己的接入配置，
-    // 可用 LAUNCHER_MS_CLIENT_ID 覆盖；启用凭据持久化与自动静默刷新。
-    window.setAccountSelectionHandler([&homeController, &accountsController] {
-        QTimer::singleShot(0, &homeController, &HomeController::refresh);
-        // 经典 Home 中保存/切换的微软账号同步到账号页与启动身份。
-        accountsController.refresh();
-    });
-    window.setMicrosoftAuthSetup({MicrosoftAppConfig::fromEnvironment(), authHttpFetch(),
-                                  authSystemBrowser(), authLoopbackCallback(), true});
-    // 经典 Home 的「打开经典界面」与窗口意图接线：窗口动作（作用于 QML 窗口与经典 Home）与退出
-    // 统一由 AppController 执行，退出中忽略 Restore。
-    window.setWindowIntentHandler([&appController](WindowIntent intent) {
-        appController.handleWindowIntent(intent);
-    });
-    if (measureRestore) {
-        measure.quitOnPaint = false;
-        window.installEventFilter(&measure);
-        window.setReportHandler([&measure](const Readiness &report) {
-            std::printf("restore report: ready=%d version=%s java=%s issues=%lld at %.2f ms\n",
-                        report.ready() ? 1 : 0, qPrintable(report.version),
-                        qPrintable(report.javaVersion),
-                        static_cast<long long>(report.issues.size()),
-                        measure.timer.nsecsElapsed() / 1e6);
-            std::fflush(stdout);
-        });
-    }
 
     // ---- 后台源探测（首帧后）----
     // 只在自动模式且没有可用缓存、且不是测量入口时运行；固定使用独立线程池（1 线程），退出时
@@ -486,11 +425,9 @@ int main(int argc, char **argv)
             appController.setSourceStatusText(sourceStatusText(policy, false));
             // 让设置页/来源策略同步记住后台测速结果（触发 sourcePolicyChanged → 各控制器重下发）。
             settingsController.setPreferredSource(policy.preferred);
-            // 重新下发策略：下载页预览/安装与经典 Home 立即使用新的首选来源。
+            // 重新下发策略：下载页预览/安装立即使用新的首选来源。
             downloadsController.setCatalogSetup(makeCatalogSetup());
             downloadsController.setInstallSetup(makeInstallSetup());
-            window.setCatalogSetup(makeCatalogSetup());
-            window.setInstallSetup(makeInstallSetup());
             std::printf("source probe: preferred %s at %.2f ms\n",
                         qPrintable(downloadSourceName(policy.preferred)), timer.nsecsElapsed() / 1e6);
             std::fflush(stdout);
@@ -515,7 +452,7 @@ int main(int argc, char **argv)
     applyDownloadTuning(settingsController.downloadTuning());
     QObject::connect(&settingsController, &SettingsController::downloadTuningChanged,
                      &appController, applyDownloadTuning);
-    // 下载源切换（设置页/引导）后：更新共享策略，并同步下载页、模组页、经典 Home 与实例版本提示。
+    // 下载源切换（设置页/引导）后：更新共享策略，并同步下载页、模组页与实例版本提示。
     QObject::connect(&settingsController, &SettingsController::sourcePolicyChanged,
                      &appController, [&](const DownloadSourcePolicy &updated) {
         policy = updated;
@@ -523,8 +460,6 @@ int main(int argc, char **argv)
         downloadsController.setInstallSetup(makeInstallSetup());
         modsController.setSourcePolicy(updated);
         instancesController.setCatalogSetup(makeCatalogSetup());
-        window.setCatalogSetup(makeCatalogSetup());
-        window.setInstallSetup(makeInstallSetup());
         appController.setSourceStatusText(sourceStatusText(policy, false));
     });
     // 窗口行为（保持原样/隐藏后恢复/完全退出）：立即同步到 QML 实例启动使用的窗口策略。
@@ -537,214 +472,193 @@ int main(int argc, char **argv)
         accountsController.refresh();
         settingsController.refresh();
         instancesController.refresh();
-        window.reloadExternalSettings();
     });
 
-    if (!measureRestore) {
-        qmlEngine = std::make_unique<QQmlApplicationEngine>();
-        qmlEngine->rootContext()->setContextProperty("needsOnboarding",
-                                                     shouldShowOnboarding(initialSetup));
-        qmlEngine->rootContext()->setContextProperty("launcher", &onboardingController);
-        qmlEngine->rootContext()->setContextProperty("kdeColorScheme",
-                                                     kde_theme::colorSchemeName());
-        qmlEngine->rootContext()->setContextProperty("app", &appController);
-        qmlEngine->rootContext()->setContextProperty("downloads", &downloadsController);
-        // 批 2/3 控制器：实例与启动、导入、账号、设置、模组（Main.qml 与各页面用 typeof 守卫）。
-        qmlEngine->rootContext()->setContextProperty("instances", &instancesController);
-        qmlEngine->rootContext()->setContextProperty("importer", &importController);
-        qmlEngine->rootContext()->setContextProperty("accounts", &accountsController);
-        qmlEngine->rootContext()->setContextProperty("settings", &settingsController);
-        qmlEngine->rootContext()->setContextProperty("mods", &modsController);
-        const auto startOnboardingSignIn = [&](MicrosoftAuthMode mode) {
-            g_onboardingAuth->resetCancellation();
-            // 登记可取消任务：关闭确认/退出时取消 MicrosoftAuth，等待由 AppController 有界兜底。
-            const QString taskId = appController.registerCancelable(
-                QString("auth"), QString("首次运行引导"), [&] { g_onboardingAuth->cancel(); });
-            QtConcurrent::run(&onboardingPool, runOnboardingSignIn,
-                              QPointer<OnboardingController>(&onboardingController),
-                              QPointer<AppController>(&appController), taskId,
-                              g_onboardingAuth, mode);
-        };
-        QObject::connect(&onboardingController, &OnboardingController::requestMicrosoftSignIn,
-                         &onboardingController,
-                         [startOnboardingSignIn] { startOnboardingSignIn(MicrosoftAuthMode::Auto); });
-        QObject::connect(&onboardingController, &OnboardingController::requestDeviceCodeSignIn,
-                         &onboardingController,
-                         [startOnboardingSignIn] { startOnboardingSignIn(MicrosoftAuthMode::DeviceCode); });
-        QObject::connect(&onboardingController, &OnboardingController::cancelMicrosoftSignIn,
-                         &onboardingController, [&] {
-            // 取消立即生效：登录 worker 在环回回调/设备码轮询/取数中止后自行收尾并排队更新状态，
-            // 界面线程不再阻塞等待（不再用 5 秒 processEvents 等待，取消时界面不冻结）。
-            g_onboardingAuth->cancel();
+    qmlEngine = std::make_unique<QQmlApplicationEngine>();
+    qmlEngine->rootContext()->setContextProperty("needsOnboarding",
+                                                 shouldShowOnboarding(initialSetup));
+    qmlEngine->rootContext()->setContextProperty("launcher", &onboardingController);
+    qmlEngine->rootContext()->setContextProperty("kdeColorScheme",
+                                                 kde_theme::colorSchemeName());
+    qmlEngine->rootContext()->setContextProperty("app", &appController);
+    qmlEngine->rootContext()->setContextProperty("downloads", &downloadsController);
+    // 批 2/3 控制器：实例与启动、导入、账号、设置、模组（Main.qml 与各页面用 typeof 守卫）。
+    qmlEngine->rootContext()->setContextProperty("instances", &instancesController);
+    qmlEngine->rootContext()->setContextProperty("importer", &importController);
+    qmlEngine->rootContext()->setContextProperty("accounts", &accountsController);
+    qmlEngine->rootContext()->setContextProperty("settings", &settingsController);
+    qmlEngine->rootContext()->setContextProperty("mods", &modsController);
+    const auto startOnboardingSignIn = [&](MicrosoftAuthMode mode) {
+        g_onboardingAuth->resetCancellation();
+        // 登记可取消任务：关闭确认/退出时取消 MicrosoftAuth，等待由 AppController 有界兜底。
+        const QString taskId = appController.registerCancelable(
+            QString("auth"), QString("首次运行引导"), [&] { g_onboardingAuth->cancel(); });
+        QtConcurrent::run(&onboardingPool, runOnboardingSignIn,
+                          QPointer<OnboardingController>(&onboardingController),
+                          QPointer<AppController>(&appController), taskId,
+                          g_onboardingAuth, mode);
+    };
+    QObject::connect(&onboardingController, &OnboardingController::requestMicrosoftSignIn,
+                     &onboardingController,
+                     [startOnboardingSignIn] { startOnboardingSignIn(MicrosoftAuthMode::Auto); });
+    QObject::connect(&onboardingController, &OnboardingController::requestDeviceCodeSignIn,
+                     &onboardingController,
+                     [startOnboardingSignIn] { startOnboardingSignIn(MicrosoftAuthMode::DeviceCode); });
+    QObject::connect(&onboardingController, &OnboardingController::cancelMicrosoftSignIn,
+                     &onboardingController, [&] {
+        // 取消立即生效：登录 worker 在环回回调/设备码轮询/取数中止后自行收尾并排队更新状态，
+        // 界面线程不再阻塞等待（不再用 5 秒 processEvents 等待，取消时界面不冻结）。
+        g_onboardingAuth->cancel();
+    });
+    qmlEngine->load(QUrl("qrc:/Main.qml"));
+    if (qmlEngine->rootObjects().isEmpty()) {
+        // 失败兜底：QML 外壳本身加载失败时无法显示任何界面，在 stderr 给出原因并非零退出。
+        // 页面级加载失败由 Main.qml 的占位错误页处理（重试 / 返回首页）。
+        qCritical("无法加载 QML 外壳 qrc:/Main.qml，启动器退出");
+        return 2;
+    }
+    qmlRoot = qmlEngine->rootObjects().first();
+    auto *qmlWindow = qobject_cast<QQuickWindow *>(qmlRoot.data());
+    if (!qmlWindow) {
+        qCritical("QML 外壳根对象不是 QQuickWindow，启动器退出");
+        return 2;
+    }
+    appController.setMainWindow(qmlWindow);
+    // 仅验证用：启动后切到指定导航页（真实会话冒烟；正常启动保持首页）。
+    if (!startPage.isEmpty())
+        QMetaObject::invokeMethod(qmlRoot, "navigate", Q_ARG(QVariant, startPage));
+    // 仅验证用：--verify-download-version <id> 在真实清单加载后切到指定版本（例如 1.20.1）。
+    if (!verifyVersion.isEmpty()) {
+        QObject::connect(&downloadsController, &DownloadController::catalogChanged, &appController, [&] {
+            if (downloadsController.catalogLoaded()
+                    && downloadsController.selectedVersionId() != verifyVersion)
+                downloadsController.selectVersion(verifyVersion);
         });
-        QObject::connect(&homeController, &HomeController::openClassicHomeRequested, [&appController] {
-            // 打开经典 Home 时隐藏 QML 窗口，只保留一个可见顶层窗口；关闭任一可见窗口都走同一确认流程。
-            appController.showClassic();
+    }
+    // 仅验证用：--screenshot <路径> 抓取主窗口画面到 PNG（配合 --start-page / --verify-download-version），
+    // 用于真实或离屏渲染的视觉验收；抓取后走与关闭按钮相同的确认退出路径。
+    if (!screenshotPath.isEmpty()) {
+        QTimer::singleShot(3500, &appController, [&appController, qmlWindow, screenshotPath] {
+            const QImage image = qmlWindow->grabWindow();
+            if (image.isNull()) {
+                std::printf("screenshot: grabWindow returned null\n");
+            } else {
+                const bool saved = image.save(screenshotPath);
+                std::printf("screenshot: %s %dx%d -> %s\n", saved ? "saved" : "save-failed",
+                            image.width(), image.height(), qPrintable(screenshotPath));
+            }
+            std::fflush(stdout);
+            appController.requestClose();
+            appController.confirmClose();
         });
-        // 经典 Home / 设置页的「重新运行首次运行引导」：重载引导控制器并把 QML 外壳切到向导
-        //（Main.qml 监听 onboardingNeeded 切换内容；同进程内也兼容 settings.onboardingRequested）。
-        const auto showOnboarding = [&] {
-            if (!qmlRoot) return;
-            onboardingController.reload();
-            qmlRoot->setProperty("onboardingNeeded", true);
-            appController.hideClassic();
-            QMetaObject::invokeMethod(qmlRoot, "raise");
-            QMetaObject::invokeMethod(qmlRoot, "activateWindow");
-            window.reloadExternalSettings();
-        };
-        QObject::connect(&homeController, &HomeController::onboardingRequested,
-                         &onboardingController, showOnboarding);
-        qmlEngine->load(QUrl("qrc:/Main.qml"));
-        if (qmlEngine->rootObjects().isEmpty()) {
-            // 失败兜底：不再回落到 Widgets Home（Widgets 界面层将在 07 删除）；明确报错并非零退出。
-            // 07 将改为 QML 错误页；当前在 stderr 输出原因并退出。
-            qCritical("无法加载 QML 外壳 qrc:/Main.qml，启动器退出");
-            return 2;
-        }
-        qmlRoot = qmlEngine->rootObjects().first();
-        auto *qmlWindow = qobject_cast<QQuickWindow *>(qmlRoot.data());
-        if (!qmlWindow) {
-            qCritical("QML 外壳根对象不是 QQuickWindow，启动器退出");
-            return 2;
-        }
-        appController.setMainWindow(qmlWindow);
-        // 仅验证用：启动后切到指定导航页（真实会话冒烟；正常启动保持首页）。
-        if (!startPage.isEmpty())
-            QMetaObject::invokeMethod(qmlRoot, "navigate", Q_ARG(QVariant, startPage));
-        // 仅验证用：--verify-download-version <id> 在真实清单加载后切到指定版本（例如 1.20.1）。
-        if (!verifyVersion.isEmpty()) {
-            QObject::connect(&downloadsController, &DownloadController::catalogChanged, &appController, [&] {
-                if (downloadsController.catalogLoaded()
-                        && downloadsController.selectedVersionId() != verifyVersion)
-                    downloadsController.selectVersion(verifyVersion);
-            });
-        }
-        // 仅验证用：--screenshot <路径> 抓取主窗口画面到 PNG（配合 --start-page / --verify-download-version），
-        // 用于真实或离屏渲染的视觉验收；抓取后走与关闭按钮相同的确认退出路径。
-        if (!screenshotPath.isEmpty()) {
-            QTimer::singleShot(3500, &appController, [&appController, qmlWindow, screenshotPath] {
-                const QImage image = qmlWindow->grabWindow();
-                if (image.isNull()) {
-                    std::printf("screenshot: grabWindow returned null\n");
-                } else {
-                    const bool saved = image.save(screenshotPath);
-                    std::printf("screenshot: %s %dx%d -> %s\n", saved ? "saved" : "save-failed",
-                                image.width(), image.height(), qPrintable(screenshotPath));
-                }
-                std::fflush(stdout);
+    }
+    // 仅验证用：--verify-install <ms> 在选定版本预览就绪后开始真实安装，ms 后打印进度并取消，
+    // 等取消结束后打印「已取消，可续传」与断点状态，然后走确认退出；用于真实网络下的 UI 安装/取消冒烟。
+    bool verifyInstallStarted = false;
+    bool verifyInstallDone = false;
+    if (verifyInstallCancelMs >= 0) {
+        QObject::connect(&downloadsController, &DownloadController::previewChanged, &appController, [&] {
+            if (verifyInstallStarted || !downloadsController.previewReady()
+                    || downloadsController.installing())
+                return;
+            if (!verifyVersion.isEmpty() && downloadsController.selectedVersionId() != verifyVersion)
+                return;
+            verifyInstallStarted = true;
+            const bool started = downloadsController.install();
+            std::printf("verify-install: started=%d version=%s\n", started ? 1 : 0,
+                        qPrintable(downloadsController.selectedVersionId()));
+            std::fflush(stdout);
+            if (!started) {
                 appController.requestClose();
                 appController.confirmClose();
-            });
-        }
-        // 仅验证用：--verify-install <ms> 在选定版本预览就绪后开始真实安装，ms 后打印进度并取消，
-        // 等取消结束后打印「已取消，可续传」与断点状态，然后走确认退出；用于真实网络下的 UI 安装/取消冒烟。
-        bool verifyInstallStarted = false;
-        bool verifyInstallDone = false;
-        if (verifyInstallCancelMs >= 0) {
-            QObject::connect(&downloadsController, &DownloadController::previewChanged, &appController, [&] {
-                if (verifyInstallStarted || !downloadsController.previewReady()
-                        || downloadsController.installing())
-                    return;
-                if (!verifyVersion.isEmpty() && downloadsController.selectedVersionId() != verifyVersion)
-                    return;
-                verifyInstallStarted = true;
-                const bool started = downloadsController.install();
-                std::printf("verify-install: started=%d version=%s\n", started ? 1 : 0,
-                            qPrintable(downloadsController.selectedVersionId()));
+                return;
+            }
+            QTimer::singleShot(verifyInstallCancelMs, &appController, [&] {
+                std::printf("verify-install: progress phase=%s value=%.3f files=%d/%d bytes=%lld "
+                            "inFlight=%lld current=%s source=%s\n",
+                            qPrintable(downloadsController.progressPhase()),
+                            downloadsController.progressValue(),
+                            downloadsController.progressFilesCompleted(),
+                            downloadsController.progressFilesTotal(),
+                            static_cast<long long>(downloadsController.progressBytesCompleted()),
+                            static_cast<long long>(downloadsController.progressBytesInFlight()),
+                            qPrintable(downloadsController.progressCurrentFile()),
+                            qPrintable(downloadsController.progressSourceSummary()));
                 std::fflush(stdout);
-                if (!started) {
-                    appController.requestClose();
-                    appController.confirmClose();
-                    return;
-                }
-                QTimer::singleShot(verifyInstallCancelMs, &appController, [&] {
-                    std::printf("verify-install: progress phase=%s value=%.3f files=%d/%d bytes=%lld "
-                                "inFlight=%lld current=%s source=%s\n",
-                                qPrintable(downloadsController.progressPhase()),
-                                downloadsController.progressValue(),
-                                downloadsController.progressFilesCompleted(),
-                                downloadsController.progressFilesTotal(),
-                                static_cast<long long>(downloadsController.progressBytesCompleted()),
-                                static_cast<long long>(downloadsController.progressBytesInFlight()),
-                                qPrintable(downloadsController.progressCurrentFile()),
-                                qPrintable(downloadsController.progressSourceSummary()));
-                    std::fflush(stdout);
-                    downloadsController.cancel();
-                });
+                downloadsController.cancel();
             });
-            QObject::connect(&downloadsController, &DownloadController::installStateChanged, &appController, [&] {
-                if (verifyInstallDone)
-                    return;
-                const QString state = downloadsController.installState();
-                if (state != QString("cancelled") && state != QString("failed") && state != QString("succeeded"))
-                    return;
-                verifyInstallDone = true;
-                std::printf("verify-install: state=%s summary=%s status=%s error=%s\n",
-                            qPrintable(state),
-                            qPrintable(downloadsController.installSummaryText()),
-                            qPrintable(downloadsController.installStatusText()),
-                            qPrintable(downloadsController.installError()));
-                const QString version = downloadsController.selectedVersionId();
-                const QString part = defaultGameRoot() + "/versions/" + version + "/" + version + ".jar.part";
-                const QFileInfo partInfo(part);
-                std::printf("verify-install: gameRoot=%s partExists=%d partBytes=%lld resultFiles=%d downloaded=%d reused=%d\n",
-                            qPrintable(defaultGameRoot()),
-                            partInfo.exists() ? 1 : 0,
-                            static_cast<long long>(partInfo.exists() ? partInfo.size() : 0),
-                            downloadsController.installResult().value("files").toInt(),
-                            downloadsController.installResult().value("downloaded").toInt(),
-                            downloadsController.installResult().value("reused").toInt());
-                std::fflush(stdout);
-                appController.requestClose();
-                appController.confirmClose();
-            });
-        }
-        // 仅验证用：到点打印下载页真实状态（版本清单/预览/安装清单/确认信息）并走确认退出流程。
-        if (verifyDownloadMs >= 0 && verifyInstallCancelMs < 0) {
-            QTimer::singleShot(verifyDownloadMs, &appController, [&] {
-                const auto *model = downloadsController.versionModel();
-                const auto summary = downloadsController.installSummary();
-                const auto confirmation = downloadsController.confirmation();
-                std::printf("verify-download: catalogLoaded=%d catalogError=%s versions=%d visible=%d "
-                            "selected=%s previewReady=%d previewError=%s gated=%d installReady=%d "
-                            "groups=%lld summary=%s loader=%s java=%s\n",
-                            downloadsController.catalogLoaded() ? 1 : 0,
-                            qPrintable(downloadsController.catalogError()),
-                            model ? model->versionCount() : 0,
-                            model ? model->visibleVersionCount() : 0,
-                            qPrintable(downloadsController.selectedVersionId()),
-                            downloadsController.previewReady() ? 1 : 0,
-                            qPrintable(downloadsController.previewError()),
-                            downloadsController.previewGated() ? 1 : 0,
-                            downloadsController.installReady() ? 1 : 0,
-                            static_cast<long long>(downloadsController.installGroups().size()),
-                            qPrintable(summary.value(QStringLiteral("summaryText")).toString()),
-                            qPrintable(confirmation.value(QStringLiteral("loaderText")).toString()),
-                            qPrintable(confirmation.value(QStringLiteral("javaText")).toString()));
-                std::fflush(stdout);
-                appController.requestClose();
-                appController.confirmClose();
-            });
-        }
-        if (measureStartup) {
-            // --measure-startup（QML 首帧口径）：QQuickWindow 首次 frameSwapped（首个内容帧已提交）时
-            // 打印 "first frame: N ms" 并退出。计时从进程进入 main() 前开始，含 Qt 初始化、QML 外壳
-            // 加载与首帧渲染；不含同步网络探测（源探测已移到首帧后的后台线程）。
-            // 与基线对照：正常启动 QML 首帧热态中位 351.3 ms（旧 --measure-startup 的 144 ms 口径是
-            // Widgets Home 首个 Paint，不再作为 QML 外壳的唯一对照；见 evidence 说明）。
-            bool reported = false;
-            QObject::connect(qmlWindow, &QQuickWindow::frameSwapped, qmlWindow, [&] {
-                if (reported) return;
-                reported = true;
-                std::printf("first frame: %.2f ms\n", timer.nsecsElapsed() / 1e6);
-                std::fflush(stdout);
-                QTimer::singleShot(0, &app, [] { QCoreApplication::quit(); });
-            });
-        }
-    } else {
-        // --measure-restore：不加载 QML，保留原经典 Home 的恢复测量；关闭直接走确认退出。
-        appController.setQuitDialogAvailable(false);
-        window.show();
+        });
+        QObject::connect(&downloadsController, &DownloadController::installStateChanged, &appController, [&] {
+            if (verifyInstallDone)
+                return;
+            const QString state = downloadsController.installState();
+            if (state != QString("cancelled") && state != QString("failed") && state != QString("succeeded"))
+                return;
+            verifyInstallDone = true;
+            std::printf("verify-install: state=%s summary=%s status=%s error=%s\n",
+                        qPrintable(state),
+                        qPrintable(downloadsController.installSummaryText()),
+                        qPrintable(downloadsController.installStatusText()),
+                        qPrintable(downloadsController.installError()));
+            const QString version = downloadsController.selectedVersionId();
+            const QString part = defaultGameRoot() + "/versions/" + version + "/" + version + ".jar.part";
+            const QFileInfo partInfo(part);
+            std::printf("verify-install: gameRoot=%s partExists=%d partBytes=%lld resultFiles=%d downloaded=%d reused=%d\n",
+                        qPrintable(defaultGameRoot()),
+                        partInfo.exists() ? 1 : 0,
+                        static_cast<long long>(partInfo.exists() ? partInfo.size() : 0),
+                        downloadsController.installResult().value("files").toInt(),
+                        downloadsController.installResult().value("downloaded").toInt(),
+                        downloadsController.installResult().value("reused").toInt());
+            std::fflush(stdout);
+            appController.requestClose();
+            appController.confirmClose();
+        });
+    }
+    // 仅验证用：到点打印下载页真实状态（版本清单/预览/安装清单/确认信息）并走确认退出流程。
+    if (verifyDownloadMs >= 0 && verifyInstallCancelMs < 0) {
+        QTimer::singleShot(verifyDownloadMs, &appController, [&] {
+            const auto *model = downloadsController.versionModel();
+            const auto summary = downloadsController.installSummary();
+            const auto confirmation = downloadsController.confirmation();
+            std::printf("verify-download: catalogLoaded=%d catalogError=%s versions=%d visible=%d "
+                        "selected=%s previewReady=%d previewError=%s gated=%d installReady=%d "
+                        "groups=%lld summary=%s loader=%s java=%s\n",
+                        downloadsController.catalogLoaded() ? 1 : 0,
+                        qPrintable(downloadsController.catalogError()),
+                        model ? model->versionCount() : 0,
+                        model ? model->visibleVersionCount() : 0,
+                        qPrintable(downloadsController.selectedVersionId()),
+                        downloadsController.previewReady() ? 1 : 0,
+                        qPrintable(downloadsController.previewError()),
+                        downloadsController.previewGated() ? 1 : 0,
+                        downloadsController.installReady() ? 1 : 0,
+                        static_cast<long long>(downloadsController.installGroups().size()),
+                        qPrintable(summary.value(QStringLiteral("summaryText")).toString()),
+                        qPrintable(confirmation.value(QStringLiteral("loaderText")).toString()),
+                        qPrintable(confirmation.value(QStringLiteral("javaText")).toString()));
+            std::fflush(stdout);
+            appController.requestClose();
+            appController.confirmClose();
+        });
+    }
+    if (measureStartup) {
+        // --measure-startup（QML 首帧口径）：QQuickWindow 首次 frameSwapped（首个内容帧已提交）时
+        // 打印 "first frame: N ms" 并退出。计时从进程进入 main() 前开始，含 Qt 初始化、QML 外壳
+        // 加载与首帧渲染；不含同步网络探测（源探测已移到首帧后的后台线程）。
+        // 与基线对照：正常启动 QML 首帧热态中位 351.3 ms（旧 --measure-startup 的 144 ms 口径是
+        // Widgets Home 首个 Paint，不再作为 QML 外壳的唯一对照；见 evidence 说明）。
+        bool reported = false;
+        QObject::connect(qmlWindow, &QQuickWindow::frameSwapped, qmlWindow, [&] {
+            if (reported) return;
+            reported = true;
+            std::printf("first frame: %.2f ms\n", timer.nsecsElapsed() / 1e6);
+            std::fflush(stdout);
+            // 首帧信号可能来自渲染线程：排队回主线程调用 exit(0) 结束事件循环。
+            // 实测 QGuiApplication 下 QTimer::singleShot(0, &app, quit) 在首帧时点不生效
+            // （quit() 成为空操作，--measure-startup 进程不退出）；exit(0) 直接结束全部事件循环。
+            QMetaObject::invokeMethod(&app, [] { QCoreApplication::exit(0); }, Qt::QueuedConnection);
+        });
     }
     if (quitAfterMs >= 0) {
         QTimer::singleShot(quitAfterMs, &appController, [&appController, &timer] {
@@ -772,7 +686,9 @@ int main(int argc, char **argv)
         // 否则 QThreadPool 析构会无限等待仍在运行的任务。无法排空时 flush 后强制退出。
         cancelActiveCatalogFetch();
         if (g_onboardingAuth) g_onboardingAuth->cancel();
-        const bool homeDrained = window.cancelBackgroundWorkAndWait(150);
+        // 实例/启动控制器与账号控制器各自持有受管线程池与在途登录/检查：先取消再有界等待。
+        const bool instancesDrained = instancesController.cancelBackgroundWorkAndWait(150);
+        const bool accountsDrained = accountsController.cancelBackgroundWorkAndWait(150);
         onboardingPool.clear();
         const bool onboardingDrained = onboardingPool.waitForDone(150);
         probeWatcher.disconnect();
@@ -780,7 +696,8 @@ int main(int argc, char **argv)
         const bool probeDrained = probePool.waitForDone(150);
         QThreadPool::globalInstance()->clear();
         const bool globalDrained = QThreadPool::globalInstance()->waitForDone(150);
-        if (!homeDrained || !onboardingDrained || !probeDrained || !globalDrained) {
+        if (!instancesDrained || !accountsDrained || !onboardingDrained || !probeDrained
+            || !globalDrained) {
             std::printf("quit: background work still running at aboutToQuit, forcing exit\n");
             std::fflush(nullptr);
             std::_Exit(0);

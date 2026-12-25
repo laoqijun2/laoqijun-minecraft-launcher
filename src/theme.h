@@ -1,11 +1,8 @@
 #pragma once
 
 #include <QString>
-#include <QPalette>
 
 class QGuiApplication;
-class QPalette;
-class QColor;
 
 // KDE 桌面集成辅助：不链接 KF6 C++ 库，仅读取 kdeglobals 与 QGuiApplication
 // 的 platform theme 状态，因此 qmake 可直接编译。
@@ -27,15 +24,4 @@ QString colorSchemeName();
 
 // 当前是否为深色配色方案。
 bool isDarkScheme();
-
-// 语义色：随 KDE 深/浅配色切换，避免硬编码固定深色值。
-enum class SemanticColor { Success, Warning, Error, Muted, Accent };
-QColor semanticColor(SemanticColor role);
-QString semanticColorHex(SemanticColor role);
-
-// 由当前调色板生成整套 Widgets QSS，替代硬编码深色样式表。
-QString paletteStyleSheet(const QPalette &palette);
-// 生成标签用的内联样式：color:#...; 后接 extra（如 font-size）。
-QString paletteTextStyle(QPalette::ColorRole role, const QString &extra = {});
-QString semanticTextStyle(SemanticColor role, const QString &extra = {});
 }
