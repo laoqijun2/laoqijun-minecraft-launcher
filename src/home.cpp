@@ -2,6 +2,7 @@
 #include "theme.h"
 
 #include "catalogdialog.h"
+#include "diagnostics.h"
 #include "import.h"
 #include "moddialog.h"
 #include "optifineinstall.h"
@@ -9,6 +10,9 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDesktopServices>
+#include <QFont>
+#include <QFrame>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -28,6 +32,7 @@
 #include <QStandardPaths>
 #include <QSaveFile>
 #include <QTimer>
+#include <QVBoxLayout>
 #include <QtConcurrentRun>
 
 namespace {
@@ -211,7 +216,11 @@ Home::Home()
     microsoftSignIn = new QPushButton("登录微软账号");
     microsoftSignIn->setObjectName("microsoft-sign-in");
     microsoftSignIn->setMinimumHeight(44);
-    microsoftSignIn->setToolTip("用系统浏览器登录微软账号；登录后以该在线身份启动");
+    microsoftSignIn->setToolTip("浏览器登录：授权码 + PKCE，经系统浏览器完成微软官方登录");
+    microsoftDeviceSignIn = new QPushButton("设备码登录");
+    microsoftDeviceSignIn->setObjectName("microsoft-device-sign-in");
+    microsoftDeviceSignIn->setMinimumHeight(44);
+    microsoftDeviceSignIn->setToolTip("设备码登录：在另一台设备或浏览器输入微软显示的代码完成登录");
     signOutMicrosoft = new QPushButton("退出登录");
     signOutMicrosoft->setObjectName("microsoft-sign-out");
     signOutMicrosoft->setMinimumHeight(44);
@@ -221,8 +230,46 @@ Home::Home()
     microsoftRow->setSpacing(12);
     microsoftRow->addStretch(1);
     microsoftRow->addWidget(signOutMicrosoft);
+    microsoftRow->addWidget(microsoftDeviceSignIn);
     microsoftRow->addWidget(microsoftSignIn);
     layout->addLayout(microsoftRow);
+
+    // 设备码登录面板：完整显示一次性代码、复制/打开验证页与倒计时。
+    deviceCodePanel = new QFrame;
+    deviceCodePanel->setObjectName("device-code-panel");
+    deviceCodePanel->setFrameShape(QFrame::StyledPanel);
+    deviceCodePanel->hide();
+    auto *deviceLayout = new QVBoxLayout(deviceCodePanel);
+    deviceLayout->setContentsMargins(14, 12, 14, 12);
+    deviceLayout->setSpacing(8);
+    deviceLayout->addWidget(text(QStringLiteral("设备码登录：请在系统浏览器打开验证页面并输入下方代码"),
+                                 kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:13px;")));
+    deviceCodeValue = new QLabel;
+    deviceCodeValue->setObjectName("device-code");
+    QFont codeFont = deviceCodeValue->font();
+    codeFont.setFamilies({QStringLiteral("monospace")});
+    codeFont.setPointSize(20);
+    codeFont.setBold(true);
+    deviceCodeValue->setFont(codeFont);
+    deviceCodeValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    deviceCodeValue->setAlignment(Qt::AlignCenter);
+    deviceLayout->addWidget(deviceCodeValue);
+    auto *deviceActions = new QHBoxLayout;
+    deviceActions->setSpacing(8);
+    copyDeviceCodeButton = new QPushButton(QStringLiteral("复制代码"));
+    copyDeviceCodeButton->setObjectName("copy-device-code");
+    openDeviceUriButton = new QPushButton(QStringLiteral("打开验证页面"));
+    openDeviceUriButton->setObjectName("open-device-uri");
+    deviceCodeCountdown = new QLabel;
+    deviceCodeCountdown->setObjectName("device-code-countdown");
+    deviceActions->addWidget(copyDeviceCodeButton);
+    deviceActions->addWidget(openDeviceUriButton);
+    deviceActions->addStretch(1);
+    deviceActions->addWidget(deviceCodeCountdown);
+    deviceLayout->addLayout(deviceActions);
+    layout->addWidget(deviceCodePanel);
+    deviceCodeTimer = new QTimer(this);
+    deviceCodeTimer->setInterval(1000);
     layout->addSpacing(19);
     auto *instanceCaption = text("游戏实例", kde_theme::paletteTextStyle(QPalette::WindowText, "font-size:15px;font-weight:600;"));
     auto *instanceHead = new QHBoxLayout;
@@ -359,6 +406,7 @@ Home::Home()
     for (auto *button : {browseGame, browseJava, check, details, launch, saveAccount, copyReport,
                          newInstance, importInstanceButton, deleteInstance, installGame,
                          microsoftSignIn, signOutMicrosoft, rerunOnboarding, assignJava,
+                         microsoftDeviceSignIn, copyDeviceCodeButton, openDeviceUriButton,
                          followCheck, addModsButton})
         button->setCursor(Qt::PointingHandCursor);
     connect(browseGame, &QPushButton::clicked, this, &Home::selectGame);
@@ -366,7 +414,11 @@ Home::Home()
     connect(browseCatalog, &QPushButton::clicked, this, &Home::openCatalog);
     connect(saveAccount, &QPushButton::clicked, this, &Home::savePlayer);
     connect(microsoftSignIn, &QPushButton::clicked, this, &Home::startMicrosoftSignIn);
+    connect(microsoftDeviceSignIn, &QPushButton::clicked, this, &Home::startMicrosoftDeviceSignIn);
     connect(signOutMicrosoft, &QPushButton::clicked, this, &Home::signOutMicrosoftAccount);
+    connect(copyDeviceCodeButton, &QPushButton::clicked, this, &Home::copyDeviceCode);
+    connect(openDeviceUriButton, &QPushButton::clicked, this, &Home::openDeviceVerificationUri);
+    connect(deviceCodeTimer, &QTimer::timeout, this, &Home::deviceCodeTick);
     connect(account, &QComboBox::currentIndexChanged, this, &Home::chooseAccount);
     connect(windowPreference, &QComboBox::currentIndexChanged, this, &Home::chooseWindowPreference);
     connect(sourceMode, &QComboBox::currentIndexChanged, this, &Home::chooseSourceMode);
@@ -399,19 +451,15 @@ Home::Home()
     microsoftAuth = std::make_shared<MicrosoftAuth>();
     // 设备码与阶段提示可能来自后台线程：排队回到界面线程再更新。
     microsoftAuth->setDeviceCodeHandler(
-        [guard = QPointer<Home>(this)](const QString &userCode, const QUrl &verificationUri, int) {
-            const auto message = QStringLiteral(
-                                     "在系统浏览器（%1）输入代码 %2 完成微软登录；"
-                                     "登录期间启动器保持可操作。")
-                                     .arg(verificationUri.toString(), userCode);
+        [guard = QPointer<Home>(this)](const QString &userCode, const QUrl &verificationUri,
+                                       int expiresInSeconds) {
+            const auto uri = verificationUri.toString();
             if (!guard) return;
             QMetaObject::invokeMethod(
                 guard.data(),
-                [guard, message] {
+                [guard, userCode, uri, expiresInSeconds] {
                     if (!guard || !guard->microsoftPending) return;
-                    guard->microsoftDeviceHint = message;
-                    // 代码要完整显示，不能按宽度省略中间部分。
-                    guard->hint->setText(message);
+                    guard->showDeviceCode(userCode, uri, expiresInSeconds);
                 },
                 Qt::QueuedConnection);
         });
@@ -568,6 +616,11 @@ QString Home::microsoftAccountKey(const QString &uuid)
     return QStringLiteral("msa:") + uuid;
 }
 
+void Home::setAccountSelectionHandler(std::function<void()> handler)
+{
+    accountSelectionHandler = std::move(handler);
+}
+
 QString Home::loadCredentialSelection() const
 {
     return ::loadCredentialSelection();
@@ -576,7 +629,8 @@ QString Home::loadCredentialSelection() const
 void Home::saveCredentialSelection()
 {
     if (!microsoftSetup.enableCredentialPersistence) return;
-    ::saveCredentialSelection(selectedMicrosoftKey);
+    if (::saveCredentialSelection(selectedMicrosoftKey) && accountSelectionHandler)
+        accountSelectionHandler();
 }
 
 void Home::restoreMicrosoftAccounts()
@@ -681,16 +735,101 @@ void Home::signOutMicrosoftAccount()
     hint->setText(QStringLiteral("已退出微软账号并删除本机保存的登录凭据；当前回到离线账号。"));
 }
 
+void Home::showDeviceCode(const QString &code, const QString &verificationUri, int expiresIn)
+{
+    microsoftDeviceCode = code;
+    microsoftDeviceUri = verificationUri;
+    microsoftDeviceRemaining = qMax(0, expiresIn);
+    deviceCodePanel->show();
+    updateDeviceCodeUi();
+    deviceCodeTimer->start();
+    const auto message = QStringLiteral(
+        "在浏览器打开 %1 并输入代码 %2（%3 秒内有效）；登录期间启动器保持可操作。")
+        .arg(verificationUri, code)
+        .arg(microsoftDeviceRemaining);
+    microsoftDeviceHint = message;  // 完整保存，供诊断与测试核对
+    hint->setText(message);
+}
+
+void Home::updateDeviceCodeUi()
+{
+    deviceCodeValue->setText(microsoftDeviceCode);
+    copyDeviceCodeButton->setEnabled(!microsoftDeviceCode.isEmpty());
+    openDeviceUriButton->setEnabled(!microsoftDeviceUri.isEmpty());
+    deviceCodeCountdown->setText(
+        QStringLiteral("剩余 %1 秒").arg(microsoftDeviceRemaining));
+}
+
+void Home::deviceCodeTick()
+{
+    if (!microsoftPending || microsoftDeviceCode.isEmpty()) {
+        deviceCodeTimer->stop();
+        return;
+    }
+    microsoftDeviceRemaining = qMax(0, microsoftDeviceRemaining - 1);
+    updateDeviceCodeUi();
+    if (microsoftDeviceRemaining == 0) {
+        deviceCodeTimer->stop();
+        diagnostics::append(QStringLiteral("auth"), QStringLiteral("设备码已过期，主动取消"));
+        // 按 expires_in 立即取消并提示重新获取设备码，不切换身份。
+        microsoftCancelRequested = true;
+        microsoftCancelReason = QStringLiteral("设备码已过期，请重新获取设备码。");
+        microsoftAuth->cancel();
+        hideDeviceCodePanel();
+        showMicrosoftFailure(MicrosoftAuthResult{
+            MicrosoftAuthFailure::RequestFailed, {},
+            QStringLiteral("设备码已过期，请重新获取设备码。"),
+            QStringLiteral("点击「设备码登录」重新获取；本次没有切换身份。")});
+    }
+}
+
+void Home::hideDeviceCodePanel()
+{
+    deviceCodeTimer->stop();
+    deviceCodePanel->hide();
+    microsoftDeviceCode.clear();
+    microsoftDeviceUri.clear();
+    microsoftDeviceRemaining = 0;
+    updateDeviceCodeUi();
+}
+
+void Home::copyDeviceCode()
+{
+    if (microsoftDeviceCode.isEmpty()) return;
+    if (auto *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(microsoftDeviceCode);
+    hint->setText(QStringLiteral("设备码已复制到剪贴板。"));
+}
+
+void Home::openDeviceVerificationUri()
+{
+    if (microsoftDeviceUri.isEmpty()) return;
+    QDesktopServices::openUrl(QUrl(microsoftDeviceUri));
+}
+
 void Home::startMicrosoftSignIn()
+{
+    beginMicrosoftSignIn(MicrosoftAuthMode::Auto);
+}
+
+void Home::startMicrosoftDeviceSignIn()
+{
+    beginMicrosoftSignIn(MicrosoftAuthMode::DeviceCode);
+}
+
+void Home::beginMicrosoftSignIn(MicrosoftAuthMode mode)
 {
     cancelPendingLaunch();
     if (microsoftPending) {
         // 取消对两种时机都生效：后台线程已开始等待，或还没真正开始。
         microsoftCancelRequested = true;
         microsoftAuth->cancel();
+        hideDeviceCodePanel();
         hint->setText(QStringLiteral("正在取消微软登录…"));
+        diagnostics::append(QStringLiteral("auth"), QStringLiteral("玩家取消微软登录"));
         return;
     }
+    hideDeviceCodePanel();
     // 每次登录都从当前接缝重新配置：接入配置可能在两次尝试之间变化，
     // 缺少 Client ID 时 signIn() 会直接说明原因，不发出任何请求。
     microsoftAuth->setConfig(microsoftSetup.config);
@@ -699,22 +838,33 @@ void Home::startMicrosoftSignIn()
     microsoftAuth->setCallbackFactory(microsoftSetup.callback);
     microsoftAuth->resetCancellation();
     microsoftCancelRequested = false;
+    microsoftCancelReason.clear();
     microsoftPending = true;
     microsoftDeviceHint.clear();
     microsoftSignIn->setText(QStringLiteral("取消登录"));
+    microsoftDeviceSignIn->setText(QStringLiteral("取消登录"));
     account->setEnabled(false);
     launch->setEnabled(false);
-    hint->setText(QStringLiteral("正在打开系统浏览器完成微软登录…"));
+    hint->setText(mode == MicrosoftAuthMode::DeviceCode
+                      ? QStringLiteral("正在获取设备码…")
+                      : QStringLiteral("正在打开系统浏览器完成微软登录…"));
+    diagnostics::append(QStringLiteral("auth"),
+                        mode == MicrosoftAuthMode::DeviceCode
+                            ? QStringLiteral("开始设备码登录")
+                            : QStringLiteral("开始浏览器登录（授权码 + PKCE）"));
     // 后台任务与窗口共享登录对象：窗口先关闭时任务仍能收尾且不会访问窗口。
     auto auth = microsoftAuth;
-    microsoftWatcher.setFuture(QtConcurrent::run([auth] { return auth->signIn(); }));
+    microsoftWatcher.setFuture(
+        QtConcurrent::run([auth, mode] { return auth->signIn(mode); }));
 }
 
 void Home::microsoftSignInFinished()
 {
     microsoftPending = false;
     microsoftDeviceHint.clear();
+    hideDeviceCodePanel();
     microsoftSignIn->setText(QStringLiteral("登录微软账号"));
+    microsoftDeviceSignIn->setText(QStringLiteral("设备码登录"));
     account->setEnabled(true);
     const auto result = microsoftWatcher.result();
     if (microsoftCancelRequested) {
@@ -722,7 +872,10 @@ void Home::microsoftSignInFinished()
         microsoftCancelRequested = false;
         MicrosoftAuthResult cancelled;
         cancelled.failure = MicrosoftAuthFailure::Cancelled;
-        cancelled.reason = QStringLiteral("已取消微软登录，本次没有切换身份。");
+        cancelled.reason = microsoftCancelReason.isEmpty()
+            ? QStringLiteral("已取消微软登录，本次没有切换身份。")
+            : microsoftCancelReason;
+        microsoftCancelReason.clear();
         cancelled.suggestion =
             QStringLiteral("可以重新登录微软账号，或手动改选已保存的离线账号。");
         showMicrosoftFailure(cancelled);
@@ -864,7 +1017,9 @@ void Home::handleWindowIntent(WindowIntent intent)
 QString Home::diagnosticsText() const
 {
     // 显示与复制使用同一份文本，并且都经过脱敏。
-    return redactSecrets(failureReport.join('\n'));
+    const auto stageLog = diagnostics::recentText();
+    const auto base = redactSecrets(failureReport.join('\n'));
+    return stageLog.isEmpty() ? base : base + QStringLiteral("\n\n阶段诊断：\n") + stageLog;
 }
 
 void Home::copyDiagnostics()

@@ -1,13 +1,17 @@
 #include "onboarding.h"
 #include "java.h"
 
+#include <QClipboard>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QThread>
 
 namespace {
 constexpr int kOnboardingSchema = 2;
@@ -183,7 +187,53 @@ void OnboardingController::showJavaPage()
 
 void OnboardingController::setStatus(const QString &text)
 {
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, text] { setStatus(text); },
+                                  Qt::QueuedConnection);
+        return;
+    }
     m_statusText = text;
+    emit changed();
+}
+
+void OnboardingController::setDeviceCode(const QString &code, const QString &verificationUri,
+                                         int expiresInSeconds)
+{
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, code, verificationUri, expiresInSeconds] {
+            setDeviceCode(code, verificationUri, expiresInSeconds);
+        }, Qt::QueuedConnection);
+        return;
+    }
+    m_deviceCode = code;
+    m_deviceVerificationUri = verificationUri;
+    m_deviceCodeExpiresIn = qMax(0, expiresInSeconds);
+    m_deviceCodeMode = !code.isEmpty();
+    emit changed();
+}
+
+void OnboardingController::clearDeviceCode()
+{
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this] { clearDeviceCode(); }, Qt::QueuedConnection);
+        return;
+    }
+    m_deviceCode.clear();
+    m_deviceVerificationUri.clear();
+    m_deviceCodeExpiresIn = 0;
+    m_deviceCodeMode = false;
+    emit changed();
+}
+
+void OnboardingController::setSignInPending(bool pending)
+{
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, pending] { setSignInPending(pending); },
+                                  Qt::QueuedConnection);
+        return;
+    }
+    if (m_signInPending == pending) return;
+    m_signInPending = pending;
     emit changed();
 }
 
@@ -325,9 +375,52 @@ void OnboardingController::chooseJavaPath(const QString &path)
 
 void OnboardingController::signInMicrosoft()
 {
-    setStatus(QStringLiteral("已请求登录微软账号；请在系统浏览器中完成授权。"));
+    if (m_signInPending) {
+        cancelSignIn();
+        return;
+    }
+    clearDeviceCode();
+    m_cancelReason.clear();
+    setSignInPending(true);
+    setStatus(QStringLiteral("已请求浏览器登录微软账号；请在系统浏览器中完成授权。"));
     // 集成时把该信号接到现有 MicrosoftAuth；此处不嵌入任何 Client ID。
     emit requestMicrosoftSignIn();
+}
+
+void OnboardingController::signInWithDeviceCode()
+{
+    if (m_signInPending) {
+        cancelSignIn();
+        return;
+    }
+    clearDeviceCode();
+    m_cancelReason.clear();
+    setSignInPending(true);
+    setStatus(QStringLiteral("正在获取设备码…"));
+    emit requestDeviceCodeSignIn();
+}
+
+void OnboardingController::cancelSignIn(const QString &reason)
+{
+    if (!m_signInPending) return;
+    m_cancelReason = reason;
+    setStatus(reason.isEmpty() ? QStringLiteral("正在取消微软登录…")
+                                           : reason);
+    emit cancelMicrosoftSignIn();
+}
+
+void OnboardingController::copyDeviceCode()
+{
+    if (m_deviceCode.isEmpty()) return;
+    if (auto *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(m_deviceCode);
+    setStatus(QStringLiteral("设备码已复制到剪贴板。"));
+}
+
+void OnboardingController::openDeviceVerificationUri()
+{
+    if (m_deviceVerificationUri.isEmpty()) return;
+    QDesktopServices::openUrl(QUrl(m_deviceVerificationUri));
 }
 
 void OnboardingController::finish()

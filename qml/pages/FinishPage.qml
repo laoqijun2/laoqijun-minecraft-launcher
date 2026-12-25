@@ -44,19 +44,20 @@ ColumnLayout {
         text: "请确认以下选择；点击「完成」后写入 setup.json 并进入主界面。"
     }
 
-    Rectangle {
+    Kirigami.AbstractCard {
+        id: summaryCard
+        objectName: "summaryCard"
         Layout.fillWidth: true
-        radius: Kirigami.Units.smallSpacing
-        color: Kirigami.Theme.alternateBackgroundColor
-        border.color: Kirigami.Theme.highlightColor
-        border.width: 1
 
-        QQC2.Label {
-            anchors.margins: Kirigami.Units.largeSpacing
-            anchors.fill: parent
-            wrapMode: Text.WordWrap
-            color: Kirigami.Theme.textColor
-            text: root.summary
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            QQC2.Label {
+                objectName: "summaryLabel"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: Kirigami.Theme.textColor
+                text: root.summary
+            }
         }
     }
 

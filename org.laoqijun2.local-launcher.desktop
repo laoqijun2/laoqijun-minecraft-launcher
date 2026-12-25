@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Local Launcher
+Name=laoqijun-minecraft-launcher
 GenericName=Minecraft Launcher
 Comment=启动并管理 Minecraft Java 版游戏实例
-Exec=local-launcher %U
+Exec=laoqijun-minecraft-launcher %U
 Icon=org.laoqijun2.local-launcher
 Terminal=false
 StartupNotify=true

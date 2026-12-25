@@ -1,5 +1,6 @@
 #include "auth.h"
 
+#include "diagnostics.h"
 #include "launch.h"
 
 #if defined(__has_include)
@@ -206,6 +207,7 @@ bool MicrosoftAuth::cancelIfRequested()
 
 void MicrosoftAuth::reportStatus(const QString &status)
 {
+    diagnostics::append(QStringLiteral("auth"), status);
     if (statusHandler) statusHandler(status);
 }
 
@@ -496,6 +498,7 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
         return fail(MicrosoftAuthFailure::RequestFailed,
                     QStringLiteral("等待系统浏览器授权失败：%1").arg(answer.error),
                     QStringLiteral("重试登录；如果反复失败，检查本机是否允许监听环回地址。"));
+    diagnostics::append(QStringLiteral("auth"), QStringLiteral("本机回调已收到授权结果"));
     if (!answer.redirect.isValid())
         return fail(MicrosoftAuthFailure::InvalidResponse,
                     QStringLiteral("没有收到有效的登录回调。"),
@@ -539,6 +542,19 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
         return false;
     }
     if (!response.success()) {
+        diagnostics::append(QStringLiteral("auth"),
+                            QStringLiteral("授权码换取令牌失败：HTTP %1").arg(response.status));
+        // 不复述官方错误文本：其中可能含有这次登录的地址或参数；
+        // 但 redirect_uri 不匹配需要给出可操作的注册指引。
+        if (response.body.contains("redirect_uri")
+            && response.body.contains("invalid_request")) {
+            return fail(MicrosoftAuthFailure::RequestFailed,
+                        QStringLiteral("微软登录的重定向 URI 与应用注册不匹配（redirect_uri）。"),
+                        QStringLiteral(
+                            "请在 Microsoft Entra 应用的「公共客户端/本机」平台登记 http://localhost"
+                            "（无端口、无路径），启动器使用 http://localhost:<随机端口>/ 回调；"
+                            "保存后等待数分钟再重试，或改用设备码登录。"));
+        }
         // 不复述官方错误文本：其中可能含有这次登录的地址或参数。
         return fail(MicrosoftAuthFailure::RequestFailed,
                     QStringLiteral("微软登录请求失败（HTTP %1）。").arg(response.status),
@@ -551,6 +567,7 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
                     QStringLiteral("请重新登录微软账号。"));
     *microsoftToken = token;
     pendingRefreshToken = json.value("refresh_token").toString();
+    diagnostics::append(QStringLiteral("auth"), QStringLiteral("授权码换取令牌成功"));
     return true;
 }
 
@@ -593,6 +610,8 @@ bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
     if (cancelIfRequested()) return false;
     if (interval < 0) interval = 0;
     if (deviceCodeHandler) deviceCodeHandler(userCode, verificationUri, expiresIn);
+    diagnostics::append(QStringLiteral("auth"),
+                        QStringLiteral("设备码已签发，有效期 %1 秒").arg(expiresIn));
 
     reportStatus(QStringLiteral("正在等待系统浏览器完成微软登录…"));
     if (cancelIfRequested()) return false;
@@ -634,6 +653,7 @@ bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
                             QStringLiteral("请重新登录微软账号。"));
             *microsoftToken = token;
             pendingRefreshToken = tokenJson.value("refresh_token").toString();
+            diagnostics::append(QStringLiteral("auth"), QStringLiteral("设备码换取令牌成功"));
             return true;
         }
         const auto error = tokenJson.value("error").toString();

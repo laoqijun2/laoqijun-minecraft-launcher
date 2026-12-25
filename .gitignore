@@ -1,6 +1,10 @@
 /build/
+/pkg/
+/src/laoqijun-minecraft-launcher/
 /.qmake.stash
 *.pro.user*
+*.pkg.tar.zst
+*.pkg.tar.xz
 
 # 本机微软应用接入配置（不随公开仓库分发）
 /src/auth_local.h

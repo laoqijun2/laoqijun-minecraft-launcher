@@ -40,6 +40,8 @@ run_suite install tests/install.pro tst_install
 run_suite zip tests/zip.pro tst_zip
 run_suite accounts tests/accounts.pro tst_accounts
 run_suite auth tests/auth.pro tst_auth
+run_suite authloopback tests/authloopback.pro tst_authloopback
+run_suite diagnostics tests/diagnostics.pro tst_diagnostics
 run_suite window tests/window.pro tst_window
 run_suite instances tests/instances.pro tst_instances
 run_suite import tests/import.pro tst_import QT_QPA_PLATFORM=offscreen

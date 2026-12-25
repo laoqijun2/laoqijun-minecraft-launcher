@@ -25,3 +25,5 @@ include(openssl.pri)
 QT += network
 SOURCES += ../src/theme.cpp
 DEFINES += LAUNCHER_NO_KEYCHAIN
+SOURCES += ../src/diagnostics.cpp
+HEADERS += ../src/diagnostics.h

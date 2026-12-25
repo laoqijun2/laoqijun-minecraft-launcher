@@ -3,6 +3,7 @@
 #include "auth.h"
 #include "catalog.h"
 #include "credentials.h"
+#include "diagnostics.h"
 #include "download.h"
 #include "downloadsupport.h"
 #include "homecontroller.h"
@@ -19,6 +20,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 #include <QtConcurrentRun>
 #include <functional>
@@ -46,7 +48,7 @@ public:
     }
 };
 
-// 首次运行引导的微软登录按钮：复用 auth.cpp 的官方登录链，成功后把刷新令牌
+// 首次运行引导的微软登录入口：复用 auth.cpp 的官方登录链，成功后把刷新令牌
 // 交给 CredentialStore；失败提示只进 statusText，绝不显示令牌或授权码。
 // 本函数在 QtConcurrent 工作线程运行，所有对 GUI 对象 OnboardingController 的
 // 写入都经 Qt::QueuedConnection 排队，并在目标线程用 QPointer 再次确认存活。
@@ -59,69 +61,83 @@ static void postToOnboarding(const QPointer<OnboardingController> &controller,
     }, Qt::QueuedConnection);
 }
 
-static void runOnboardingSignIn(QPointer<OnboardingController> controller)
+// 引导登录对象由主线程共享持有，便于「取消登录」调用 cancel()。
+static std::shared_ptr<MicrosoftAuth> g_onboardingAuth = std::make_shared<MicrosoftAuth>();
+
+static void runOnboardingSignIn(QPointer<OnboardingController> controller,
+                                std::shared_ptr<MicrosoftAuth> auth, MicrosoftAuthMode mode)
 {
-    MicrosoftAuth auth;
-    auth.setConfig(MicrosoftAppConfig::fromEnvironment());
-    auth.setHttp(authHttpFetch());
-    auth.setBrowser(authSystemBrowser());
-    auth.setCallbackFactory(authLoopbackCallback());
-    auth.setStatusHandler([controller](const QString &status) {
+    const auto finish = [&](const QString &status, bool loggedIn = false, bool cancelled = false) {
+        postToOnboarding(controller, [status, loggedIn, cancelled](OnboardingController *c) {
+            const QString cancelReason = cancelled ? c->cancelReason() : QString();
+            c->clearDeviceCode();
+            c->setSignInPending(false);
+            if (loggedIn) c->setLoggedIn(true);
+            c->setStatus(cancelReason.isEmpty() ? status : cancelReason);
+        });
+    };
+    auth->setConfig(MicrosoftAppConfig::fromEnvironment());
+    auth->setHttp(authHttpFetch());
+    auth->setBrowser(authSystemBrowser());
+    auth->setCallbackFactory(authLoopbackCallback());
+    auth->setStatusHandler([controller](const QString &status) {
         postToOnboarding(controller, [status](OnboardingController *c) {
-            c->setProperty("statusText", status);
+            c->setStatus(status);
         });
     });
-    const auto result = auth.signIn();
-    if (!result.ok()) {
-        const QString reason = result.reason;
-        postToOnboarding(controller, [reason](OnboardingController *c) {
-            c->setProperty("statusText", reason);
+    auth->setDeviceCodeHandler(
+        [controller](const QString &userCode, const QUrl &verificationUri, int expiresInSeconds) {
+            const QString uri = verificationUri.toString();
+            postToOnboarding(controller, [userCode, uri, expiresInSeconds](OnboardingController *c) {
+                c->setDeviceCode(userCode, uri, expiresInSeconds);
+                c->setStatus(QStringLiteral(
+                    "请在系统浏览器打开 %1 并输入代码 %2（%3 秒内有效）。")
+                        .arg(uri, userCode)
+                        .arg(expiresInSeconds));
+            });
         });
+    const auto result = auth->signIn(mode);
+    if (!result.ok()) {
+        const bool cancelled = auth->cancelled();
+        const QString reason = cancelled
+            ? QStringLiteral("已取消微软登录；本次没有切换身份。")
+            : result.reason;
+        diagnostics::append(QStringLiteral("auth"),
+                            QStringLiteral("引导登录未完成：%1").arg(int(result.failure)));
+        finish(reason, false, cancelled);
         return;
     }
     const StoredMicrosoftAccount stored = StoredMicrosoftAccount::fromIdentity(result.identity);
     CredentialStore store;
     QString error;
     if (store.upsertAccount(stored, &error)) {
+        if (!saveCredentialSelection(stored.key)) {
+            diagnostics::append(QStringLiteral("auth"),
+                                QStringLiteral("引导登录成功，保存当前账号选择失败"));
+            finish(QStringLiteral("已为 %1 保存登录凭据。保存当前账号选择失败。").arg(stored.name), true);
+            return;
+        }
         const QString statusText = QStringLiteral("已登录 %1（凭据保护：%2）")
                                        .arg(stored.name, store.protectionLevel());
-        postToOnboarding(controller, [statusText](OnboardingController *c) {
-            c->setLoggedIn(true);
-            c->setProperty("statusText", statusText);
-        });
+        diagnostics::append(QStringLiteral("auth"), QStringLiteral("引导登录成功并已保存凭据"));
+        finish(statusText, true);
+        postToOnboarding(controller, &OnboardingController::microsoftAccountSaved);
     } else {
         const QString statusText =
             QStringLiteral("登录成功但凭据未能保存：%1").arg(error);
-        postToOnboarding(controller, [statusText](OnboardingController *c) {
-            c->setProperty("statusText", statusText);
-        });
+        diagnostics::append(QStringLiteral("auth"), QStringLiteral("引导登录成功但凭据保存失败"));
+        finish(statusText);
     }
 }
-
-// QML 首页出现或引导完成时，把外部设置同步到 QML 状态与 Widgets 核心。
-class HomeShellSync : public QObject {
-    Q_OBJECT
-public:
-    HomeShellSync(HomeController &homeController, Home &window, QObject *parent = nullptr)
-        : QObject(parent), m_homeController(homeController), m_window(window) {}
-
-public slots:
-    void sync()
-    {
-        m_homeController.refresh();
-        m_window.reloadExternalSettings();
-    }
-
-private:
-    HomeController &m_homeController;
-    Home &m_window;
-};
 
 int main(int argc, char **argv)
 {
     QElapsedTimer timer;
     timer.start();
     QApplication app(argc, argv);
+    // 在读取任何设置前设置应用名，继续使用已有的账号、实例与引导配置目录。
+    app.setApplicationName("Local Launcher");
+    app.setApplicationDisplayName("laoqijun-minecraft-launcher");
     // XDG 应用 ID、KDE 配色/图标/字体：尊重玩家显式设置的 QT_QPA_PLATFORMTHEME。
     kde_theme::applyDesktopIntegration(&app);
     const auto initialSetup = loadOnboardingSettings();
@@ -129,7 +145,6 @@ int main(int argc, char **argv)
     kde_theme::applyAppearanceOverride(initialSetup.appearance);
     StartupMeasure measure;
     measure.timer = timer;
-    app.setApplicationName("Local Launcher");
     app.setWindowIcon(QIcon(":/org.laoqijun2.local-launcher.svg"));
 
     const bool measureStartup = app.arguments().contains("--measure-startup");
@@ -141,6 +156,7 @@ int main(int argc, char **argv)
     HomeController homeController;
     std::unique_ptr<QQmlApplicationEngine> qmlEngine;
     QPointer<QObject> qmlRoot;
+    QFuture<void> onboardingSignInFuture;
 
     // 把首次运行引导里的下载源与代理选择写入持久化设置（已有显式选择时不被覆盖）。
     if (initialSetup.completed) {
@@ -181,6 +197,9 @@ int main(int argc, char **argv)
          policy});
     // 微软登录接缝：本机未跟踪 src/auth_local.h 提供项目自己的接入配置，
     // 可用 LAUNCHER_MS_CLIENT_ID 覆盖；启用凭据持久化与自动静默刷新。
+    window.setAccountSelectionHandler([&homeController] {
+        QTimer::singleShot(0, &homeController, &HomeController::refresh);
+    });
     window.setMicrosoftAuthSetup({MicrosoftAppConfig::fromEnvironment(), authHttpFetch(),
                                   authSystemBrowser(), authLoopbackCallback(), true});
     window.setOnboardingLauncher([&] {
@@ -234,12 +253,28 @@ int main(int argc, char **argv)
         qmlEngine->rootContext()->setContextProperty("home", &homeController);
         qmlEngine->rootContext()->setContextProperty("kdeColorScheme",
                                                      kde_theme::colorSchemeName());
+        const auto startOnboardingSignIn = [&](MicrosoftAuthMode mode) {
+            g_onboardingAuth->resetCancellation();
+            onboardingSignInFuture = QtConcurrent::run(
+                runOnboardingSignIn, QPointer<OnboardingController>(&onboardingController),
+                g_onboardingAuth, mode);
+        };
         QObject::connect(&onboardingController, &OnboardingController::requestMicrosoftSignIn,
-                         [&] {
-                             (void)QtConcurrent::run(
-                                 runOnboardingSignIn,
-                                 QPointer<OnboardingController>(&onboardingController));
-                         });
+                         &onboardingController,
+                         [startOnboardingSignIn] { startOnboardingSignIn(MicrosoftAuthMode::Auto); });
+        QObject::connect(&onboardingController, &OnboardingController::requestDeviceCodeSignIn,
+                         &onboardingController,
+                         [startOnboardingSignIn] { startOnboardingSignIn(MicrosoftAuthMode::DeviceCode); });
+        QObject::connect(&onboardingController, &OnboardingController::cancelMicrosoftSignIn,
+                         &onboardingController, [&] {
+            g_onboardingAuth->cancel();
+            QElapsedTimer wait;
+            wait.start();
+            while (!onboardingSignInFuture.isFinished() && wait.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                QThread::msleep(20);
+            }
+        });
         QObject::connect(&homeController, &HomeController::openClassicHomeRequested, [&] {
             window.show();
             window.raise();
@@ -255,14 +290,11 @@ int main(int argc, char **argv)
             window.show();
         } else {
             qmlRoot = qmlEngine->rootObjects().first();
-            HomeShellSync shellSync(homeController, window, &app);
-            // 首页出现或引导完成时同步下载源/代理与凭据状态到 Widgets 核心。
-            QObject::connect(qmlRoot, SIGNAL(launchHomeRequested()), &shellSync, SLOT(sync()));
+            QObject::connect(&homeController, &HomeController::homeShown,
+                             &window, &Home::reloadExternalSettings);
         }
     } else {
         window.show();
     }
     return app.exec();
 }
-
-#include "main.moc"

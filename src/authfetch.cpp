@@ -21,7 +21,9 @@ constexpr int cancelPollMs = 100;
 constexpr int maxRedirects = 3;
 constexpr qint64 maxBodyBytes = 1024LL * 1024;
 
-// 本机环回回调：监听 127.0.0.1 的随机端口，等系统浏览器把授权结果送回来。
+// 本机环回回调：监听 127.0.0.1 的随机端口（并尽量同时监听 ::1），
+// 使用 http://localhost:<端口>/ 与 Microsoft Entra 注册的 http://localhost 回调匹配
+// （localhost 规则忽略端口，但主机名与路径必须匹配）。
 // 等待期间在调用线程里跑一个局部事件循环，取消由原子标志触发。
 class LoopbackCallback : public AuthCallback {
 public:
@@ -32,7 +34,9 @@ public:
             if (error) *error = QStringLiteral("无法监听本机环回地址");
             return;
         }
-        redirect = QUrl(QStringLiteral("http://127.0.0.1:%1/callback").arg(server.serverPort()));
+        // 浏览器可能把 localhost 解析到 ::1，尽力同时监听，避免连接失败。
+        server6.listen(QHostAddress::LocalHostIPv6, server.serverPort());
+        redirect = QUrl(QStringLiteral("http://localhost:%1/").arg(server.serverPort()));
     }
 
     QUrl redirectUri() const override { return redirect; }
@@ -62,37 +66,47 @@ public:
         });
         cancelPoll.start();
 
-        QObject::connect(&server, &QTcpServer::newConnection, &loop, [this, &requestBuffer, &result, &loop] {
-            while (auto *socket = server.nextPendingConnection()) {
-                QObject::connect(socket, &QTcpSocket::readyRead, &loop,
-                                 [this, socket, &requestBuffer, &result, &loop] {
-                    requestBuffer += socket->readAll();
-                    const auto headerEnd = requestBuffer.indexOf("\r\n");
-                    if (headerEnd < 0) return;
-                    const auto requestLine = requestBuffer.left(headerEnd);
-                    const auto parts = requestLine.split(' ');
-                    const auto target = parts.size() > 1 ? QString::fromLatin1(parts.at(1))
-                                                         : QString();
-                    const auto accepted = target.startsWith(QStringLiteral("/callback"));
-                    const QByteArray body = accepted
-                        ? QByteArrayLiteral("<html><body>登录结果已送回启动器，可以关闭此页面。</body></html>")
-                        : QByteArrayLiteral("<html><body>无效的回调地址。</body></html>");
-                    const auto head = QByteArray("HTTP/1.1 ")
-                        + (accepted ? "200 OK" : "404 Not Found")
-                        + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n"
-                          "Content-Length: "
-                        + QByteArray::number(body.size()) + "\r\n\r\n";
-                    socket->write(head + body);
-                    socket->disconnectFromHost();
-                    if (!accepted) return;
-                    const auto question = target.indexOf('?');
-                    result.redirect = redirect;
-                    if (question >= 0)
-                        result.redirect.setQuery(QUrlQuery(target.mid(question + 1)));
-                    loop.quit();
-                });
-            }
-        });
+        auto handleSocket = [this, &requestBuffer, &result, &loop](QTcpSocket *socket) {
+            QObject::connect(socket, &QTcpSocket::readyRead, &loop,
+                             [this, socket, &requestBuffer, &result, &loop] {
+                requestBuffer += socket->readAll();
+                const auto headerEnd = requestBuffer.indexOf("\r\n");
+                if (headerEnd < 0) return;
+                const auto requestLine = requestBuffer.left(headerEnd);
+                const auto parts = requestLine.split(' ');
+                const auto target = parts.size() > 1 ? QString::fromLatin1(parts.at(1))
+                                                     : QString();
+                const auto question = target.indexOf('?');
+                const auto path = question >= 0 ? target.left(question) : target;
+                const auto accepted = path == QStringLiteral("/")
+                    || path.startsWith(QStringLiteral("/callback"));
+                const QByteArray body = accepted
+                    ? QByteArrayLiteral("<html><body>登录结果已送回启动器，可以关闭此页面。</body></html>")
+                    : QByteArrayLiteral("<html><body>无效的回调地址。</body></html>");
+                const auto head = QByteArray("HTTP/1.1 ")
+                    + (accepted ? "200 OK" : "404 Not Found")
+                    + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n"
+                      "Content-Length: "
+                    + QByteArray::number(body.size()) + "\r\n\r\n";
+                socket->write(head + body);
+                socket->disconnectFromHost();
+                if (!accepted) return;
+                result.redirect = redirect;
+                if (question >= 0)
+                    result.redirect.setQuery(QUrlQuery(target.mid(question + 1)));
+                loop.quit();
+            });
+        };
+        auto acceptConnections = [&handleSocket](QTcpServer *listener) {
+            while (auto *socket = listener->nextPendingConnection())
+                handleSocket(socket);
+        };
+        QObject::connect(&server, &QTcpServer::newConnection, &loop,
+                         [&acceptConnections, this] { acceptConnections(&server); });
+        if (server6.isListening()) {
+            QObject::connect(&server6, &QTcpServer::newConnection, &loop,
+                             [&acceptConnections, this] { acceptConnections(&server6); });
+        }
 
         if (!result.redirect.isValid()) loop.exec();
         if (!result.redirect.isValid() && !result.cancelled)
@@ -104,10 +118,11 @@ public:
 
 private:
     QTcpServer server;
+    QTcpServer server6;
     QUrl redirect;
     std::atomic_bool cancelRequested{false};
 };
-}
+} // namespace
 
 // 真实启动器使用的 Qt Network 取数实现：调用线程内建连接对象。
 // 重定向由这里显式处理：只跟随同一个官方主机内的 GET 重定向，

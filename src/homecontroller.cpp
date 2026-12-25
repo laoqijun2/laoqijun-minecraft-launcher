@@ -108,6 +108,12 @@ void HomeController::refresh()
     emit changed();
 }
 
+void HomeController::enterHome()
+{
+    refresh();
+    emit homeShown();
+}
+
 void HomeController::openClassicHome()
 {
     emit openClassicHomeRequested();

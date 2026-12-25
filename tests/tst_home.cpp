@@ -1939,6 +1939,13 @@ private slots:
     }
 
     // 微软登录成功后自动选中对应在线身份，并用它启动已就绪的实例。
+    void microsoftSignInLaunchesWithTheOnlineIdentity_data()
+    {
+        QTest::addColumn<bool>("persistAccount");
+        QTest::newRow("session-only") << false;
+        QTest::newRow("persistent") << true;
+    }
+
     void microsoftSignInLaunchesWithTheOnlineIdentity()
     {
 #ifndef Q_OS_LINUX
@@ -1946,9 +1953,16 @@ private slots:
 #endif
         Sample sample;
         sample.complete();
+        QFETCH(bool, persistAccount);
         const auto capture = sample.temp.filePath("capture-microsoft");
         sample.captureJava(capture);
+        const auto previousDataHome = qgetenv("XDG_DATA_HOME");
+        qputenv("XDG_DATA_HOME", sample.temp.filePath("app-data").toUtf8());
+        const auto restoreDataHome = qScopeGuard([&] { qputenv("XDG_DATA_HOME", previousDataHome); });
+
+        QString notifiedSelection;
         Home home;
+        home.setAccountSelectionHandler([&] { notifiedSelection = loadCredentialSelection(); });
         home.show();
         QVERIFY(QTest::qWaitForWindowExposed(&home));
         field(home, "游戏目录")->setText(sample.version);
@@ -1958,12 +1972,15 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(launch->isEnabled(), 5000);
 
         FakeMicrosoft microsoft;
-        home.setMicrosoftAuthSetup(microsoft.setup());
+        auto setup = microsoft.setup();
+        setup.enableCredentialPersistence = persistAccount;
+        home.setMicrosoftAuthSetup(setup);
         auto *signIn = home.findChild<QPushButton *>("microsoft-sign-in");
         QVERIFY(signIn);
         QTest::mouseClick(signIn, Qt::LeftButton);
         auto *account = combo(home, "account");
         QTRY_VERIFY_WITH_TIMEOUT(account->currentText().contains(microsoft.profileName), 8000);
+        QCOMPARE(notifiedSelection, persistAccount ? microsoft.profileId : QString());
         QVERIFY(account->currentText().contains(QStringLiteral("微软账号")));
         QVERIFY(label(home, "hint")->text().contains(QStringLiteral("微软账号")));
 
@@ -2223,6 +2240,40 @@ private slots:
             combo(home, "account")->currentText().contains(QStringLiteral("Alex")), 8000);
         QVERIFY(!microsoft.opened().isEmpty());
         QCOMPARE(microsoft.opened().first(), QUrl(microsoft.verificationUri));
+    }
+
+    void explicitDeviceCodeLoginShowsPanelAndRestoresButtons()
+    {
+        Home home;
+        home.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&home));
+        auto *browserButton = home.findChild<QPushButton *>("microsoft-sign-in");
+        auto *deviceButton = home.findChild<QPushButton *>("microsoft-device-sign-in");
+        QVERIFY(browserButton);
+        QVERIFY(deviceButton);
+        QCOMPARE(deviceButton->text(), QStringLiteral("设备码登录"));
+        auto *panel = home.findChild<QWidget *>("device-code-panel");
+        QVERIFY(panel);
+        QVERIFY(!panel->isVisible());
+
+        FakeMicrosoft microsoft;
+        microsoft.deviceTokenDelayMs = 300;
+        home.setMicrosoftAuthSetup(microsoft.setup());
+        QTest::mouseClick(deviceButton, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(panel->isVisible(), 8000);
+        QCOMPARE(home.findChild<QLabel *>("device-code")->text(),
+                 QStringLiteral("FAKE-CODE"));
+        QVERIFY(home.findChild<QLabel *>("device-code-countdown")->text().contains(
+                    QStringLiteral("剩余")));
+        QVERIFY(home.findChild<QPushButton *>("copy-device-code")->isEnabled());
+        QVERIFY(home.findChild<QPushButton *>("open-device-uri")->isEnabled());
+        QCOMPARE(browserButton->text(), QStringLiteral("取消登录"));
+        QCOMPARE(deviceButton->text(), QStringLiteral("取消登录"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            combo(home, "account")->currentText().contains(QStringLiteral("Alex")), 8000);
+        QVERIFY(!panel->isVisible());
+        QCOMPARE(browserButton->text(), QStringLiteral("登录微软账号"));
+        QCOMPARE(deviceButton->text(), QStringLiteral("设备码登录"));
     }
 
     void choosingAnInstanceLaunchesWithItsOwnGameDirectory()

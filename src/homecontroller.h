@@ -46,6 +46,7 @@ public:
 
     // 从本地设置重新读取全部状态并发出 changed()。
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void enterHome();
 
     // 打开暂存的 Widgets「详细设置/经典界面」，不丢失任何现有功能。
     Q_INVOKABLE void openClassicHome();
@@ -54,6 +55,7 @@ public:
 
 signals:
     void changed();
+    void homeShown();
     void openClassicHomeRequested();
     void onboardingRequested();
 

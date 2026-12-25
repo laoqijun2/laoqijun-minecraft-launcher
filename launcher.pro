@@ -29,7 +29,7 @@ unix:!macx {
     equals(KEYCHAIN_AVAILABLE, 1): LIBS += -lqt6keychain
 }
 CONFIG += c++17
-TARGET = local-launcher
+TARGET = laoqijun-minecraft-launcher
 SOURCES += src/main.cpp src/home.cpp src/accounts.cpp src/readiness.cpp \
            src/launch.cpp src/versionmeta.cpp src/zip.cpp src/catalog.cpp \
            src/catalogfetch.cpp src/catalogdialog.cpp src/windowpolicy.cpp \
@@ -47,12 +47,16 @@ HEADERS += src/home.h src/accounts.h src/readiness.h src/launch.h \
            src/downloadsupport.h src/credentials.h src/theme.h src/onboarding.h src/homecontroller.h
 RESOURCES += assets/art.qrc qml/qml.qrc
 
+# 安装前缀（打包时可传 PREFIX=/usr；默认使用标准 XDG 路径而非 Qt 的 /usr/share/qt6）
+isEmpty(PREFIX): PREFIX = /usr
+target.path = $$PREFIX/bin
 # KDE 桌面入口（XDG 应用 ID：org.laoqijun2.local-launcher）
 desktop.files = org.laoqijun2.local-launcher.desktop
-desktop.path = $$[QT_INSTALL_DATA]/applications
-INSTALLS += desktop
+desktop.path = $$PREFIX/share/applications
 # XDG 应用图标（与 .desktop 的 Icon=org.laoqijun2.local-launcher 一致）
 icon.files = assets/org.laoqijun2.local-launcher.svg
-icon.path = $$[QT_INSTALL_DATA]/icons/hicolor/scalable/apps
-INSTALLS += icon
+icon.path = $$PREFIX/share/icons/hicolor/scalable/apps
+INSTALLS += target desktop icon
 SOURCES += src/downloadsupportnet.cpp
+SOURCES += src/diagnostics.cpp
+HEADERS += src/diagnostics.h

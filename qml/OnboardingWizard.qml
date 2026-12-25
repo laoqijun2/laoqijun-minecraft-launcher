@@ -59,6 +59,11 @@ Kirigami.ScrollablePage {
             root.controller.signInMicrosoft()
     }
 
+    function signInWithDeviceCode() {
+        if (root.controller)
+            root.controller.signInWithDeviceCode()
+    }
+
     ColumnLayout {
         anchors.left: parent.left
         anchors.right: parent.right
@@ -94,12 +99,15 @@ Kirigami.ScrollablePage {
                     item["skipRequested"].connect(root.nextStep)
                 if (item["signInRequested"])
                     item["signInRequested"].connect(root.signInMicrosoft)
+                if (item["deviceCodeSignInRequested"])
+                    item["deviceCodeSignInRequested"].connect(root.signInWithDeviceCode)
                 if (item["configureJavaRequested"])
                     item["configureJavaRequested"].connect(root.reconfigureJava)
             }
         }
 
         QQC2.Label {
+            objectName: "wizardStatusLabel"
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             color: root.controller ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor

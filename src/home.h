@@ -17,9 +17,11 @@
 #include <memory>
 
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QTimer;
 
 // 微软登录接缝：界面测试注入可控官方响应、虚构浏览器与本地回调，不联网；
 // 真实启动器在 main.cpp 注入 authfetch.cpp 的实现。未配置 clientId 时不会发出请求。
@@ -66,6 +68,7 @@ public:
 
     // 微软登录接缝：与首页「登录微软账号」共用同一个应用入口。
     void setMicrosoftAuthSetup(const MicrosoftAuthSetup &setup);
+    void setAccountSelectionHandler(std::function<void()> handler);
 
     // 重新打开首次运行引导的入口（主程序注入；测试可保持为空）。
     void setOnboardingLauncher(std::function<void()> launcher);
@@ -82,6 +85,14 @@ public:
 
 private:
     void startMicrosoftSignIn();
+    void startMicrosoftDeviceSignIn();
+    void beginMicrosoftSignIn(MicrosoftAuthMode mode);
+    void updateDeviceCodeUi();
+    void showDeviceCode(const QString &code, const QString &verificationUri, int expiresIn);
+    void hideDeviceCodePanel();
+    void deviceCodeTick();
+    void copyDeviceCode();
+    void openDeviceVerificationUri();
     void microsoftSignInFinished();
     void restoreMicrosoftAccounts();
     void microsoftRefreshFinished();
@@ -168,7 +179,14 @@ private:
     QLineEdit *player;
     QPushButton *saveAccount;
     QPushButton *microsoftSignIn;
+    QPushButton *microsoftDeviceSignIn;
     QPushButton *signOutMicrosoft;
+    QFrame *deviceCodePanel;
+    QLabel *deviceCodeValue;
+    QLabel *deviceCodeCountdown;
+    QPushButton *copyDeviceCodeButton;
+    QPushButton *openDeviceUriButton;
+    QTimer *deviceCodeTimer;
     QPushButton *rerunOnboarding;
     QComboBox *instance;
     QPushButton *newInstance;
@@ -199,6 +217,7 @@ private:
     CredentialStore credentialStore;
     QVector<StoredMicrosoftAccount> microsoftAccounts;
     QString selectedMicrosoftKey;
+    std::function<void()> accountSelectionHandler;
     AccountStore accounts;
     InstanceStore instances;
     WindowSettings windowSettings;
@@ -235,6 +254,10 @@ private:
     bool microsoftNeedsRelogin = false;
     // 玩家在后台登录结束前点了「取消登录」：即使结果已成功也不切换身份。
     bool microsoftCancelRequested = false;
+    QString microsoftCancelReason;
     // 设备码登录时玩家需要看到的代码；等待期间不被阶段提示覆盖。
     QString microsoftDeviceHint;
+    QString microsoftDeviceCode;
+    QString microsoftDeviceUri;
+    int microsoftDeviceRemaining = 0;
 };

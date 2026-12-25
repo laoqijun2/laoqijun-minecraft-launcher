@@ -1,0 +1,18 @@
+# 安装/升级/卸载后刷新桌面入口与 KDE 服务缓存，确保应用程序菜单立即出现条目。
+_refresh_desktop_cache() {
+    update-desktop-database -q >/dev/null 2>&1 || true
+    kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    # 同时刷新当前已登录图形用户的 KDE 缓存（pacman 脚本以 root 运行）。
+    if command -v loginctl >/dev/null 2>&1; then
+        for _session in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+            _user="$(loginctl show-session "$_session" -p User --value 2>/dev/null || true)"
+            [ -n "$_user" ] && [ "$_user" != "root" ] || continue
+            su - "$_user" -c 'kbuildsycoca6 --noincremental >/dev/null 2>&1' || true
+        done
+    fi
+}
+
+post_install() { _refresh_desktop_cache; }
+post_upgrade() { _refresh_desktop_cache; }
+post_remove() { _refresh_desktop_cache; }

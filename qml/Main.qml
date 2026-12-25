@@ -4,7 +4,7 @@ import org.kde.kirigami as Kirigami
 
 Kirigami.ApplicationWindow {
     id: root
-    title: "Local Launcher"
+    title: "laoqijun-minecraft-launcher"
     width: 960
     height: 700
     minimumWidth: 720
@@ -17,6 +17,10 @@ Kirigami.ApplicationWindow {
     property var homeController: (typeof home !== "undefined" ? home : null)
 
     signal launchHomeRequested()
+    onLaunchHomeRequested: {
+        if (root.homeController)
+            root.homeController.enterHome()
+    }
 
     function showHome() {
         if (pageStack.currentItem && pageStack.currentItem.objectName === "homePage")
@@ -48,12 +52,15 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: root.controller
+        function onMicrosoftAccountSaved() {
+            if (!root.onboardingNeeded && root.homeController)
+                root.homeController.enterHome()
+        }
         function onFinished() {
             if (root.onboardingNeeded)
                 root.onboardingNeeded = false
             else
                 root.showHome()
-            root.launchHomeRequested()
         }
     }
 

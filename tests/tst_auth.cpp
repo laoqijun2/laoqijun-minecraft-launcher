@@ -92,6 +92,7 @@ public:
     bool deviceDeclined = false;
     bool deviceExpired = false;
     bool emptyMicrosoftToken = false;
+    bool redirectUriMismatch = false;
     bool profileMissing = false;
     bool entitled = true;
     int xstsStatus = 200;
@@ -200,6 +201,14 @@ private:
                                 QJsonObject{{QStringLiteral("error"), QStringLiteral("authorization_pending")}});
                     return true;
                 }
+            }
+            if (redirectUriMismatch && request.body.contains("redirect_uri")) {
+                respondJson(response, 400,
+                            QJsonObject{{QStringLiteral("error"), QStringLiteral("invalid_request")},
+                                        {QStringLiteral("error_description"),
+                                         QStringLiteral("The provided value for the input parameter "
+                                                        "'redirect_uri' is not valid. client_id=secret-leak")}});
+                return true;
             }
             if (emptyMicrosoftToken) {
                 respondJson(response, 200, QJsonObject{});
@@ -740,6 +749,24 @@ private slots:
         QVERIFY(!result.ok());
         QVERIFY(result.identity.accessToken.isEmpty());
         QVERIFY(result.reason.contains(QStringLiteral("重新登录")) || result.suggestion.contains(QStringLiteral("重新登录")));
+    }
+
+    void redirectUriMismatchExplainsRegistrationWithoutEchoingRawError()
+    {
+        FakeEnvironment env;
+        env.redirectUriMismatch = true;
+        MicrosoftAuth auth;
+        auth.setConfig(env.config);
+        auth.setHttp(env.http());
+        auth.setBrowser(env.browser());
+        auth.setCallbackFactory(env.callbackFactory());
+        const auto result = auth.signIn();
+        QVERIFY(!result.ok());
+        QCOMPARE(result.failure, MicrosoftAuthFailure::RequestFailed);
+        QVERIFY(result.reason.contains(QStringLiteral("重定向 URI")));
+        QVERIFY(result.suggestion.contains(QStringLiteral("http://localhost")));
+        QVERIFY(!result.reason.contains(QStringLiteral("client_id=secret-leak")));
+        QVERIFY(!result.suggestion.contains(QStringLiteral("client_id=secret-leak")));
     }
 };
 

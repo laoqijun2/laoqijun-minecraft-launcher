@@ -40,6 +40,11 @@ class OnboardingController : public QObject {
     Q_PROPERTY(int proxyMode READ proxyMode WRITE setProxyMode NOTIFY changed)
     Q_PROPERTY(bool loggedIn READ loggedIn WRITE setLoggedIn NOTIFY changed)
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
+    Q_PROPERTY(QString deviceCode READ deviceCode NOTIFY changed)
+    Q_PROPERTY(QString deviceVerificationUri READ deviceVerificationUri NOTIFY changed)
+    Q_PROPERTY(int deviceCodeExpiresIn READ deviceCodeExpiresIn NOTIFY changed)
+    Q_PROPERTY(bool signInPending READ signInPending NOTIFY changed)
+    Q_PROPERTY(bool deviceCodeMode READ deviceCodeMode NOTIFY changed)
     Q_PROPERTY(bool needJavaPage READ needJavaPage NOTIFY changed)
     Q_PROPERTY(bool needAppearancePage READ needAppearancePage NOTIFY changed)
     Q_PROPERTY(bool needDownloadPage READ needDownloadPage NOTIFY changed)
@@ -57,6 +62,11 @@ public:
     int proxyMode() const { return m_settings.proxyMode; }
     bool loggedIn() const { return m_settings.loggedIn; }
     QString statusText() const { return m_statusText; }
+    QString deviceCode() const { return m_deviceCode; }
+    QString deviceVerificationUri() const { return m_deviceVerificationUri; }
+    int deviceCodeExpiresIn() const { return m_deviceCodeExpiresIn; }
+    bool signInPending() const { return m_signInPending; }
+    bool deviceCodeMode() const { return m_deviceCodeMode; }
     bool needJavaPage() const;
     bool needAppearancePage() const;
     bool needDownloadPage() const;
@@ -74,6 +84,17 @@ public:
     Q_INVOKABLE void detectJava();
     Q_INVOKABLE void chooseJavaPath(const QString &path);
     Q_INVOKABLE void signInMicrosoft();
+    Q_INVOKABLE void signInWithDeviceCode();
+    Q_INVOKABLE void cancelSignIn(const QString &reason = {});
+    QString cancelReason() const { return m_cancelReason; }
+    Q_INVOKABLE void copyDeviceCode();
+    Q_INVOKABLE void openDeviceVerificationUri();
+    // 后台线程可安全调用：非 GUI 线程自动排队到 GUI 线程，避免只读/跨线程写入失效。
+    Q_INVOKABLE void setStatus(const QString &text);
+    Q_INVOKABLE void setDeviceCode(const QString &code, const QString &verificationUri,
+                                   int expiresInSeconds);
+    Q_INVOKABLE void clearDeviceCode();
+    Q_INVOKABLE void setSignInPending(bool pending);
     Q_INVOKABLE void finish();
     // 从「完成」页返回强制重新配置 Java。
     Q_INVOKABLE void showJavaPage();
@@ -83,12 +104,19 @@ public:
 signals:
     void changed();
     void finished();
+    void microsoftAccountSaved();
     void requestMicrosoftSignIn();
+    void requestDeviceCodeSignIn();
+    void cancelMicrosoftSignIn();
 
 private:
-    void setStatus(const QString &text);
-
     OnboardingSettings m_settings;
     QString m_statusText;
+    QString m_cancelReason;
+    QString m_deviceCode;
+    QString m_deviceVerificationUri;
+    int m_deviceCodeExpiresIn = 0;
+    bool m_signInPending = false;
+    bool m_deviceCodeMode = false;
     bool m_forceJavaPage = false;
 };
