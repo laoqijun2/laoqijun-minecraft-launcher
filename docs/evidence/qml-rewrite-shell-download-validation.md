@@ -1,5 +1,7 @@
 # 工单 04 验证证据：应用外壳与 QML 下载页（批 1）
 
+> **历史证据说明（2026-12-26）**：本文为批 1（工单 04）阶段证据；其中 `--measure-restore`/经典窗口等入口已随工单 07 删除，单样本首帧/RSS 等数字为当时中间构建结果。最终口径与对照见 `docs/evidence/qml-rewrite-validation.md` §5。
+
 日期：2026-12-25（真实 KDE Wayland 会话，`XDG_SESSION_TYPE=wayland`，`WAYLAND_DISPLAY=wayland-1`）。
 实现代理：shell-download。构建目录：`build-shell/`（独立于共享 `build/`、`build-baseline/` 等）。
 机器：6 逻辑核，`make -j2`；测量期间其他代理的构建/测试可能并行运行（未做负载隔离，RSS/首帧为单次或小样本，供 08 受控复测）。

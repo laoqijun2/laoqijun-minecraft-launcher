@@ -4,6 +4,33 @@
 
 最后更新：2026-12-22，**最终集成 tip `1e40c2f`**（交叉编译三支 `cross-win 9f7e1c96` → `cross-mac-arm f72810e8` → `cross-linux-arm f0e493c6` 串行合入；其前为 `b1cd45f` 审查修复收口与 `45ca0f6` 代码/测试集成点；本文件为 `1e40c2f` 之上的文档提交）。按 2026-12-22 用户指示，**非本机架构/系统只做编译验证、不做运行测试**（见“交叉编译验证”）。`JOBS=2 ./scripts/check.sh` 全套 **28 套件 610 通过 + 1 按设计跳过、0 失败**（见“自动化测试”）；审查修复批次（`ec09b593` 经 `842adc9` 合入；`97bba87` 规范 23/28/29 状态为 `ready-for-agent`；`45ca0f6` 记录 31 报告 SHA1 路径口径）已修复 Forge/NeoForge 回滚、重复导入回滚、安装来源统计、OptiFine 判定与 09/28/30/31 口径，并补录 33/28 实测。
 
+## QML 重写、关闭修复与下载提速（2026-12-26）
+
+分支 `integration/qml-rewrite`（自旧 `kde-onboarding` 线继续，后续合入 `main`）。本轮代码与测试收口提交为 **`2083cbc`**（`Remove Widgets UI layer, migrate tests, fix idle CPU/style and lazy import dialog; add measurement script and final screenshots`；其前为 `baac56d` 批 1–3 集成、`494b127` 计划细化、`7b5ee02` 架构/基线、`48ec3cf` 规格/ADR/工单）。本文档与 README、证据、工单、PKGBUILD、ADR 实施记录等收口改动位于 `2083cbc` 之后，按指示未提交；`docs/evidence/screenshots/settings-light-final.png` 为本地未跟踪文件。
+
+| 工单 | 主题 | 状态（2026-12-26） |
+| --- | --- | --- |
+| 01 | 关闭确认与优雅退出 | **完成**：单窗口（经典 Home 已随 07 删除）；确认弹窗按空闲/在途任务/游戏运行中显示说明；`confirmClose()` 幂等、取消注册表、≤1.5 s 有界等待、游戏 `detach()`、`--quit-after`；`tst_quit` 16 passed。真实退出：空闲 `--quit-after 1000` 的 requestClose 1252.39 → aboutToQuit 1297.35 → 返回 1319.52 ms，无残留；登录等待中退出与 `--quit-after 0` 见 `docs/evidence/quit-validation.md`；本轮真实会话未复测游戏运行中关闭（`tst_quit` 覆盖） |
+| 02 | 下载引擎重写与吞吐验证 | **完成（HMCL 对比缺失）**：连接复用、按慢换源、动态分块/并发档位、元数据并行与下载重叠、in-flight 进度、取消保断点；`tst_downloadengine` 18 passed。真实基准 1.12.2 全新安装（含 Java 8）改造前 187.5 s → 改造后 75.1 s 中位（约 2.5×；6 次 0 失败）；未安装 HMCL，无法同机对比；1.20.1 未作基准（原因见 `docs/evidence/download-engine-benchmark.md`）；可选「路径+大小+修改时间」复用判定未实现 |
+| 03 | 版本分类模型与下载控制器 | **完成**：`VersionClassifier`/`VersionListModel`/`DownloadController`、安装清单五分组、自动/手动安装与加载器/OptiFine 选择；`tst_versionmodel` 13、`tst_downloadcontroller` 20 passed；愚人节名单 `26w14a` 待人工复核 |
+| 04 | 应用外壳与 QML 下载页（批 1） | **完成**：单窗口 `Kirigami.ApplicationWindow` + 6 项导航、`Loader` 按需加载、关闭确认；下载页分区/搜索/预览/安装清单/进度/取消；源探测移出首帧（后台异步写 `mirror-probe.json`）。真实会话验证下载页 936 版本、1.20.1 预览与安装 5 s 取消/断点保留；同 UI 会话内从断点续传到完成未单独取证（续传由 `tst_qmlshell`/`tst_downloadengine`/`tst_install` 与 CLI 基准覆盖） |
+| 05 | 首页、实例与本地导入（批 2） | **完成（真实会话启动未复测）**：`InstancesController`、`ImportController`、`HomePage`/`InstancesPage`/`ImportDialog`；诊断并入首页；`tst_instancescontroller` 13、`tst_importcontroller` 12、`tst_instancesqml` 4、`tst_import` 8、`tst_importzip` 15+1 skip 通过。本轮真实会话未从新首页启动 1.20.1 进入主菜单，也未做真实目录导入（启动/窗口策略与导入由测试及既有实机证据覆盖） |
+| 06 | 账号、模组、设置、诊断与引导 QML（批 3） | **完成（真实交互未逐项复测）**：`AccountsController`/`ModsController`/`SettingsController`、账号/模组/设置页与 `OnboardingWizard` 更新；低占用模式（`render.json`）与关闭确认开关；`tst_accountscontroller` 21、`tst_modscontroller` 13、`tst_settingscontroller` 16 通过。真实会话验证 6 页可启动与截图；离线账号启动、明暗切换、下载源切换、复制诊断、重开引导的交互由测试覆盖，未逐项在真实会话点击；账号页仍无「登录失败可复制诊断」 |
+| 07 | 删除 Widgets 界面层与测试迁移 | **完成（全流程真实冒烟未跑）**：删除 `home.*`/`catalogdialog.*`/`moddialog.*`/`homecontroller.*`、`ImportDialog` 控件部分、`ui.pro`/`tst_home` 等；`QGuiApplication`、`launcher.pro` 去 `widgets`、`ldd` 无 `libQt6Widgets`；测试迁至控制器/QML 套件（`tst_qmlshell` 10、`tst_quit` 16 等）；证据见 `docs/evidence/widgets-removal.md` 与 `widgets-removal-test-migration.md`。07 验收中的首次引导→安装→启动→实例→导入→账号→模组→设置→诊断→退出全流程真实冒烟未在本轮执行 |
+| 08 | 主题同步与低占用基线/验收 | **部分达成**：KDE 主题同步（Breeze 配色/图标/字体、明暗）、`org.kde.desktop` 风格、低占用软件渲染开关与遥测表完成；低占用 RSS 108,940 KiB（较基线证据页 223,946 −51.4%，目标线 ≤179,157 达成）、冷启动 −78.5%、热态首帧 −3.3%、空闲 CPU 0.00%；**未达**：硬件渲染 RSS 230,384 KiB（较同口径基线 208,548 +10.5%）、二进制 +15.6%（4,724,816 B）；包体未同方式重打对比。数据见 `docs/evidence/qml-rewrite-validation.md` §5 |
+| 09 | 构建、交叉编译与真实会话验证/文档收口 | **部分达成**：45 套件 747 passed / 0 failed / 2 skipped（按 `scripts/check.sh` 同一命令行逐套件构建运行，未单次调用整脚本）；`qmllint` 17 文件 0 errors / 147 warnings；`desktop-file-validate` 通过；真实会话 6 页截图、1.20.1 安装取消/断点、退出无残留；下载 2.5×。**未达/未做**：Windows/macOS 交叉编译（本轮环境无工具链）、1.20.1 真实 UI 全量安装到完成、HMCL 同机对比；文档收口见本节与 README/证据/工单 |
+
+**关键验证事实（2026-12-26）**
+
+- **测试**：45 套件 **747 passed / 0 failed / 2 skipped**（`importzip` 的 `realExperimentalZipRun` 需真实实验包；`compat` 冻结缓存 1 项，均按设计跳过）。复核时重跑 23 个套件（385 passed / 1 skipped），另 22 个读取 `build-clean/<suite>/test.log`（362 passed / 1 skipped）；未在一次 `./scripts/check.sh` 调用内完成。新增/迁移套件：`quit` 16、`downloadengine` 18、`versionmodel` 13、`downloadcontroller` 20、`instancescontroller` 13、`importcontroller` 12、`instancesqml` 4、`accountscontroller` 21、`settingscontroller` 16、`modscontroller` 13、`qmlpages` 7、`qmlshell` 10。
+- **真实 KDE Wayland 会话**（最终构建 `build-clean/app`，4,724,816 B，sha256 `06ad8fec…`，孤立 HOME）：6 页截图 `docs/evidence/screenshots/{home,download,settings,accounts,instances,mods}-final.png`（1040×720，暗色 Breeze，高亮 `#3DAEE9`）；下载页真实清单 936 版本、1.20.1 预览；真实安装 1.20.1 → 5 s 取消：`progress value=0.071`、`files=55/3632`、`bytes=19,306,050`、`inFlight=32,798,924`、`state=cancelled`（「已取消，可续传」）、`partExists=1` `partBytes=23,028,853`；`--quit-after 1000` 退出总耗时约 67 ms（requestClose→返回 1319.52 ms），无残留；6 页 0 QML 错误。
+- **低占用/首帧**：热态 attach 首帧 358.05 → 346.18 ms（−3.3%）；冷启动 2,619.13 → 562.27 ms（−78.5%）；`--measure-startup` 新口径热态中位 345.23 ms、冷 646.68 ms；硬件空闲 RSS 208,548（同口径重测基线）→ 230,384 KiB（+10.5%，未达）；低占用 108,940 KiB（−47.8% vs 同口径基线 / −51.4% vs 证据页 223,946；目标线 179,157 达成）；空闲 10 s CPU 0.00%。
+- **依赖/包体**：`depends` 8 → 9 项（新增 `qqc2-desktop-style`，缺失回退 Qt 默认、不阻断）；`ldd` Qt6 库 12 个（另加 keychain），无 `libQt6Widgets`；二进制 4,088,616 → 4,724,816 B（+15.6%，均 not stripped）；未重打 PKGBUILD 包，包体对比缺失（建议 strip 后同方式对比）。
+- **下载**：1.12.2 全新安装（含 Java 8）改造前 187.5 s → 改造后 75.1 s 中位（约 2.5×；6 次 0 失败）；1.20.1 文件数约 2.7 倍，未作基准；无同机 HMCL 对比。
+- **未达标/限制**：硬件 RSS +10.5%、二进制 +15.6% 未达；1.20.1 真实 UI 全量安装到完成未跑；HMCL 同机对比缺失；本轮未做 Windows/macOS 交叉编译（沿用 2026-12-22 非本机仅编译验证约定）；真实微软登录 / KWallet 未联测；模组/整合包/资源包/光影包仅预留入口；愚人节 `26w14a` 待人工复核；账号页无登录失败复制诊断；未单次跑完整 `scripts/check.sh`。
+
+**分支收口说明**：`integration/qml-rewrite` 的代码/测试收口提交为 `2083cbc`；`docs/evidence/qml-rewrite-validation.md` §5 为最终测量与验证口径，`docs/evidence/widgets-removal*.md` 为 Widgets 删除与测试迁移记录，`docs/evidence/download-engine-benchmark.md` 为下载基准，`docs/adr/0006-qml-only-ui-and-hmcl-style-download.md` 末尾为本轮实施记录。以下 2026-12-22 的旧状态内容保持原样，仅作为 `spec/qt-launcher` 线的历史记录。
+
 ## 已完成
 
 | 工单 | 主题 | 状态 |

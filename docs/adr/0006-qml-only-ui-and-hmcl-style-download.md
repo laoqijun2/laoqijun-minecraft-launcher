@@ -16,3 +16,15 @@
 - **收益**：单一顶层窗口，关闭/退出行为确定；主题跟随 KDE 无需逐控件适配；下载、版本分类与安装清单可做成 HMCL 式分区与搜索并虚拟化；删除 QtWidgets 链接与约 6.8k 行 Widgets 界面代码；页面按需加载、无轮询定时器，利于内存、CPU 与包体。
 - **代价**：需把 `tests/tst_home.cpp`（6103 行、约 397 处控件操作）等 Widgets 测试迁移为控制器/模型测试并保留断言语义，`tst_import*`、`tst_isolation`、`tst_mirror_auth`、`tst_qmlshell` 同步改写；批 1 过渡期经典 Home 窗口仍在（纳入统一关闭流程与窗口策略），批 2/3 才删除；`--measure-startup` 等测量入口需改为 QML 首帧/控制器报告时点。
 - **推翻**：取代 [ADR-0004](./0004-incremental-kirigami-migration.md) 的「暂留 Widgets、增量迁移」决定；保留其中 KDE 主题同步、保留 qmake 与 C++ 核心的决策。
+
+## 实施记录（2026-12-26）
+
+（决策正文保持不变；以下记录实际落地、验证与偏差。最终测量口径见 `docs/evidence/qml-rewrite-validation.md` §5；代码与测试收口提交 `2083cbc`，分支 `integration/qml-rewrite`。）
+
+- **落地**：单一 `Kirigami.ApplicationWindow` + 6 项常驻导航（首页/下载/实例/模组/账号/设置）；导入为首页/实例页内 `Loader` 懒加载对话框；诊断并入首页；首次运行引导保持独立全屏向导；账号、设置、模组、实例、下载等均经无控件依赖的控制器接入 QML。
+- **删除与测试迁移**：`home.*`、`catalogdialog.*`、`moddialog.*`、`homecontroller.*`、`ImportDialog` 控件部分、`ui.pro`/`tst_home` 等已删除；`launcher.pro` 去 `widgets`、入口改为 `QGuiApplication`，`ldd` 无 `libQt6Widgets`；测试迁至控制器/QML 套件，最终 45 套件 747 passed / 0 failed / 2 skipped；细节见 `docs/evidence/widgets-removal.md` 与 `widgets-removal-test-migration.md`。
+- **关闭与退出**：确认弹窗（空闲/在途任务/游戏运行中）、取消注册表、≤1.5 s 有界等待、游戏 `detach()`、`--quit-after`；真实会话空闲退出 requestClose→返回约 67 ms、无残留；登录等待中退出与 `--quit-after 0` 见 `docs/evidence/quit-validation.md`。原「经典 Home 窗口纳入同一关闭流程」的过渡方案随 07 删除经典窗口而不再需要。
+- **下载**：连接复用、按慢换源、动态分块与并发档位、元数据并行与下载重叠、in-flight 进度、取消保断点；1.12.2 全新安装（含 Java 8）187.5 s → 75.1 s 中位（约 2.5×，6 次 0 失败），见 `docs/evidence/download-engine-benchmark.md`；HMCL 同机对比缺失。
+- **主题与渲染**：`Kirigami.Theme` + KDE 主题同步（Breeze 配色/图标/字体与明暗）；`src/main.cpp` 在未显式设置 `QT_QUICK_CONTROLS_STYLE` 且安装 `org.kde.desktop` 时采用该风格（避免 Qt 6.12 默认 `org.kde.breeze` 在 KDE 下空闲持续重绘，玩家显式环境变量仍优先）；低占用模式写 `render.json` 的 `lowFootprint`（重启生效），开启时走 `QSGRendererInterface::Software`，默认仍为硬件渲染。
+- **低占用结果与偏差**：低占用 RSS 108,940 KiB（较基线证据页 223,946 KiB −51.4%，目标线 ≤179,157 KiB 达成）、冷启动首帧 −78.5%、热态首帧 −3.3%、空闲 CPU 0.00%；**未达**：硬件渲染空闲 RSS 230,384 KiB（较同口径基线 208,548 KiB +10.5%）、二进制 4,724,816 B（+15.6%，not stripped）；包体未同方式重打对比。`depends` 新增建议依赖 `qqc2-desktop-style`（缺失时回退 Qt 默认，不阻断）。
+- **未做/限制**：本轮未做 Windows/macOS 交叉编译（环境无 llvm-mingw/Qt 目标包；沿用 2026-12-22 非本机仅编译验证约定）；1.20.1 真实 UI 全量安装到完成、HMCL 同机对比、真实微软登录/KWallet 联测未执行；模组/整合包/资源包/光影包下载仅预留入口；愚人节名单 `26w14a` 待人工复核；账号页「登录失败可复制诊断」未提供。

@@ -1,5 +1,7 @@
 # 关闭修复、下载提速与 QML 全量重写
 
+**状态：已完成（2026-12-26）**——分支 `integration/qml-rewrite`，代码与测试收口提交 `2083cbc`；工单 01–09 见 `.scratch/qml-rewrite/issues/`，实测结果、未达标项与偏差见文末「实测结果与偏差」与 `docs/evidence/qml-rewrite-validation.md` §5。低占用为部分达成（低占用模式达成，硬件 RSS 与二进制未达）；交叉编译、真实全量安装、HMCL 对比等未做项如实保留。
+
 **What to build:** 解决玩家反馈的三件事——①启动器关不掉（窗口消失但进程残留）；②下载慢（同机同网络明显慢于 HMCL）；③版本下载的资源分类不直观——同时按 HMCL 的版本分类与下载交互、当前 KDE 桌面主题，用 QML/Kirigami 重写全部界面（删除 Widgets 界面层），并以低占用为目标完成验证与文档收口。
 
 ## 已定决策（2026-12-25 grill，第一轮弹窗）
@@ -192,6 +194,20 @@ C++ 控制器（QObject，无控件依赖；状态来自现有核心）
 - 低占用：基线 vs 新版本对照表（RSS、首帧、空闲 CPU、包体、依赖），写入 evidence。
 - 跨平台：Linux 实机验证；Windows/macOS 仅保证交叉编译通过（沿用 2026-12-22 用户指示）；不运行非本机平台测试。
 - 文档：spec、ADR 0006、GLOSSARY、spec-status、README、证据文件更新。
+
+## 实测结果与偏差
+
+对照「验证与验收」与工单 04/08 目标（数据见 `docs/evidence/qml-rewrite-validation.md` §5；最终构建 `build-clean/app`，4,724,816 B，sha256 `06ad8fecbd2c0bf13b21c66a1e71bc37c4e27c5fa9c7a5ba8f23ab9b090c5df2`，2026-12-26 真实 KDE Wayland 会话）：
+
+- **自动化测试**：45 套件 **747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包 1 项、`compat` 冻结缓存 1 项，按设计跳过）；按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量，未在一次 `./scripts/check.sh` 调用内完成）。`qmllint` 17 个 QML 文件 0 errors / 147 warnings（unqualified access、`var` 提升等，非阻断）；`desktop-file-validate` 通过；`tools/cli.pro` 构建通过。
+- **首帧**：热态 attach（Wayland 首个 `attach`，7 次中位）基线 358.05 ms → 最终 **346.18 ms**（**−3.3%，达成**「不慢于基线」）；冷启动（空缓存/新临时 HOME）基线 2,619.13 ms → 最终 **562.27 ms**（**−78.5%，达成** ≤1 s 级；首次后台源探测约 1.7–4.3 s 完成，写 `mirror-probe.json` 并更新首选源）。`--measure-startup` 改为 QML 首帧口径：热态 7 次中位 345.23 ms、冷 2 次中位 646.68 ms；旧 144.20 ms 是 Widgets Home 首个 Paint，**不可直接比较**。
+- **低占用（软件渲染）**：`render.json` `lowFootprint=true` 时 RSS 中位 **108,940 KiB**（基线证据页 223,946 KiB，**−51.4%**；同口径重测基线 208,548 KiB，−47.8%），**达成**目标线 ≤179,157 KiB；空闲 10 s CPU 0.00%；但较基线软件渲染对照（`QT_QUICK_BACKEND=software`）97,328 KiB 仍 +11.9%。
+- **硬件渲染 RSS**：230,384 KiB vs 同口径重测基线 208,548 KiB（**+10.5%**，较基线证据页 223,946 KiB 为 +2.9%）——**未达**「硬件模式下 RSS 不高于基线」；未做受控归因（基线补充实验显示约 130 MiB 来自 Wayland/EGL/OpenGL 硬件路径，预计硬件路径与 QML 场景/模型体量均有贡献）。空闲 10 s CPU 0.00%（ctxt 0）；线程硬件 25 / 低占用 15（基线 22–23）。
+- **依赖与包体**：`ldd` 无 `libQt6Widgets`（**达成**删除 Widgets 链接）；Qt6 库 12 个（另加 `libqt6keychain.so.1`），无 KF6 C++ 链接；`depends` 8 → 9 项，新增 `qqc2-desktop-style`（建议运行时依赖，缺失时回退 Qt 默认、不阻断）；二进制 4,088,616 → **4,724,816 B（+15.6%，均 not stripped）**——**未达**「包体不增加」；未用同方式重打 PKGBUILD 包，包体对比缺失（建议后续 strip 后同方式对比）。
+- **下载**：1.12.2 全新安装（含 Java 8）改造前 187.5 s → 改造后 **75.1 s** 中位（约 **2.5×**；6 次 0 失败）；**HMCL 同机对比缺失**（未安装）；1.20.1 文件数约 2.7 倍未作基准；1.20.1 真实 UI 全量安装到完成**未跑**（真实会话只验证启动安装 + 5 s 取消 + 断点保留）。
+- **真实会话**：6 页截图（`home/download/settings/accounts/instances/mods-final.png`，1040×720）；下载页真实清单 936 版本、1.20.1 预览；安装 1.20.1 5 s 取消：`progress value=0.071`、`files=55/3632`、`partExists=1`、`partBytes=23,028,853`、`state=cancelled`「已取消，可续传」；空闲 `--quit-after 1000` 退出 67 ms（requestClose→返回 1319.52 ms）、无残留；6 页 0 QML 错误。**未复测**：游戏运行中关闭（`detach` 由 `tst_quit` 覆盖）、首次引导→启动→实例→导入→账号→模组→设置→诊断→退出全流程真实冒烟、真实微软登录/KWallet。
+- **未做/未达项**：Windows/macOS 交叉编译（本轮环境无 llvm-mingw/Qt 目标包；`scripts/cross-build-windows.sh --fetch` 可在具备工具链时执行；沿用 2026-12-22 非本机仅编译验证约定）；模组/整合包/资源包/光影包下载只预留入口；愚人节名单 `26w14a` 待人工复核；账号页「登录失败可复制诊断」未提供（启动/就绪失败可复制）；浅色/深色外观覆盖只作用于 Qt 调色板，QML/Kirigami 配色仍跟随 KDE 系统配色（`settings-light-final.png` 记录，沿自上一版；默认跟随系统正常）；工单 07 的 Widgets 删除已达成，但其全流程真实冒烟未跑。
+- **下载页空闲 RSS（补充）**：硬件 250,160–251,808 KiB（30 线程）、软件 118,760–123,028 KiB（16 线程），CPU 0%；高于首页约 10–20 MiB。
 
 ## 非目标
 

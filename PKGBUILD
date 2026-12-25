@@ -4,12 +4,12 @@
 # *.pkg.tar.zst 也已被 .gitignore 排除，请勿公开发布本机包。
 pkgname=laoqijun-minecraft-launcher
 pkgver=0.1.0
-pkgrel=7
+pkgrel=8
 pkgdesc="laoqijun-minecraft-launcher - Qt 6 Minecraft Java Edition launcher with KDE integration and isolated game instances"
 arch=('x86_64')
 url="https://github.com/laoqijun2/laoqijun-minecraft-launcher"
 license=('GPL-3.0-or-later')
-depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami'
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami' 'qqc2-desktop-style'
          'zlib' 'openssl' 'qtkeychain-qt6' 'hicolor-icon-theme')
 makedepends=('qt6-tools' 'make' 'pkgconf')
 install=laoqijun-minecraft-launcher.install

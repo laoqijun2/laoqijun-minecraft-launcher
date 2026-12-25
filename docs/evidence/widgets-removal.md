@@ -1,13 +1,15 @@
 # 07 实现证据：删除 Widgets 界面层（产品代码 / 构建 / 主入口 / QML 占位）
 
 > 范围：工单 07 的「删除 Widgets 界面层」部分（`widgets-removal` 代理）。测试文件迁移（`tst_qmlshell`、`tst_quit`、`tst_mirror_auth`、`tst_isolation`、`tst_import*`、`tst_accountscontroller`、`tst_qmlpages` 等）由并行代理 `widgets-test-migration` 负责；本证据只记录产品代码、构建配置、主入口、QML 占位与旧 UI 测试文件删除。
+>
+> **最终收口更新（2026-12-26，工单 09）**：最终二进制 4,724,816 B（sha256 `06ad8fec…`，HEAD `2083cbc`）、Qt6 库 12 个（另有 `libqt6keychain.so.1`）、无 `libQt6Widgets`；全量 45 套件 747 passed / 0 failed / 2 skipped；QML 17 文件 6,825 行、`src` 93 文件 42,284 行；真实会话 6 页截图见 `docs/evidence/screenshots/*-final.png`。本文 07a 阶段记录的 4,720,496 B / 22 套件表为中间检查点，与最终不一致处以本节及 §4.3 最终值为准。测试迁移细节见 [widgets-removal-test-migration.md](./widgets-removal-test-migration.md)。
 
 ## 1. 结论
 
 - 经典 Widgets 界面层已整体删除：`Home`、`CatalogDialog`、`ModDependencyDialog`、`HomeController`、`ImportDialog` 与启动器对 `QtWidgets` 的链接全部移除。
 - 启动器现在是 QML-only：`QGuiApplication` + QML 外壳；`ldd` 不再出现 `libQt6Widgets`；`src/` 中无 `QWidget/QDialog/QMessageBox/QPushButton/QTreeWidget/QApplication/...` 使用（仅保留说明性中文注释）。
 - 迁移与适配：`MicrosoftAuthSetup` 从 `home.h` 迁入 `auth.h`；`ImportDialog` 从 `import.h/.cpp` 拆出删除；`AppController` 只保留唯一 QML 主窗口的窗口动作与原有退出/取消语义；`main.cpp` 删除经典 Home 全部接线并保留批次 1–3 集成与验证入口。
-- 构建：应用与 CLI 均成功；二进制 4,720,496 字节（4.5 MiB），`ldd` 中 Qt6 库 13 项且无 Widgets；offscreen 六页冒烟、`--measure-startup`、`--screenshot` 均通过。
+- 构建：应用与 CLI 均成功；**最终二进制 4,724,816 字节**（sha256 `06ad8fecbd2c0bf13b21c66a1e71bc37c4e27c5fa9c7a5ba8f23ab9b090c5df2`，未 strip；07a 阶段记录为 4,720,496 字节）；`ldd` 中 Qt6 库 12 个（`libQt6*`，另有 `libqt6keychain.so.1`）且无 Widgets；offscreen 六页冒烟、`--measure-startup`、`--screenshot` 均通过；最终真实会话 6 页截图与 45 套件结果见 §4.3/§4.6。
 
 ## 2. 删除清单与行数
 
@@ -107,10 +109,10 @@ mkdir -p build-clean/cli && qmake6 -o build-clean/cli/Makefile tools/cli.pro && 
 # build exit=0
 ```
 
-- 应用：`build-clean/app/laoqijun-minecraft-launcher`，**4,720,496 字节**（改动前 HEAD 版本 5,294,376 字节，本次取证用 `git archive HEAD` 构建对照）。
+- 应用：最终 `build-clean/app/laoqijun-minecraft-launcher`，**4,724,816 字节**（sha256 `06ad8fecbd2c0bf13b21c66a1e71bc37c4e27c5fa9c7a5ba8f23ab9b090c5df2`，2026-12-26 00:29，未 strip）；07a 阶段曾记录 4,720,496 字节（改动前 HEAD 版本 5,294,376 字节，曾用 `git archive HEAD` 构建对照）。
 - CLI：`build-clean/cli/launcher-cli`，3,096,120 字节。
 - `launcher.pro`：`QT += concurrent svg network qml quick`（无 `widgets`）；被删 8 个源文件条目全部移除；新增控制器与 QML 资源保留。
-- `ldd build-clean/app/laoqijun-minecraft-launcher | grep -i Qt6`：`libqt6keychain.so.1, Qt6Svg, Qt6Quick, Qt6OpenGL, Qt6Gui, Qt6Concurrent, Qt6Qml, Qt6Network, Qt6Core, Qt6DBus, Qt6QmlMeta, Qt6QmlModels, Qt6QmlWorkerScript`；`grep -ci widgets` = **0**。
+- `ldd build-clean/app/laoqijun-minecraft-launcher | grep -i Qt6`：`libqt6keychain.so.1, Qt6Svg, Qt6Quick, Qt6OpenGL, Qt6Gui, Qt6Concurrent, Qt6Qml, Qt6Network, Qt6Core, Qt6DBus, Qt6QmlMeta, Qt6QmlModels, Qt6QmlWorkerScript`（Qt6 库 12 个，另有 keychain）；`grep -ci widgets` = **0**；`ldd` 无 `not found`。
 - `tools/cli.pro` 未改（仍只编核心）。
 
 ### 4.2 代码静态检查
@@ -122,7 +124,7 @@ mkdir -p build-clean/cli && qmake6 -o build-clean/cli/Makefile tools/cli.pro && 
 
 ### 4.3 套件结果（`build-clean/<suite>`，`QT_QPA_PLATFORM=offscreen`）
 
-以下为本任务取证时（07b 迁移完成后）的运行结果，全部为 `-silent` 运行：
+以下为 07b 迁移完成时（2026-12-25 23:00–23:21）的检查点结果，全部为 `-silent` 运行；最终 45 套件全量结果见本表后的「最终全量验证」：
 
 | 套件 | 结果 |
 |---|---|
@@ -149,7 +151,9 @@ mkdir -p build-clean/cli && qmake6 -o build-clean/cli/Makefile tools/cli.pro && 
 | instances | 14 passed, 0 failed |
 | moddeps | 25 passed, 0 failed |
 
-未运行：`scripts/check.sh` 全量（按分工不运行）；Windows/macOS（非本机）。`tests/` 下其他测试的迁移与 .pro 修改均由 07b 负责，不在本表之外重复验证。
+未运行：`scripts/check.sh` 整脚本（按分工不运行）；Windows/macOS（非本机）。`tests/` 下其他测试的迁移与 .pro 修改均由 07b 负责，不在本表之外重复验证。
+
+**最终全量验证（工单 09，2026-12-26）**：`scripts/check.sh` 的 45 个 `run_suite` 对应 45 套件全部通过，合计 **747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包 1 项、`compat` 冻结缓存 1 项，均按设计跳过）。复核时重新运行 23 个套件（385 passed / 1 skipped），另 22 个套件读取 `build-clean/<suite>/test.log`（2026-12-25 22:59–23:21；362 passed / 1 skipped）。按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量），未在一次 `./scripts/check.sh` 调用内完成。上表为 07b 检查点，与最终合计不冲突；最终口径见 `docs/evidence/qml-rewrite-validation.md` §5.5。
 
 ### 4.4 offscreen 冒烟（隔离临时 HOME，预置 `setup.json` completed=true 与 `source.json` official-only，避免后台测速）
 
@@ -181,18 +185,17 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
 
 ### 4.6 截图（`--screenshot`，offscreen 软件渲染，1040×720）
 
-- `docs/evidence/screenshots/home-final.png`（113,749 字节；sha256 `bc773d38…`，与既有 `home.png` 完全一致，说明首页渲染未变）。
-- `docs/evidence/screenshots/download-final.png`（154,137 字节；sha256 `caacc3b3…`；与既有 `download-page.png` 不同，为当前清单/状态渲染结果）。
-- 两张图均为 `screenshot: saved 1040x720`，随后走确认退出（exit 0）。
+- 07a 阶段（offscreen 软件渲染，1040×720）曾取得 `home-final.png` 与 `download-final.png`（当时的中间字节数与 sha256 前缀见提交历史）；这两张后续被真实 KDE Wayland 会话的最终截图覆盖/更新。
+- **最终截图（2026-12-26，真实 Wayland `grabWindow()`，1040×720）**：`home-final.png`（123,123 B）、`download-final.png`（155,992 B）、`settings-final.png`（137,410 B）、`accounts-final.png`（136,753 B）、`instances-final.png`（59,272 B）、`mods-final.png`（35,346 B），均随 `2083cbc` 提交；暗色 Breeze 配色、高亮 `#3DAEE9`。另有 `settings-light-final.png`（136,462 B）为本地浅色外观截图，当前未跟踪。真实会话验证见 `docs/evidence/qml-rewrite-validation.md` §5.4。
 
 ## 5. 未完成 / 风险
 
 1. **真实 KDE 完整流程冒烟**（首次引导 → 下载安装 → 启动 → 实例 → 导入 → 账号 → 模组 → 设置 → 诊断 → 退出）未在本任务执行，属工单 09/主代理；本任务只做了 offscreen 六页、Wayland 首帧与截图。
-2. `--measure-restore` 与 `StartupMeasure` 已按工单删除；`docs/evidence/qml-rewrite-shell-download-validation.md` 与工单 09 文档中仍有对它的描述，需 09/主代理更新（`.scratch` 与 `docs/evidence` 其他文件不在本任务范围）。
+2. `--measure-restore` 与 `StartupMeasure` 已按工单删除；`docs/evidence/qml-rewrite-shell-download-validation.md` 与工单 09 文档中仍有对它的描述，需 09/主代理更新（**2026-12-26 已处理**：历史证据顶部已加说明，最终口径见 `qml-rewrite-validation.md` §5）。
 3. 真实 KDE 会话下的窗口动作（Hide/Restore/完全退出）仅由 `tst_quit`/`tst_qmlshell` 的 offscreen 用例覆盖；Wayland 真实会话的 `--start-page` 通过截图与 `--measure-startup` 验证，未做完整点击流。
 4. 旧 `tst_home` 的测试主题迁移覆盖由 07b 在 `docs/evidence/qml-rewrite-validation.md` / 测试迁移记录中说明；本证据不含迁移映射。
-5. `--verify-download` / `--verify-install` 需要真实网络，未在本次运行（接线保留且代码路径未改，仅删除 `window.*` 与 `--measure-restore` 引用）。
-6. `qmllint` 对 6 个改动外页面返回 255 且无输出（详见 4.2）；`Main.qml` 与 `HomePage.qml` exit 0。若 09 要求所有页面 `qmllint` 0 错误，需另查该 qmllint 版本行为。
+5. `--verify-download` / `--verify-install` 需要真实网络，未在本次运行（接线保留且代码路径未改，仅删除 `window.*` 与 `--measure-restore` 引用）。**09 最终真实会话已运行** `--verify-download`/`--verify-install` 等入口并取证，见 `qml-rewrite-validation.md` §5.4。
+6. `qmllint` 对 6 个改动外页面返回 255 且无输出（详见 4.2）；`Main.qml` 与 `HomePage.qml` exit 0。若 09 要求所有页面 `qmllint` 0 错误，需另查该 qmllint 版本行为。（**09 最终复核**：使用 `/usr/lib/qt6/bin/qmllint` 对全部 17 个 QML 文件逐个运行，均 exit 0、0 errors、147 warnings；不再有返回 255 的页面。）
 7. `src/accountscontroller.h` 与 `qml/QuitConfirmDialog.qml` 的两处范围外最小改动已在第 2 节说明；其余「不要改」文件均未触碰（`git status` 中 tests/ 下的其他改动来自 07b）。
 
 ## 6. 复现命令

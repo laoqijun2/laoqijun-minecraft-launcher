@@ -1,24 +1,24 @@
 # QML 全量重写：低占用基线与验收记录
 
-**状态（2026-12-25 19:06 +08:00，真实 KDE Wayland 会话）：** 基线测量已完成（工单 08「基线测量」）；新构建（QML 全量重写）数据全部标记为「待新构建测量」，由后续测量补齐。主题同步、同机下载对比等其余工单 08/09 内容不在本文件本次范围。
+**状态（2026-12-26）：** 基线测量（2026-12-25 19:06 +08:00，真实 KDE Wayland 会话）保留于 §1–§4；最终版本（QML 全量重写，`build-clean/app`，sha256 `06ad8fecbd2c0bf13b21c66a1e71bc37c4e27c5fa9c7a5ba8f23ab9b090c5df2`）的测量、关键修复、真实会话验证与测试结果见 §5「最终版本测量（2026-12-26）」。原文各处的「待新构建测量」占位已由 §5 补齐；未达标项与剩余限制见 §5.6（基线阶段局限见 §6）。
 
 > 本文件由测量代理 `baseline-metrics` 只读测量后新建；未修改产品代码，未重建或改动 `build-baseline/`，未运行 `scripts/check.sh`，未切换分支或提交。基线源码 = `48ec3cf` 干净工作树（基线二进制由主代理于 18:27 构建；测量时 `src`/`qml`/`tests`/`PKGBUILD` 的已跟踪文件相对 HEAD 无 diff，期间其他代理在工作树新增了未跟踪文件与测试，见「局限与风险」）。
 
-## 0. 结论摘要（基线）
+## 0. 结论摘要（基线 vs 最终）
 
 | 指标 | 基线实测（本会话） | 验收目标 | 新版本（QML 重写） |
 | --- | --- | --- | --- |
-| 空闲 RSS（Wayland，窗口就绪后 +5 s，3 次中位） | **224,504 KiB（219.2 MiB）** | 较基线降 ≥20% → ≤179,603 KiB（175.4 MiB） | 待新构建测量 |
-| 空闲 RSS（启动后固定 5 s，3 次中位） | **222,964 KiB（217.7 MiB）** | 较基线降 ≥20% → ≤178,371 KiB（174.2 MiB） | 待新构建测量 |
-| 空闲 RSS（6 次样本合并中位） | 223,946 KiB（218.7 MiB） | ≤179,157 KiB（175.0 MiB） | 待新构建测量 |
-| 冷启动首帧 `--measure-startup`（1 冷 + 6 共享，7 次中位） | **144.20 ms**；热稳态 9 次中位 141.49 ms；冷首次 206.86 ms | 不慢于基线：同口径 ≤144.20 ms（稳态 ≤141.49 ms）。旧文档 127.39 ms 另列于 3.3 | 待新构建测量 |
-| 正常启动首帧（QML 外壳，Wayland 首个内容 buffer attach，协议级代理） | **热态 351.3 ms 中位（n=5，326–480 ms）**；首次空缓存 2,234.6 / 3,445.1 ms（含同步源探测约 1.8 s） | 若新 `--measure-startup` 改为 QML 首帧：不慢于同口径（热 ~351 ms；首次 ~2.2–3.4 s），并单列源探测耗时 | 待新构建测量 |
-| 空闲 10 s CPU | **0.00%**（3 次 10 s 窗口均 0 ticks；另 50 s 连续 5 窗口 0 ticks；1 tick = 0.1%） | <1%（10 s 窗口 <10 ticks） | 待新构建测量 |
-| 线程 / 唤醒 / 子进程 | 稳态 23 线程（约 30 s 后 22）；无子进程；50 s 内 voluntary ctxt 0–1 次/10 s | 无持续动画定时器、无轮询（代码审查 + 日志/CPU 佐证）；未访问页面不实例化 | 待新构建测量 |
-| 依赖 | PKGBUILD `depends` 8 项；`ldd` 81 行、0 缺失；链接 `libQt6Widgets.so.6`；无 KF6 C++ 链接 | 不新增运行时依赖；删除 Qt6Widgets 链接为证据；`qt6-base` 不可拆分需说明 | 待新构建测量 |
-| 包体 | 二进制 4,088,616 B（3.90 MiB）；已有 v7 包 1,200,506 B（旧源构建，仅参考） | 不增加（须同构建方式对比） | 待新构建测量 |
-| 界面 / 结构 | QML 9 文件 1,047 行（8 个 .qml 1,035 行 + qrc 12 行）；Widgets 界面 4 个 cpp 共 6,151 行（含 4 个头文件共 6,823 行）；`src` 79 文件 35,590 行 | 删除 Widgets 界面层与经典首页；全部界面 QML | 待新构建测量 |
-| 测试 | `docs/spec-status.md`（2026-12-22，tip `1e40c2f`）：28 套件 610 通过 + 1 跳过；基线树静态：36 个 `tst_*.cpp`、`check.sh` 36 个 `run_suite`、618 个 `void X()` 测试槽（未运行） | 09 全量验证（`JOBS=2 ./scripts/check.sh`） | 待新构建测量 |
+| 空闲 RSS（Wayland，窗口就绪后 +5 s，3 次中位） | **224,504 KiB（219.2 MiB）** | 较基线降 ≥20% → ≤179,603 KiB（175.4 MiB） | 见 §5.1：硬件 230,384 KiB（较同口径重测基线 208,548 +10.5%，**未达**）；低占用 108,940 KiB（较 223,946 −51.4%，**达成**） |
+| 空闲 RSS（启动后固定 5 s，3 次中位） | **222,964 KiB（217.7 MiB）** | 较基线降 ≥20% → ≤178,371 KiB（174.2 MiB） | 最终不按固定 5 s 口径单列；统一采用温暖 HOME、就绪后 8 s 口径（硬件 230,384 / 低占用 108,940 KiB，见 §5.1） |
+| 空闲 RSS（6 次样本合并中位） | 223,946 KiB（218.7 MiB） | ≤179,157 KiB（175.0 MiB） | 见 §5.1：硬件 230,384 KiB（+2.9% vs 本行，未达）；低占用 108,940 KiB（−51.4%，达成） |
+| 冷启动首帧 `--measure-startup`（1 冷 + 6 共享，7 次中位） | **144.20 ms**；热稳态 9 次中位 141.49 ms；冷首次 206.86 ms | 不慢于基线：同口径 ≤144.20 ms（稳态 ≤141.49 ms）。旧文档 127.39 ms 另列于 3.3 | 新口径（QML 首帧 `frameSwapped`）：热态中位 345.23 ms、冷 646.68 ms；旧 144.20 ms 为 Widgets 首个 Paint，**不可直接对比**（见 §5.1/§5.2） |
+| 正常启动首帧（QML 外壳，Wayland 首个内容 buffer attach，协议级代理） | **热态 351.3 ms 中位（n=5，326–480 ms）**；首次空缓存 2,234.6 / 3,445.1 ms（含同步源探测约 1.8 s） | 若新 `--measure-startup` 改为 QML 首帧：不慢于同口径（热 ~351 ms；首次 ~2.2–3.4 s），并单列源探测耗时 | 热态 346.18 ms（−3.3%，**达成**）；冷启动 562.27 ms（−78.5%，**达成**）；源探测改为后台异步（约 1.7–4.3 s 完成），见 §5.1 |
+| 空闲 10 s CPU | **0.00%**（3 次 10 s 窗口均 0 ticks；另 50 s 连续 5 窗口 0 ticks；1 tick = 0.1%） | <1%（10 s 窗口 <10 ticks） | 0.00%（硬件与低占用均 0.00%；硬件 10 s ctxt 0），**达成** |
+| 线程 / 唤醒 / 子进程 | 稳态 23 线程（约 30 s 后 22）；无子进程；50 s 内 voluntary ctxt 0–1 次/10 s | 无持续动画定时器、无轮询（代码审查 + 日志/CPU 佐证）；未访问页面不实例化 | 硬件 25 线程 / 低占用 15 线程；空闲 10 s ctxt 0；退出无残留；页面按需加载，见 §5.1/§5.3 |
+| 依赖 | PKGBUILD `depends` 8 项；`ldd` 81 行、0 缺失；链接 `libQt6Widgets.so.6`；无 KF6 C++ 链接 | 不新增运行时依赖；删除 Qt6Widgets 链接为证据；`qt6-base` 不可拆分需说明 | 无 `libQt6Widgets`；`depends` 9 项（新增建议依赖 `qqc2-desktop-style`）；`ldd` Qt6 库 12 个（另加 `libqt6keychain.so.1`）；无 KF6 C++ 链接。见 §5.1 |
+| 包体 | 二进制 4,088,616 B（3.90 MiB）；已有 v7 包 1,200,506 B（旧源构建，仅参考） | 不增加（须同构建方式对比） | **未达**：4,724,816 B（+15.6%，not stripped）；未重打 PKGBUILD 包，同方式包体对比缺失 |
+| 界面 / 结构 | QML 9 文件 1,047 行（8 个 .qml 1,035 行 + qrc 12 行）；Widgets 界面 4 个 cpp 共 6,151 行（含 4 个头文件共 6,823 行）；`src` 79 文件 35,590 行 | 删除 Widgets 界面层与经典首页；全部界面 QML | **已达成**：QML 17 文件 6,825 行；Widgets 界面层已删除；`src` 93 文件 42,284 行 |
+| 测试 | `docs/spec-status.md`（2026-12-22，tip `1e40c2f`）：28 套件 610 通过 + 1 跳过；基线树静态：36 个 `tst_*.cpp`、`check.sh` 36 个 `run_suite`、618 个 `void X()` 测试槽（未运行） | 09 全量验证（`JOBS=2 ./scripts/check.sh`） | **已达成**：45 套件 **747 passed / 0 failed / 2 skipped**；`qmllint` 0 errors；`desktop-file-validate` 通过（见 §5.5） |
 
 **基线二进制**：`build-baseline/app/laoqijun-minecraft-launcher`，大小 4,088,616 B，mtime 2026-12-25 18:27:59 +08:00，SHA-256 `5c99ce77e009ec66ae9f83ef7824b5a12e5cc34d04dc495e70e55c203317156e`。
 
@@ -242,34 +242,93 @@ Wayland 会话 RSS（222–224 MiB）比 offscreen（82–84 MiB）高约 140 Mi
 
 | # | 指标 | 基线（本会话实测） | 验收目标 | 新版本（QML 重写） |
 | --- | --- | --- | --- | --- |
-| 1 | 空闲 RSS（Wayland，窗口就绪后 +5 s，3 次中位） | 224,504 KiB（219.2 MiB） | 降 ≥20%：≤179,603 KiB（175.4 MiB） | 待新构建测量 |
-| 1b | 空闲 RSS（启动后固定 5 s，3 次中位） | 222,964 KiB（217.7 MiB） | 降 ≥20%：≤178,371 KiB（174.2 MiB） | 待新构建测量 |
-| 1c | 空闲 RSS（6 次合并中位） | 223,946 KiB（218.7 MiB） | 降 ≥20%：≤179,157 KiB（175.0 MiB） | 待新构建测量 |
-| 2 | 首帧 `--measure-startup`（1 冷 + 6 共享，7 次中位） | 144.20 ms；热稳态 9 次 141.49 ms；冷 206.86 ms | 不慢于基线：同口径 ≤144.20 ms（稳态 ≤141.49 ms） | 待新构建测量 |
-| 2b | 正常启动首帧（QML 外壳，协议级代理） | 热 351.3 ms 中位（n=5）；首次空缓存 2,234.6 / 3,445.1 ms（含探测 ~1.8 s） | 若新 `--measure-startup` 改为 QML 首帧：不慢于同口径（热 ~351 ms；首次 ~2.2–3.4 s），并单列探测 | 待新构建测量 |
-| 3 | 空闲 10 s CPU | 0.00%（3×10 s + 50 s 连续均 0 ticks；1 tick=0.1%） | <1%（10 s <10 ticks） | 待新构建测量 |
-| 4 | 运行时依赖 | depends 8 项；ldd 81 行 0 缺失；含 `libQt6Widgets.so.6`；无 KF6 C++ | 不新增运行时依赖；删除 Qt6Widgets 链接为证；`qt6-base` 不可拆分需说明 | 待新构建测量 |
-| 5 | 包体 | 二进制 4,088,616 B（not stripped）；已有 v7 包 1,200,506 B（旧源，仅参考） | 不增加（同构建方式对比：二进制 ≤4,088,616 B；新包 ≤1,200,506 B 仅在与基线同方式重打包后可比） | 待新构建测量 |
-| 6 | 线程 / 唤醒 / 子进程 | 稳态 23 线程（~30 s 后 22）；无子进程；50 s 内 vol ctxt 0–1/10 s；无周期唤醒 | 无持续动画定时器、无轮询（代码审查 + 日志/CPU 佐证）；未访问页面不实例化 | 待新构建测量 |
-| 7 | 结构 | QML 9 文件 1,047 行；Widgets 界面 4 cpp 6,151 行（8 文件 6,823 行）；`src` 79 文件 35,590 行 | 删除 Widgets 界面层与经典首页；全部界面 QML | 待新构建测量 |
-| 8 | 测试 | spec-status（2026-12-22）：28 套件 610+1；基线树静态 36 套件 / 618 槽（未实跑） | 09 全量验证 | 待新构建测量 |
+| 1 | 空闲 RSS（Wayland，窗口就绪后 +5 s，3 次中位） | 224,504 KiB（219.2 MiB） | 降 ≥20%：≤179,603 KiB（175.4 MiB） | 见 §5.1：硬件 230,384 KiB（较同口径重测基线 208,548 +10.5%，**未达**）；低占用 108,940 KiB（较 223,946 −51.4%，**达成**） |
+| 1b | 空闲 RSS（启动后固定 5 s，3 次中位） | 222,964 KiB（217.7 MiB） | 降 ≥20%：≤178,371 KiB（174.2 MiB） | 最终未按固定 5 s 口径单列；统一采用温暖 HOME、就绪后 8 s 口径（硬件 230,384 / 低占用 108,940 KiB，见 §5.1） |
+| 1c | 空闲 RSS（6 次合并中位） | 223,946 KiB（218.7 MiB） | 降 ≥20%：≤179,157 KiB（175.0 MiB） | 见 §5.1：硬件 230,384 KiB（+2.9%，未达）；低占用 108,940 KiB（−51.4%，达成） |
+| 2 | 首帧 `--measure-startup`（1 冷 + 6 共享，7 次中位） | 144.20 ms；热稳态 9 次 141.49 ms；冷 206.86 ms | 不慢于基线：同口径 ≤144.20 ms（稳态 ≤141.49 ms） | 新口径（QML 首帧）：热态中位 345.23 ms、冷 646.68 ms；旧 144.20 ms 为 Widgets 首个 Paint，**不可直接对比**（见 §5.1） |
+| 2b | 正常启动首帧（QML 外壳，协议级代理） | 热 351.3 ms 中位（n=5）；首次空缓存 2,234.6 / 3,445.1 ms（含探测 ~1.8 s） | 若新 `--measure-startup` 改为 QML 首帧：不慢于同口径（热 ~351 ms；首次 ~2.2–3.4 s），并单列探测 | 热态 346.18 ms（−3.3%，**达成**）；冷启动 562.27 ms（−78.5%，**达成**）；源探测后台异步（约 1.7–4.3 s），见 §5.1 |
+| 3 | 空闲 10 s CPU | 0.00%（3×10 s + 50 s 连续均 0 ticks；1 tick=0.1%） | <1%（10 s <10 ticks） | 0.00%（硬件与低占用均 0.00%；硬件 10 s ctxt 0），**达成** |
+| 4 | 运行时依赖 | depends 8 项；ldd 81 行 0 缺失；含 `libQt6Widgets.so.6`；无 KF6 C++ | 不新增运行时依赖；删除 Qt6Widgets 链接为证；`qt6-base` 不可拆分需说明 | 无 `libQt6Widgets`；`depends` 9 项（新增建议依赖 `qqc2-desktop-style`，缺失时回退 Qt 默认）；Qt6 库 12 个（另加 keychain）；无 KF6 C++ 链接 |
+| 5 | 包体 | 二进制 4,088,616 B（not stripped）；已有 v7 包 1,200,506 B（旧源，仅参考） | 不增加（同构建方式对比：二进制 ≤4,088,616 B；新包 ≤1,200,506 B 仅在与基线同方式重打包后可比） | **未达**：4,724,816 B（+15.6%，not stripped）；未重打 PKGBUILD 包，同方式包体对比缺失 |
+| 6 | 线程 / 唤醒 / 子进程 | 稳态 23 线程（~30 s 后 22）；无子进程；50 s 内 vol ctxt 0–1/10 s；无周期唤醒 | 无持续动画定时器、无轮询（代码审查 + 日志/CPU 佐证）；未访问页面不实例化 | 硬件 25 线程 / 低占用 15 线程；空闲 10 s ctxt 0；退出无残留；页面按需加载 |
+| 7 | 结构 | QML 9 文件 1,047 行；Widgets 界面 4 cpp 6,151 行（8 文件 6,823 行）；`src` 79 文件 35,590 行 | 删除 Widgets 界面层与经典首页；全部界面 QML | **已达成**：QML 17 文件 6,825 行；Widgets 界面层已删除；`src` 93 文件 42,284 行 |
+| 8 | 测试 | spec-status（2026-12-22）：28 套件 610+1；基线树静态 36 套件 / 618 槽（未实跑） | 09 全量验证 | **已达成**：45 套件 747 passed / 0 failed / 2 skipped；`qmllint` 0 errors；`desktop-file-validate` 通过（见 §5.5） |
 
-**建议验收线**：RSS 取最严的 ≤178,371 KiB（174.2 MiB，按固定 5 s 口径 222,964 KiB × 0.8）；若新版本测得 178,371–179,603 KiB 之间，需同时说明所用基线口径（本次两种口径差 0.7%）。首帧建议以同口径 144.20 ms 为线，并同时记录「正常启动 QML 首帧」与是否仍含同步源探测；若新方案消除了 1.8 s 的启动探测阻塞，这本身是相对基线正常启动（首次 ~2.2–3.4 s）的显著改善，应单独列出。
+**建议验收线**：RSS 取最严的 ≤178,371 KiB（174.2 MiB，按固定 5 s 口径 222,964 KiB × 0.8）；若新版本测得 178,371–179,603 KiB 之间，需同时说明所用基线口径（本次两种口径差 0.7%）。首帧建议以同口径 144.20 ms 为线，并同时记录「正常启动 QML 首帧」与是否仍含同步源探测；若新方案消除了 1.8 s 的启动探测阻塞，这本身是相对基线正常启动（首次 ~2.2–3.4 s）的显著改善，应单独列出。（**最终口径更新**：§5 采用温暖 HOME、就绪后 8 s 的 RSS 口径与同口径重测基线 208,548 KiB；低占用目标线仍为 ≤179,157 KiB；首帧以 attach 代理同口径对照，`--measure-startup` 新口径单列，不与旧 144.20 ms 直接比较。）
 
-## 5. 新版本测量（待新构建测量）
+## 5. 最终版本测量（2026-12-26）
 
-> 以下全部为「待新构建测量」，本次未执行（尚无 QML 全量重写的新构建）。
+> 测量对象：`build-clean/app/laoqijun-minecraft-launcher`，4,724,816 B，sha256 `06ad8fecbd2c0bf13b21c66a1e71bc37c4e27c5fa9c7a5ba8f23ab9b090c5df2`（HEAD `2083cbc` 工作树；2026-12-26 00:29 构建，not stripped）。环境：真实 KDE Wayland 会话，Intel i5-9400（6 核）/15 GiB，Qt 6.12.1，同机同会话。基线二进制为 `build-baseline/app`（4,088,616 B）；空闲 RSS 在 2026-12-26 用同一方法重测基线，故同时列出重测值与基线证据页（§3.1）值。
+> 本节取代原文的「待新构建测量」占位；§1–§4 的基线数据保持 2026-12-25 记录原样。
 
-| 测量项 | 方法（与基线同机同会话） | 新版本结果 |
-| --- | --- | --- |
-| 空闲 RSS（Wayland，就绪后 +5 s，≥3 次） | 同 3.1：临时 `T_HOME` + `setup.json`；轮询 RSS≥200,000 KiB 视为就绪，再等 5 s 取 3 次；记录 VmRSS/VmHWM/Threads/Pss/子进程/loadavg | 待新构建测量 |
-| 空闲 CPU（10 s ×≥2 + 长窗口） | 同 3.2：`utime+stime` 差值、vol/nonvol ctxt 差值；HZ=100 | 待新构建测量 |
-| 首帧 `--measure-startup`（1 冷 + 6 共享，7 次） | 同 3.3 系列 A；须记录新构建的 `--measure-startup` 语义（是否改为 QML 首帧/控制器时点）与是否跳过源探测 | 待新构建测量 |
-| 正常启动首帧（QML 外壳，协议级代理） | 同 3.3：`WAYLAND_DEBUG=1` 首个内容 `attach` 相对 `S0`；另记录 `T_READY` 与探测耗时 | 待新构建测量 |
-| 包体/依赖 | 二进制 `ls -l`、`ldd`（确认无 Qt6Widgets）、`PKGBUILD depends`；若新版本用同方式重新打包则记录 `.pkg.tar.zst` 大小 | 待新构建测量 |
-| 动画/轮询/按需实例化 | 代码审查（无持续动画定时器、无轮询；页面按需实例化）+ 空闲 CPU/ctxt 佐证 | 待新构建测量 |
+### 5.1 最终数字对照表
 
-## 6. 局限与风险
+| 指标 | 基线 | 最终（QML 全量重写） | 目标 | 结论 |
+| --- | --- | --- | --- | --- |
+| 正常启动首帧：Wayland 首个 `wl_surface.attach`（热态，7 次中位；`scripts/measure-ui-rewrite.py attach`） | 358.05 ms（348.85–391.87，n=7） | **346.18 ms**（334.94–415.30，n=7；首跑冷缓存 414.81） | 不慢于基线（热态约 351 ms；同口径） | **达成**：−3.3%（约 −11.9 ms） |
+| 冷启动首帧：空缓存/新临时 HOME（attach 代理） | 2,619.13 ms（n=3，2446–4336） | **562.27 ms**（n=3，556.97–680.85） | 冷启动 ≤ 1 s 级；不再同步阻塞源探测 | **达成**：−78.5%（约 4.7×）；首次后台源探测约 1.7–4.3 s 完成，写 `mirror-probe.json` 并更新首选源 |
+| `--measure-startup`（QML 首帧 `frameSwapped`，新口径） | 无同口径；旧入口 144.20 ms 是 Widgets Home 首个 Paint，不可直接比 | 热态 7 次中位 **345.23 ms**（330.79–627.49；首跑冷缓存 627.49）；冷启动 2 次 631.38 / 661.98 ms（中位 646.68） | 记录新口径，不据此对旧 144.20 ms 断言快慢 | 新口径与 attach 热态方向一致；**不与旧口径直接比较** |
+| 空闲 RSS：硬件渲染（默认），温暖 HOME（探测缓存有效），就绪后 8 s 取样（3 次中位） | 同口径重测 **208,548 KiB**（206,452 / 208,548 / 208,648；Anon ~99,128；Threads 22）；基线证据页 6 次合并中位 223,946 KiB | **230,384 KiB**（229,688 / 230,384 / 233,664；Anon ~115,300；File ~109,000；Threads 25） | 硬件不劣于基线；低占用目标线 ≤179,157 KiB | **未达**：较同口径基线 +10.5%（+21.8 MiB）；较证据页 223,946 KiB 为 +2.9% |
+| 空闲 RSS：低占用模式（`render.json` `lowFootprint=true` → `QSGRendererInterface::Software`） | 默认 208,548 KiB；证据页 223,946 KiB；基线软件渲染对照（`QT_QUICK_BACKEND=software`）97,328 KiB | **108,940 KiB**（113,172 / 108,940 / 108,908；Anon ~34,800；Threads 15） | 硬件 RSS 不劣于基线；低占用目标线 ≤179,157 KiB | **达成**：较基线默认 −47.8%，较基线证据页 −51.4%；较基线软件对照 +11.9% |
+| 空闲 10 s CPU | 0.00%（0 ticks） | 硬件与低占用均 **0.00%**（硬件 10 s ctxt 0） | <1% | **达成** |
+| 线程 / 子进程 | 22–23 线程；无子进程 | 硬件 25 线程、低占用 15 线程；退出后无残留 | 无持续动画/轮询；未访问页面不实例化 | 线程数高于基线；空闲 CPU 与 ctxt 达标；退出无残留 |
+| 依赖 | `depends` 8 项；`ldd` 含 `libQt6Widgets.so.6`；无 KF6 C++ 链接 | `depends` 9 项（新增 `qqc2-desktop-style`）；`ldd` Qt6 库 12 个（`libQt6*`，另有 `libqt6keychain.so.1`）、**无 Widgets**；无 KF6 C++ 链接 | 不新增运行时依赖；删除 Qt6Widgets 链接为证 | Qt6Widgets 删除**达成**；新增建议依赖 `qqc2-desktop-style`（缺失时回退 Qt 默认，不阻断） |
+| 包体 | 二进制 4,088,616 B（not stripped）；已有 v7 包 1,200,506 B（旧源构建，仅参考） | **4,724,816 B**（not stripped；+636,200 B / +15.6%） | 不增加（同构建方式对比） | **未达**：二进制 +15.6%；未用同方式重打 PKGBUILD 包，包体对比缺失（建议后续同环境 makepkg 并比较 strip 后产物） |
+| 界面 / 结构 | QML 9 文件 1,047 行；Widgets 界面层 4 cpp 6,151 行；`src` 79 文件 35,590 行 | QML **17 文件 6,825 行**；Widgets 界面层已删除；`src` **93 文件 42,284 行** | 删除 Widgets 界面层与经典首页；全部界面 QML | **达成** |
+| 测试 | 2026-12-22：28 套件 610 通过 + 1 跳过；基线树静态 36 套件/618 槽 | **45 套件 747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包 1 项、`compat` 冻结缓存 1 项，均按设计跳过） | 09 全量验证 | **达成**（按 `scripts/check.sh` 同一命令行逐套件构建运行；见 5.5） |
+| 真实下载耗时（1.12.2 全新安装，含 Java 8） | 187.5 s 中位（n=3） | **75.1 s** 中位（n=3；69.6 / 123.2 / 75.1）；6 次 0 失败 | 显著下降；HMCL 同机对比可行时 | **约 2.5× 加速**；HMCL 未安装，**无同机对比**（见 `docs/evidence/download-engine-benchmark.md`） |
+
+### 5.2 方法与命令
+
+- **首帧（attach）**：`WAYLAND_DEBUG=1` 正常启动，取首个 `wl_surface.attach` 的 UTC 墙钟时间戳减启动前 UTC 墙钟（含 Qt 初始化、QML 外壳与首帧提交）。`python3 scripts/measure-ui-rewrite.py attach --bin build-clean/app/laoqijun-minecraft-launcher --runs 7`；冷启动加 `--cold`（每次新临时 HOME；基线 n=3、最终 n=3）。
+- **应用内首帧**：`--measure-startup` 打印首个 `frameSwapped`；`python3 scripts/measure-ui-rewrite.py startup --bin build-clean/app/laoqijun-minecraft-launcher --runs 7`（冷启动加 `--cold`）。旧口径 144.20 ms 是 Widgets Home 首个 Paint，不可与新口径直接比较。
+- **空闲 RSS/CPU**：`idle` 子命令使用临时 HOME（复制 `kdeglobals`、预置 `setup.json` completed=true），温暖 HOME 表示源探测缓存有效；启动后稳定 8 s 取 RSS，再间隔 10 s 读 `/proc/<pid>/stat` 得 CPU%。`python3 scripts/measure-ui-rewrite.py idle --bin build-clean/app/laoqijun-minecraft-launcher --runs 3`；低占用模式加 `--render software`（脚本写 `render.json` 的 `lowFootprint=true`）；下载页可选 `--page download --render hardware|software --runs 2`（约 45 s/组，本次未纳入主表）。
+- **真实会话验证入口**（仅验证用，正常启动不读取）：`--start-page <home|download|instances|mods|accounts|settings>`、`--screenshot <path>`（约 3.5 s 后 `grabWindow()` 抓 1040×720 PNG 并走确认退出）、`--verify-download <ms>`、`--verify-download-version <id>`、`--verify-install <ms>`（真实安装后到点取消并打印进度/断点/状态）、`--quit-after <ms>`。环境变量 `LAUNCHER_VERIFY_SIGNIN` 可在启动时发起一次引导登录，用于验证登录等待中退出。
+- 测量脚本只依赖 Python 标准库，不修改真实 HOME/XDG 配置；临时 HOME 建在 `/tmp`。最终测量期间工作区无其他代理并行构建/测试；基线阶段有并行负载（见 §6）。
+
+### 5.3 关键修复与 CPU 诊断
+
+1. **空闲 CPU 100–280%**：`qml/dialogs/ImportDialog.qml` 的 `BusyIndicator` 原为 `running: visible`，而 `visible` 绑定到自身导致恒为 true，导入空闲时仍持续动画。改为 `running: parent.visible` 后首页/实例页/下载页空闲 CPU 回落到 0–1%（`tst_qmlpages`/`tst_qmlshell` 回归）。
+2. **KDE 下 `org.kde.breeze` 风格持续重绘**：Qt 6.12 在 KDE 桌面默认启用 `org.kde.breeze` QQC2 风格，空闲持续重绘（CPU >100%）。`src/main.cpp` 在未显式设置 `QT_QUICK_CONTROLS_STYLE` 且安装 `org.kde.desktop` 时设 `QT_QUICK_CONTROLS_STYLE=org.kde.desktop`（与 KDE 应用一致；玩家显式环境变量仍优先）。修复后空闲 CPU 0–1%，RSS 也略低。
+3. **ImportDialog 懒加载**：首页/实例页的导入对话框改为 `Loader` 按需加载，首帧由 393 ms 降到 346 ms（同轮测量）。
+4. **`--measure-startup` 不退出**：改用 `QGuiApplication` 后 `QTimer::singleShot(0, &app, quit)` 不再退出；改为 `QMetaObject::invokeMethod(..., QCoreApplication::exit(0), Qt::QueuedConnection)`，入口恢复可用并输出 QML 首帧。
+5. **小文件取消续传缺陷**：`src/download.cpp` 把单连接断点误判为分块区间，取消后重新安装可能误用断点；已修正并补断言（`tst_download`/`tst_chunked` 等回归）。
+
+### 5.4 真实 KDE Wayland 会话验证与截图
+
+- **6 页截图**（真实 Wayland `grabWindow()`，1040×720，暗色 Breeze 配色，高亮 `#3DAEE9`）：`docs/evidence/screenshots/home-final.png`、`download-final.png`、`settings-final.png`、`accounts-final.png`、`instances-final.png`、`mods-final.png`（均随 `2083cbc` 提交）。另有本地浅色外观截图 `settings-light-final.png`（当前未跟踪，未随提交）。
+- **下载页**：真实官方清单加载 936 个版本；选中 1.20.1 后预览版本信息、加载器/OptiFine 与安装清单。
+- **真实安装 1.20.1 → 5 s 取消**（隔离 HOME）：`progress value=0.071`、`files=55/3632`、`bytes=19,306,050`、`inFlight=32,798,924`、来源 `官方源 53 / 复用 2`；取消后 `state=cancelled`、摘要「已取消，可续传」、`partExists=1`、`partBytes=23,028,853`；`aboutToQuit` 于 6,344.78 ms 触发。**未跑到安装完成**（见 5.6）。
+- **空闲退出**（`--quit-after 1000`，隔离 HOME）：`requestClose 1252.39 ms → confirmClose 1256.19 ms → aboutToQuit 1297.35 ms → confirmClose returned 1319.52 ms`，确认退出后无残留进程。登录等待中退出（`LAUNCHER_VERIFY_SIGNIN=1`）与 `--quit-after 0` 的真实进程验证见 `docs/evidence/quit-validation.md` 与 `tst_quit`（16 用例）；本轮真实会话未复测游戏运行中关闭（`detach` 由 `tst_quit` 覆盖）。
+- **启动冒烟**：offscreen 与真实会话 6 页（home/download/instances/mods/accounts/settings）均 0 QML 错误；`--start-page` + `--screenshot` 逐页取证。
+
+### 5.5 自动化测试与静态检查
+
+- **45 套件：747 passed / 0 failed / 2 skipped**。按 `scripts/check.sh` 的同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量；未在一次 `./scripts/check.sh` 调用内完成）。2 项跳过：`importzip` 的 `realExperimentalZipRun`（需真实实验版包）与 `compat` 冻结缓存 1 项，均按设计跳过。复核：本轮重新运行 23 个套件（385 passed / 1 skipped），另 22 个套件读取 `build-clean/<suite>/test.log`（2026-12-25 22:59–23:21；362 passed / 1 skipped），合计 747 passed / 0 failed / 2 skipped。套件清单与 `scripts/check.sh` 的 45 个 `run_suite` 一致（`ui`、`homecontroller` 已删除）。
+- **新增/迁移关键套件**：`quit` 16、`downloadengine` 18、`versionmodel` 13、`downloadcontroller` 20、`instancescontroller` 13、`importcontroller` 12、`instancesqml` 4、`accountscontroller` 21、`settingscontroller` 16、`modscontroller` 13、`qmlpages` 7、`qmlshell` 10。
+- **`qmllint`**（`/usr/lib/qt6/bin/qmllint`，17 个 QML 文件）：0 errors、147 warnings（`unqualified access`、块作用域 `var` 提升等，非阻断；本轮复核计数，此前记录为 143）。
+- **`desktop-file-validate org.laoqijun2.local-launcher.desktop`**：通过（exit 0）。
+- **`tools/cli.pro`**：`build-clean/cli/launcher-cli` 存在（07 阶段构建通过）；本轮未重新构建 CLI。
+
+### 5.6 已知限制与未达标项
+
+- **硬件渲染空闲 RSS 未达「不劣于基线」**：230,384 KiB vs 同口径基线 208,548 KiB（+10.5%）；较基线证据页 223,946 KiB 高 2.9%。未做受控归因实验；基线补充实验显示约 130 MiB 来自 Wayland/EGL/OpenGL 硬件渲染路径（`QT_QUICK_BACKEND=software` 时 94.2 MiB），预计硬件路径与 QML 场景/模型体量都有贡献，需后续用 Pss/GPU 拆分验证。低占用模式（软件渲染）108,940 KiB（约 106.4 MiB）已达成 ≤179,157 KiB 目标线；略高于工单正文示例「约 ≤100 MiB」，但满足 −20% 验收线。
+- **二进制体积未达「包体不增加」**：4,724,816 B，较基线 4,088,616 B +15.6%（均 not stripped）。未重打 PKGBUILD 包，缺同构建方式 `.pkg.tar.zst` 对比；建议后续同环境 makepkg 并比较 strip 后产物，再评估拆分/裁剪。
+- **1.20.1 真实 UI 全量安装到完成未跑**：真实会话只验证「启动安装 + 5 s 取消 + 断点保留」；完整安装耗时来自 CLI 基准的 1.12.2（1,329 文件 / 172.2 MB，含 Java 8）。1.20.1 文件数约 2.7 倍，收益方向预期一致但倍数未测。
+- **HMCL 同机对比缺失**：环境中未安装 HMCL（`command -v hmcl` 与 `~` 下按名搜索均无结果），无法给出同机同网络 1.12.2/1.20.1 对照。
+- **本轮未做 Windows/macOS 交叉编译**：当前环境无 llvm-mingw / Qt 目标包；`scripts/cross-build-windows.sh --fetch` 可在具备工具链时执行。沿用 2026-12-22 约定：非本机平台只做编译验证、不做运行测试；本轮未重新执行，故不声称通过。
+- **真实微软登录 / KWallet 路径未联测**：登录实现与凭据保护由 `tst_auth`/`tst_accounts*`/`tst_mirror_auth` 的可控响应覆盖；真实账号、白名单与 KWallet 联测仍待授权测试账号环境。
+- **模组 / 整合包 / 资源包 / 光影包下载仅预留入口**：下载页提供「即将提供」占位，未实现实际下载；模组页只做 Fabric API 等前置库补齐，不含通用模组浏览/安装。
+- **愚人节名单 `26w14a` 待人工复核**：`VersionClassifier` 静态名单含 `26w14a`（来源与更新方法见 `src/versiontypes.cpp` 注释与工单 03）；是否确为愚人节版本需人工核对官方发布说明。
+- **账号页「登录失败可复制诊断」未提供**：登录失败原因/恢复建议在账号页展示；可复制的脱敏诊断仅覆盖启动/就绪失败（`InstancesController::copyDiagnosticsToClipboard()`），见 `docs/evidence/widgets-removal-test-migration.md` 遗留缺口。
+- **未在一次 `./scripts/check.sh` 调用内完成全量验证**：45 套件按同一命令行分批判量执行（见 5.5），套件与断言全部通过；建议在无工具时长限制的环境补跑一次整脚本留档。
+- **`--measure-startup` 的 144.20 ms 旧口径不可直接对比**：旧入口跳过 QML 外壳与源探测，只测 Widgets Home 首个 Paint；新入口测 QML 首个 `frameSwapped`。本报告并列两口径，不据此断言快慢。
+- **`--measure-restore` 已随工单 07 删除**；批 1 证据 `docs/evidence/qml-rewrite-shell-download-validation.md` 中的相关入口与单样本数字为历史记录，最终口径以本文件 §5 为准。
+- **外观覆盖（浅色/深色）对 QML/Kirigami 配色不生效（沿自上一版）**：`appearance=light` 时 `kde_theme::applyAppearanceOverride` 会设置 Qt 调色板与 `styleHints()->colorScheme()`，但 Kirigami 在 KDE 会话下继续读取系统配色；实测 `docs/evidence/screenshots/settings-light-final.png` 仍为暗色（仅用于记录该限制）。跟随 KDE 系统明暗（默认 `system`）正常；强制浅色/深色需后续在 QML 层覆盖 `Kirigami.Theme` 语义色或改用系统设置。
+- **下载页空闲 RSS（最终构建实测，未列入主表）**：硬件渲染 250,160 / 251,808 KiB（30 线程，CPU 0%）；软件渲染 118,760 / 123,028 KiB（16 线程，CPU 0%）。高于首页约 10–20 MiB（版本列表/详情/对话框模型与场景）。
+
+
+## 6. 基线阶段局限与风险（2026-12-25；最终口径见 §5.6）
 
 - **测量条件非独占**：期间有其他代理并行构建/测试（工作树出现 `build-dl/`、未跟踪 `src/versionlistmodel.*`、`versiontypes.*`，测试文件被改动），`loadavg` 2.4–7.5，早期一度 10.15；同一二进制不同时点首帧相差约 15 ms、RSS 相差约 2.3 MiB。旧记录 127.39 ms 与本会话 141.49 ms 的差异不能全部归因于代码。
 - **样本量小**：RSS 每口径 n=3（另有 1 次长跑、2 次 offscreen）；CPU 3×10 s + 50 s；`--measure-startup` 7 次 + 8 次；QML 首帧代理热态 n=5（1 次异常无 attach，已排除）。只用于判断量级与有无阻塞，不构成统计置信区间。

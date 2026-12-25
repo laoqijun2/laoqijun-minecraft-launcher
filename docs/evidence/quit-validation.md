@@ -1,5 +1,7 @@
 # 关闭确认与优雅退出验证记录（工单 01）
 
+> **历史证据说明（2026-12-26）**：本文记录工单 01 当时的实现与验证；其中经典 Home 窗口、`classicWindowVisible`、`--measure-restore` 等已随工单 07 删除，`tst_mirror_auth` 的 4 passed / 1 failed 为当时并行改动期间的中间状态（最终 5 passed，0 failed）。最终口径见 `docs/evidence/qml-rewrite-validation.md` §5 与 `docs/evidence/widgets-removal.md`。
+
 日期：2026-12-25；分支：`integration/qml-rewrite`；实现代理：quit-fix。
 环境：Linux / KDE Wayland（`XDG_SESSION_TYPE=wayland`、`WAYLAND_DISPLAY=wayland-1`、`DISPLAY=:0`），Qt 6.12.1，6 逻辑核。
 构建目录（独占，未使用共享 `build/`）：`build-quit/app`（应用）、`build-quit/<suite>`（测试）；make 使用 `-j2`。

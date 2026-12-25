@@ -251,6 +251,8 @@ QT_QPA_PLATFORM=offscreen build-tests/<suite>/tst_<suite> -silent
 
 （QTest 的 Totals 计入 `initTestCase`/`cleanupTestCase`，如 `tst_mirror_auth` 3 个用例显示 5 passed；上表为实际输出。）
 
+**最终全量结果（2026-12-26，工单 09，HEAD `2083cbc`）**：`scripts/check.sh` 的 45 个 `run_suite` 对应 **45 套件 747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包 1 项、`compat` 冻结缓存 1 项，按设计跳过）。本轮复核重跑 23 个套件（385 passed / 1 skipped），另 22 个套件读取 `build-clean/<suite>/test.log`（362 passed / 1 skipped）；按同一命令行逐套件构建运行（未在一次 `./scripts/check.sh` 调用内完成）。其中 `tst_qmlshell` 10 passed、`tst_quit` 16 passed 复核通过；两者已改用 `QGuiApplication`，并删除经典窗口指针、`setClassicWindow`、`showClassic/hideClassic/classicWindowVisible` 与 `openClassicButton` 点击断言，保留导航/按需加载/占位重试/关闭确认/取消/登录等待取消等行为断言（见上「`tst_qmlshell.cpp`」「`tst_quit.cpp`」）。`tst_homecontroller` 已删除（4 用例迁至 `tst_instancescontroller`/`tst_accountscontroller`/`tst_quit`）；`tests/` 下不再有 `ui.pro`、`homecontroller.pro` 与 `tst_home.cpp`。最终口径见 `docs/evidence/qml-rewrite-validation.md` §5.5，Widgets 删除与最终二进制见 `docs/evidence/widgets-removal.md`。
+
 依赖核对：
 - `grep -n 'widgets\|home\.cpp\|home\.h\|catalogdialog\|moddialog\|homecontroller' tests/*.pro`：无输出。
 - `grep -l 'home\.cpp\|catalogdialog\|moddialog\|homecontroller' build-tests/*/Makefile`：无输出（12 个套件均不链接旧 Widgets 界面源码）。
