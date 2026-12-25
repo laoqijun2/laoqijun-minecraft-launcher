@@ -45,6 +45,10 @@ public:
     // 添加并选中：玩家确认使用某个身份时调用，重启后首页恢复这个选择。
     OfflineAccount remember(const QString &name, QString *error = nullptr);
 
+    // 删除一个已保存的离线账号（供账号设置页使用）。被删除的账号正是上次选择时，
+    // 选择一并清空；其余账号与选择保持不变。未知身份返回 false 并说明原因。
+    bool remove(const QString &uuid, QString *error = nullptr);
+
 private:
     bool write(QString *error = nullptr) const;
     int indexOf(const QString &uuid) const;

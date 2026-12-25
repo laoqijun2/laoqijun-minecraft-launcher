@@ -159,3 +159,22 @@ OfflineAccount AccountStore::remember(const QString &name, QString *error)
     if (!select(account.uuid, error)) return {};
     return account;
 }
+
+bool AccountStore::remove(const QString &uuid, QString *error)
+{
+    const auto index = indexOf(uuid);
+    if (index < 0) {
+        assignError(error, QStringLiteral("没有保存过这个离线账号"));
+        return false;
+    }
+    const auto removed = items.at(index);
+    const bool wasChosen = chosen == uuid;
+    items.removeAt(index);
+    if (wasChosen) chosen.clear();
+    if (!write(error)) {
+        items.insert(index, removed);
+        if (wasChosen) chosen = uuid;
+        return false;
+    }
+    return true;
+}

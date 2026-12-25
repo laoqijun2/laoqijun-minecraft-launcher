@@ -150,6 +150,10 @@ AuthHttp authHttpFetch();
 AuthBrowser authSystemBrowser();
 AuthCallbackFactory authLoopbackCallback();
 
+// 真实网络取数在等待响应期间可读取当前线程正在进行的微软登录的取消标志：置位时中止
+// 在途请求，使取消/退出不必等网络超时。测试注入的取数实现可忽略；无线程内登录时为空。
+const std::atomic_bool *currentAuthCancelFlag();
+
 // 微软登录的应用接口：界面在后台线程调用 signIn()，界面测试和自动化测试直接调用它。
 class MicrosoftAuth {
 public:

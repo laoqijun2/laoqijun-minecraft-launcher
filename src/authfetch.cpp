@@ -139,6 +139,12 @@ AuthHttp authHttpFetch()
             response->error = QStringLiteral("登录地址无效");
             return false;
         }
+        // 登录已被取消/启动器正在退出时不再发出新请求。
+        const std::atomic_bool *cancelFlag = currentAuthCancelFlag();
+        if (cancelFlag && cancelFlag->load()) {
+            response->error = QStringLiteral("已取消登录");
+            return false;
+        }
         QNetworkAccessManager network;
         applyLauncherProxy(proxy, &network);
         QUrl current = request.url;
@@ -160,6 +166,13 @@ AuthHttp authHttpFetch()
             guard.setSingleShot(true);
             QObject::connect(&guard, &QTimer::timeout, reply, &QNetworkReply::abort);
             guard.start(httpTimeoutMs);
+            // 取消立即生效：登录取消或退出时中止在途请求，不必等 30 秒超时。
+            QTimer cancelPoll;
+            cancelPoll.setInterval(cancelPollMs);
+            QObject::connect(&cancelPoll, &QTimer::timeout, &loop, [cancelFlag, reply] {
+                if (cancelFlag && cancelFlag->load()) reply->abort();
+            });
+            cancelPoll.start();
             if (!reply->isFinished()) loop.exec();
 
             const auto bytes = reply->readAll();

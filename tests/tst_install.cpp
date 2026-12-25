@@ -1,6 +1,7 @@
 #include "install.h"
 
 #include "download.h"
+#include "downloadsupport.h"
 #include "forgeinstall.h"
 #include "instances.h"
 #include "neoforgeinstall.h"
@@ -19,9 +20,12 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QSharedPointer>
 #include <QSysInfo>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QtTest>
 #include <zlib.h>
 
@@ -164,14 +168,43 @@ public:
     mutable QStringList jsonUrls;
     mutable int jsonRequests = 0;
     mutable int downloadRequests = 0;
+    // 并发与时序观测：默认 0 延迟不影响既有用例；用于验证元数据并行与 Java/游戏重叠。
+    int jsonDelayMs = 0;
+    mutable int jsonInFlight = 0;
+    mutable int jsonMaxInFlight = 0;
+    int downloadDelayMs = 0;
+    mutable int downloadInFlight = 0;
+    mutable int downloadMaxInFlight = 0;
+    mutable int gameDownloadInFlight = 0;
+    mutable int javaDownloadInFlight = 0;
+    mutable int maxOverlappedGameAndJava = 0;
     QStringList failed;
 
     CatalogFetch catalogFetch() const
     {
         return [this](const QUrl &url, QByteArray *body, QString *error) {
+            {
+                QMutexLocker lock(mutex.data());
+                ++jsonRequests;
+                ++jsonInFlight;
+                jsonMaxInFlight = qMax(jsonMaxInFlight, jsonInFlight);
+                jsonUrls << url.toString();
+            }
+            const auto leave = qScopeGuard([this] {
+                QMutexLocker lock(mutex.data());
+                --jsonInFlight;
+            });
+            if (jsonDelayMs > 0) {
+                const auto cancel = currentMetadataCancel();
+                for (int waited = 0; waited < jsonDelayMs; waited += 5) {
+                    if (cancel && cancel->isCancelled()) {
+                        *error = QStringLiteral("已取消");
+                        return false;
+                    }
+                    QThread::msleep(static_cast<unsigned long>(qMin(5, jsonDelayMs - waited)));
+                }
+            }
             QMutexLocker lock(mutex.data());
-            ++jsonRequests;
-            jsonUrls << url.toString();
             if (!bodies.contains(url.toString())) {
                 *error = QStringLiteral("HTTP 404：%1").arg(url.toString());
                 return false;
@@ -186,11 +219,44 @@ public:
         return [this](const QUrl &url, const DownloadResume &resume, DownloadResponse *response,
                       QString *error) {
             const auto key = url.toString();
+            const bool javaUrl = key.contains(QStringLiteral("objects/java"))
+                || key.contains(QStringLiteral("objects/release"));
+            // 运行时清单取数同样走 DownloadFetch：不计入慢速文件下载延迟。
+            const bool metadataFetch = key.contains(QStringLiteral("manifest.json"))
+                || key.contains(QStringLiteral("/products/java-runtime/"));
+            {
+                QMutexLocker lock(mutex.data());
+                ++downloadRequests;
+                ++downloadInFlight;
+                downloadMaxInFlight = qMax(downloadMaxInFlight, downloadInFlight);
+                if (javaUrl) ++javaDownloadInFlight;
+                else ++gameDownloadInFlight;
+                if (gameDownloadInFlight > 0 && javaDownloadInFlight > 0)
+                    maxOverlappedGameAndJava = qMax(maxOverlappedGameAndJava,
+                                                    qMin(gameDownloadInFlight,
+                                                         javaDownloadInFlight));
+                downloadUrls << key;
+                ++downloadAttempts[key];
+                downloadResumes.append(resume);
+            }
+            const auto leave = qScopeGuard([this, javaUrl] {
+                QMutexLocker lock(mutex.data());
+                --downloadInFlight;
+                if (javaUrl) --javaDownloadInFlight;
+                else --gameDownloadInFlight;
+            });
+            // 可取消的延迟：取消令牌置位后 5 ms 内中止，模拟真实取数 abort 在途请求。
+            if (downloadDelayMs > 0 && !metadataFetch) {
+                for (int waited = 0; waited < downloadDelayMs; waited += 5) {
+                    if (resume.cancel && resume.cancel->isCancelled()) {
+                        *error = QStringLiteral("已取消");
+                        response->cancelled = true;
+                        return false;
+                    }
+                    QThread::msleep(static_cast<unsigned long>(qMin(5, downloadDelayMs - waited)));
+                }
+            }
             QMutexLocker lock(mutex.data());
-            ++downloadRequests;
-            downloadUrls << key;
-            ++downloadAttempts[key];
-            downloadResumes.append(resume);
             const int failures = downloadFailTimes.value(key);
             if (failures > 0) {
                 downloadFailTimes[key] = failures - 1;
@@ -1861,6 +1927,97 @@ private slots:
             checkLocalGame(supplied.versionDirectory, sample.temp.filePath("system-jdk"))
                 .result();
         QVERIFY2(readiness.ready(), qPrintable(readiness.issues.join('\n')));
+    }
+
+    // 工单 02：版本描述（缓存缺失）与 Java 运行时清单无依赖，真实安装路径用同一批次并行取回。
+    void metadataPrefetchRunsVersionAndJavaManifestConcurrently()
+    {
+        Sample sample;
+        sample.network.jsonDelayMs = 60;
+        const auto result = run(sample.request(true));
+        QVERIFY2(result.ok, qPrintable(result.error + '\n' + result.failures.join('\n')));
+        QVERIFY2(sample.network.jsonUrls.contains(sample.version.url.toString()),
+                 qPrintable(sample.network.jsonUrls.join('\n')));
+        QVERIFY2(sample.network.jsonUrls.contains(javaRuntimesUrl()),
+                 qPrintable(sample.network.jsonUrls.join('\n')));
+        QVERIFY2(sample.network.jsonMaxInFlight >= 2,
+                 qPrintable(QString("jsonMaxInFlight=%1").arg(sample.network.jsonMaxInFlight)));
+    }
+
+    // 工单 02：Java 运行时下载与游戏文件下载在安装阶段重叠执行，不再严格串行。
+    void javaRuntimeDownloadOverlapsWithGameFiles()
+    {
+        Sample sample;
+        // 每个请求延迟 120 ms：游戏文件与 Java 下载都有足够长的窗口重叠。
+        sample.network.downloadDelayMs = 120;
+        const auto result = run(sample.request(true));
+        QVERIFY2(result.ok, qPrintable(result.error + '\n' + result.failures.join('\n')));
+        QVERIFY(result.javaDownloaded);
+        QVERIFY2(sample.network.maxOverlappedGameAndJava >= 1,
+                 qPrintable(QString("maxOverlappedGameAndJava=%1")
+                                .arg(sample.network.maxOverlappedGameAndJava)));
+        QCOMPARE(sample.network.downloadInFlight, 0);
+        QVERIFY(sample.network.downloadMaxInFlight <= 32);
+    }
+
+    // 工单 02：下载中取消 → 尽快返回 cancelled=true、不视为失败、无残余在途请求，
+    // 已完成文件保留，再次安装（新令牌）可续传完成。
+    void cancellationDuringDownloadReturnsCancelledAndKeepsResumableState()
+    {
+        Sample sample;
+        sample.network.downloadDelayMs = 30;
+        InstallRequest request = sample.request(true);
+        DownloadCancelPtr token = std::make_shared<DownloadCancel>();
+        request.cancel = token;
+        QElapsedTimer timer;
+        timer.start();
+        QFuture<InstallResult> future = installVersion(request);
+        for (int i = 0; i < 400 && sample.network.downloadRequests == 0; ++i) QThread::msleep(5);
+        QVERIFY2(sample.network.downloadRequests > 0, "安装应已进入下载阶段");
+        token->cancel();
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 5000);
+        const auto cancelled = future.result();
+        QVERIFY2(cancelled.cancelled, qPrintable(cancelled.error));
+        QVERIFY(!cancelled.ok);
+        QCOMPARE(cancelled.error, QString("已取消"));
+        QVERIFY(cancelled.failures.isEmpty());
+        QVERIFY(cancelled.recoveryActions.isEmpty());
+        QVERIFY2(timer.elapsed() < 4000, qPrintable(QString("cancel took %1 ms").arg(timer.elapsed())));
+        // 取消返回时后台 Java 线程与在途下载都已收尾；未完成的客户端没有被当成已安装。
+        QCOMPARE(sample.network.downloadInFlight, 0);
+        QVERIFY(!QFileInfo::exists(managedFile(sample, "versions/1.20.1/1.20.1.jar")));
+
+        // 再次安装：新令牌不取消，已完成的幂等写入与下载可继续完成。
+        const auto second = run(sample.request(true));
+        QVERIFY2(second.ok, qPrintable(second.error + '\n' + second.failures.join('\n')));
+        QVERIFY(!second.cancelled);
+        QVERIFY(QFileInfo::exists(managedFile(sample, "versions/1.20.1/1.20.1.jar")));
+        QCOMPARE(sample.network.downloadInFlight, 0);
+    }
+
+    // 工单 02：元数据阶段取消 → 立即中止在途取数并返回已取消，不误报缺项/锁定 gating。
+    void cancellationDuringMetadataReturnsCancelledWithoutGating()
+    {
+        Sample sample;
+        sample.network.jsonDelayMs = 200;
+        InstallRequest request = sample.request(true);
+        DownloadCancelPtr token = std::make_shared<DownloadCancel>();
+        request.cancel = token;
+        QElapsedTimer timer;
+        timer.start();
+        QFuture<InstallResult> future = installVersion(request);
+        QThread::msleep(40);
+        token->cancel();
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 4000);
+        const auto result = future.result();
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("cancel took %1 ms").arg(timer.elapsed())));
+        QVERIFY(result.cancelled);
+        QVERIFY(!result.ok);
+        QVERIFY(!result.gated);
+        QCOMPARE(result.error, QString("已取消"));
+        QCOMPARE(result.downloaded, 0);
+        QCOMPARE(sample.network.downloadRequests, 0);
+        QVERIFY(!QFileInfo::exists(managedFile(sample, "versions/1.20.1/1.20.1.json")));
     }
 };
 

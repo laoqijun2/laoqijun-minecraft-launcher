@@ -11,8 +11,28 @@
 #include <QTimer>
 #include <algorithm>
 
-namespace {
-} // namespace
+QNetworkAccessManager *sharedNetworkManager(const LauncherProxyConfig &config)
+{
+    struct Slot {
+        QNetworkAccessManager *manager = nullptr;
+        QString key;
+        ~Slot() { delete manager; }
+    };
+    static thread_local Slot slot;
+    const QString key = QString::number(static_cast<int>(config.mode)) + QLatin1Char('|')
+        + config.host + QLatin1Char('|') + QString::number(config.port) + QLatin1Char('|')
+        + config.user + QLatin1Char('|') + config.密码;
+    if (!slot.manager) {
+        slot.manager = new QNetworkAccessManager;
+        applyLauncherProxy(config, slot.manager);
+        slot.key = key;
+    } else if (slot.key != key) {
+        applyLauncherProxy(config, slot.manager);
+        slot.manager->clearConnectionCache();
+        slot.key = key;
+    }
+    return slot.manager;
+}
 
 QNetworkProxy LauncherProxyConfig::toNetworkProxy() const
 {
@@ -100,8 +120,8 @@ QVector<MirrorProbeResult> probeMirrorSources(int timeoutMs)
          QUrl(QStringLiteral("https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json"))},
     };
     const int timeout = timeoutMs > 0 ? timeoutMs : kDefaultProbeTimeoutMs;
-    QNetworkAccessManager manager;
-    applyLauncherProxy(effectiveProxyConfig(), &manager);
+    // 与文件下载/元数据取数共用线程局部 QNAM：探测复用已有连接，不再每次新建。
+    QNetworkAccessManager *manager = sharedNetworkManager(effectiveProxyConfig());
 
     QVector<MirrorProbeResult> results;
     for (const auto &target : targets) {
@@ -117,7 +137,7 @@ QVector<MirrorProbeResult> probeMirrorSources(int timeoutMs)
                               QByteArrayLiteral("qt-minecraft-launcher/0.1"));
             request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                                  QNetworkRequest::ManualRedirectPolicy);
-            auto *reply = manager.get(request);
+            auto *reply = manager->get(request);
             QByteArray received;
             bool enough = false;
             QEventLoop loop;

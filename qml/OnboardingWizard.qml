@@ -3,6 +3,8 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 
+// 首次运行向导（全 QML）：步骤页面位于 qml/onboarding/（与主界面下载页 pages/DownloadPage.qml 分开）。
+// 由 Main.qml 在 onboardingNeeded 时全窗口呈现；controller 绑定上下文属性 launcher。
 Kirigami.ScrollablePage {
     id: root
 
@@ -18,13 +20,13 @@ Kirigami.ScrollablePage {
     readonly property var steps: {
         var list = [];
         if (root.includeJava)
-            list.push({ title: "Java 运行时", page: "pages/JavaPage.qml" });
+            list.push({ title: "Java 运行时", page: "onboarding/JavaPage.qml" });
         if (root.includeAppearance)
-        list.push({ title: "外观", page: "pages/AppearancePage.qml" });
+        list.push({ title: "外观", page: "onboarding/AppearancePage.qml" });
         if (root.includeDownload)
-        list.push({ title: "下载源与代理", page: "pages/DownloadPage.qml" });
-        list.push({ title: "微软账号", page: "pages/LoginPage.qml" });
-        list.push({ title: "完成", page: "pages/FinishPage.qml" });
+        list.push({ title: "下载源与代理", page: "onboarding/DownloadPage.qml" });
+        list.push({ title: "微软账号", page: "onboarding/LoginPage.qml" });
+        list.push({ title: "完成", page: "onboarding/FinishPage.qml" });
         return list;
     }
     readonly property int stepCount: steps.length

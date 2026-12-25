@@ -2,6 +2,7 @@
 
 #include "gameruntime.h"
 #include "legacy.h"
+#include "downloadsupport.h"
 #include "optifineinstall.h"
 #include "optifinemeta.h"
 #include "versionmeta.h"
@@ -123,6 +124,38 @@ QString metadataSwitchNote(const DownloadSourcePolicy &policy, DownloadSource ac
         .arg(category, downloadSourceName(actual), downloadSourceName(policy.preferred));
 }
 
+// 把元数据取数的锁定 gating 结果映射成安装暂停信息（供并行预取与单项取数共用）。
+InstallGate gateFromMetadata(const DownloadMetadata &meta)
+{
+    InstallGate gate;
+    gate.active = meta.gated;
+    gate.category = meta.category;
+    gate.locked = meta.preferred;
+    gate.alternative = meta.preferred == DownloadSource::Official ? DownloadSource::BmclApi
+                                                                    : DownloadSource::Official;
+    gate.attemptedUrl = meta.attemptedUrl;
+    gate.error = meta.error;
+    gate.recovery = meta.recovery;
+    return gate;
+}
+
+// Java 运行时准备的结果：可在游戏文件下载期间由后台线程执行，下载完成后合并回
+// InstallResult，避免 Java 与游戏文件串行等待。
+struct JavaPrepOutcome {
+    QString error;  // 非空表示 Java 未就绪；空表示已就绪或无需准备
+    bool cancelled = false;
+    bool gated = false;
+    InstallGate gate;
+    JavaRuntime runtime;
+    bool reused = false;
+    bool downloaded = false;
+    QStringList notes;
+    int local = 0;
+    int paused = 0;
+    QStringList pausedFiles;
+    QVector<DownloadFileOutcome> fileOutcomes;
+};
+
 QString loggingPath(const QJsonObject &logging, QString *id)
 {
     const auto file = logging.value(QStringLiteral("client")).toObject()
@@ -237,7 +270,7 @@ bool buildInstallPlan(const CatalogVersion &version, const CatalogFetch &fetch,
                       const CatalogCache &cache, const DownloadSourcePolicy &source,
                       const QString &gameRoot, const QString &reuseRoot, InstallPlan *plan,
                       QString *error, const RuntimeEnvironment &environment,
-                      bool allowMetadataSourceSwitch)
+                      bool allowMetadataSourceSwitch, const InstallMetadataPrefetch *prefetch)
 {
     auto fail = [plan, error](const QString &message) {
         plan->loaded = false;
@@ -258,12 +291,24 @@ bool buildInstallPlan(const CatalogVersion &version, const CatalogFetch &fetch,
     const auto cacheFile = cache.versionFile(version);
     const bool cached = readFile(cacheFile, &body) && bodyMatches(body, version.sha1, -1);
     if (!cached) {
-        QString fetchError;
         DownloadSource versionSource = source.preferred;
-        if (!fetchJson(version.url, QStringLiteral("版本描述"), source, fetch,
-                       allowMetadataSourceSwitch, &body, &versionSource, &plan->gate,
-                       &fetchError))
-            return fail(QStringLiteral("无法获取版本 %1 的描述：%2").arg(version.id, fetchError));
+        if (prefetch && prefetch->hasVersion) {
+            // 使用与 Java 运行时清单并行预取的版本描述，不再重复请求。
+            const auto &meta = prefetch->version;
+            if (!meta.ok) {
+                plan->gate = gateFromMetadata(meta);
+                return fail(QStringLiteral("无法获取版本 %1 的描述：%2")
+                                .arg(version.id, meta.error));
+            }
+            body = meta.body;
+            versionSource = meta.source;
+        } else {
+            QString fetchError;
+            if (!fetchJson(version.url, QStringLiteral("版本描述"), source, fetch,
+                           allowMetadataSourceSwitch, &body, &versionSource, &plan->gate,
+                           &fetchError))
+                return fail(QStringLiteral("无法获取版本 %1 的描述：%2").arg(version.id, fetchError));
+        }
         if (!bodyMatches(body, version.sha1, -1))
             return fail(QStringLiteral("版本 %1 的描述 SHA1 校验未通过").arg(version.id));
         const auto note = metadataSwitchNote(source, versionSource, QStringLiteral("版本描述"));
@@ -644,6 +689,27 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
             }
             return result;
         };
+        const DownloadCancelPtr cancel = request.cancel;
+        auto cancelledNow = [&cancel]() { return cancel && cancel->isCancelled(); };
+        // 本线程的元数据取数（版本描述/资源索引/加载器元数据/Java 清单）共用取消令牌，
+        // 取消时 httpFetch 会 abort 在途 QNetworkReply，不再拖到超时。
+        MetadataCancelScope cancelScope(cancel);
+        auto returnCancelled = [&]() {
+            result.ok = false;
+            result.cancelled = true;
+            result.error = QStringLiteral("已取消");
+            result.failures.clear();
+            result.recoveryActions.clear();
+            refreshSourceSummary();
+            setPhase(QStringLiteral("已取消，已保留可续传的断点"));
+            if (progress) {
+                DownloadProgress snapshot = progress->progress();
+                snapshot.cancelled = true;
+                snapshot.finished = true;
+                progress->update(snapshot);
+            }
+            return result;
+        };
         if (!request.fetch) return fail(QStringLiteral("未配置取数实现"));
         if (!request.download) return fail(QStringLiteral("未配置下载实现"));
         if (request.gameRoot.isEmpty()) return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
@@ -659,11 +725,63 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
         }
 
         setPhase(QStringLiteral("正在读取版本描述与资源索引…"));
+        // 元数据并行：版本描述（缓存缺失时）与 Java 运行时清单互不依赖，用同一批次并行
+        // 预取；版本描述命中缓存时仍预取 Java 清单，供稍后与文件下载重叠准备运行时。
+        const bool prefetchJava = request.installJava && request.allowJavaDownload;
+        const auto versionCacheFile = request.cache.versionFile(request.version);
+        QByteArray cachedVersionBody;
+        const bool versionCached = readFile(versionCacheFile, &cachedVersionBody)
+            && bodyMatches(cachedVersionBody, request.version.sha1, -1);
+        const bool prefetchVersion = !versionCached;
+        InstallMetadataPrefetch metadataPrefetch;
+        bool hasJavaManifest = false;
+        DownloadMetadata javaManifestMeta;
+        if (prefetchVersion || prefetchJava) {
+            QVector<MetadataPrefetchItem> items;
+            if (prefetchVersion) {
+                MetadataPrefetchItem item;
+                item.official = request.version.url;
+                item.category = QStringLiteral("版本描述");
+                item.maxBytes = kMaxBodyBytes;
+                item.allowOtherSource = request.allowMetadataSourceSwitch;
+                items.append(item);
+            }
+            if (prefetchJava) {
+                MetadataPrefetchItem item;
+                item.official = QUrl(javaRuntimesUrl());
+                item.category = QStringLiteral("Java 运行时清单");
+                item.maxBytes = kMaxBodyBytes;
+                item.allowOtherSource = request.allowMetadataSourceSwitch;
+                items.append(item);
+            }
+            MetadataPrefetchOptions metaOptions;
+            metaOptions.concurrency = items.size();
+            metaOptions.retries = 1;
+            metaOptions.retryDelayMs = 200;
+            metaOptions.rateLimitDelayMs = 600;
+            metaOptions.cancel = cancel;
+            const auto batch = downloadMetadataBatch(items, request.source, request.fetch,
+                                                     metaOptions);
+            int itemIndex = 0;
+            if (prefetchVersion) {
+                metadataPrefetch.hasVersion = true;
+                metadataPrefetch.version = batch.items.at(itemIndex++);
+            }
+            if (prefetchJava) {
+                metadataPrefetch.hasJavaManifest = true;
+                metadataPrefetch.javaManifest = batch.items.at(itemIndex++);
+                javaManifestMeta = metadataPrefetch.javaManifest;
+                hasJavaManifest = true;
+            }
+        }
+        if (cancelledNow()) return returnCancelled();
         InstallPlan plan;
         QString planError;
         if (!buildInstallPlan(request.version, request.fetch, request.cache, request.source,
                               request.gameRoot, request.reuseRoot, &plan, &planError,
-                              request.runtime, request.allowMetadataSourceSwitch)) {
+                              request.runtime, request.allowMetadataSourceSwitch,
+                              &metadataPrefetch)) {
+            if (cancelledNow()) return returnCancelled();
             result.plan = plan;
             result.gated = plan.gate.active;
             result.gate = plan.gate;
@@ -692,6 +810,7 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
             if (!buildLoaderPlan(request.loader, request.version, loaderFetch, request.cache,
                                  request.gameRoot, request.reuseRoot, &plan,
                                  &result.loaderBuild, &planError)) {
+                if (cancelledNow()) return returnCancelled();
                 if (loaderMetadataGated) {
                     result.ok = false;
                     result.gated = true;
@@ -778,13 +897,220 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
             }
         }
 
+        const bool loaderRequested = request.loader.valid();
+        const bool installerLoader = loaderRequested
+            && (request.loader.kind == LoaderKind::Forge
+                || request.loader.kind == LoaderKind::NeoForge);
+        // Java 运行时准备与游戏文件下载互不依赖：提前在后台线程开始（受同一全局连接
+        // 预算约束），游戏文件下载完成后合并结果，消除串行等待。
+        const int javaRequired =
+            qMax(plan.javaMajor, loaderRequested ? result.loaderBuild.requiredJavaMajor : 0);
+        const QString javaManagedComponent = loaderRequested ? QString() : plan.javaComponent;
+        const bool javaAllowDownload = installerLoader ? request.installJava : true;
+        const bool javaWillRun = installerLoader ? true : request.installJava;
+
+        // 运行 Java 准备：只写自己的 outcome，不并发修改 result；在途取消与进度由
+        // installJavaRuntime / downloadFiles 处理。
+        auto runJavaPrep = [&]() -> JavaPrepOutcome {
+            JavaPrepOutcome outcome;
+            // 后台线程自己的元数据取消作用域（Java 清单取数在此线程发生）。
+            MetadataCancelScope threadCancel(cancel);
+            if (cancelledNow()) {
+                outcome.cancelled = true;
+                outcome.error = QStringLiteral("已取消");
+                return outcome;
+            }
+            auto useRuntime = [&outcome](const JavaRuntime &runtime, bool reused) {
+                outcome.runtime = runtime;
+                outcome.reused = reused;
+                outcome.downloaded = !reused && runtime.source == QStringLiteral("managed");
+                outcome.notes << QStringLiteral("使用 Java %1（%2）")
+                                     .arg(runtime.version, runtime.directory);
+            };
+            if (javaRequired <= 0) {
+                outcome.notes << QStringLiteral("版本描述未声明 Java 要求，需要手动指定运行时");
+                return outcome;
+            }
+            const auto targetArch = plan.gameArchitecture;
+            const auto system = inspectJava(request.systemJava);
+            if (system.isValid()
+                && compatibleJava(system, javaRequired, targetArch, plan.translated)) {
+                useRuntime(system, true);
+                outcome.notes << QStringLiteral("优先复用本机 Java %1，系统默认设置不变")
+                                     .arg(system.version);
+                return outcome;
+            }
+            const auto managed =
+                findManagedJava(request.javaRoot, javaManagedComponent, javaRequired);
+            if (managed.isValid()
+                && compatibleJava(managed, javaRequired, targetArch, plan.translated)) {
+                useRuntime(managed, true);
+                return outcome;
+            }
+            if (!javaAllowDownload || !request.allowJavaDownload) {
+                outcome.error =
+                    QStringLiteral("缺少 Java %1，需要手动指定或允许下载运行时").arg(javaRequired);
+                return outcome;
+            }
+            QByteArray allBody;
+            DownloadSource javaSource = request.source.preferred;
+            InstallGate javaGate;
+            bool haveManifest = false;
+            if (hasJavaManifest) {
+                // 使用与版本描述并行预取的 Java 运行时清单，不再重复请求。
+                const auto &meta = javaManifestMeta;
+                if (meta.ok) {
+                    allBody = meta.body;
+                    javaSource = meta.source;
+                    haveManifest = true;
+                } else {
+                    javaGate = gateFromMetadata(meta);
+                    if (javaGate.active) {
+                        outcome.gated = true;
+                        outcome.gate = javaGate;
+                        outcome.error = QStringLiteral("无法获取 Java 运行时清单：%1；可%2")
+                                             .arg(meta.error,
+                                                  javaGate.recovery.join(QStringLiteral("、")));
+                        return outcome;
+                    }
+                    outcome.error =
+                        QStringLiteral("无法获取 Java 运行时清单：%1").arg(meta.error);
+                    return outcome;
+                }
+            }
+            if (!haveManifest) {
+                QString fetchError;
+                if (!fetchJson(QUrl(javaRuntimesUrl()), QStringLiteral("Java 运行时清单"),
+                               request.source, request.fetch, request.allowMetadataSourceSwitch,
+                               &allBody, &javaSource, &javaGate, &fetchError)) {
+                    if (cancelledNow()) {
+                        outcome.cancelled = true;
+                        outcome.error = QStringLiteral("已取消");
+                        return outcome;
+                    }
+                    if (javaGate.active) {
+                        outcome.gated = true;
+                        outcome.gate = javaGate;
+                        outcome.error = QStringLiteral("无法获取 Java 运行时清单：%1；可%2")
+                                             .arg(fetchError,
+                                                  javaGate.recovery.join(QStringLiteral("、")));
+                        return outcome;
+                    }
+                    outcome.error =
+                        QStringLiteral("无法获取 Java 运行时清单：%1").arg(fetchError);
+                    return outcome;
+                }
+            }
+            if (cancelledNow()) {
+                outcome.cancelled = true;
+                outcome.error = QStringLiteral("已取消");
+                return outcome;
+            }
+            const auto note = metadataSwitchNote(request.source, javaSource,
+                                                 QStringLiteral("Java 运行时清单"));
+            if (!note.isEmpty()) outcome.notes << note;
+            QString platformError;
+            const auto platformKey =
+                javaPlatformKey(mcmeta::platformName(), targetArch, &platformError);
+            QString parseError;
+            const auto entries = parseJavaRuntimes(allBody, platformKey, &parseError);
+            JavaRuntimeEntry chosen;
+            QString chooseError;
+            if (platformKey.isEmpty()) {
+                outcome.error = QStringLiteral(
+                                    "%1；请手动指定可用的 Java 运行时，或在系统支持转译时改用 x64 组合")
+                                    .arg(platformError);
+                return outcome;
+            }
+            if (entries.isEmpty()) {
+                outcome.error = parseError;
+                return outcome;
+            }
+            if (!chooseJavaRuntime(entries, javaManagedComponent, javaRequired, &chosen,
+                                   &chooseError)) {
+                outcome.error = chooseError;
+                return outcome;
+            }
+            JavaInstallRequest javaRequest;
+            javaRequest.runtime = chosen;
+            javaRequest.javaRoot = request.javaRoot;
+            javaRequest.source = request.source;
+            javaRequest.fetch = request.download;
+            javaRequest.allowMetadataSourceSwitch = request.allowMetadataSourceSwitch;
+            javaRequest.downloadOptions = request.downloadOptions;
+            javaRequest.downloadOptions.cancel = cancel;
+            auto future = installJavaRuntime(
+                javaRequest, [&progress](const DownloadProgress &snapshot) {
+                    if (progress) progress->update(snapshot);
+                });
+            future.waitForFinished();
+            const auto installed = future.result();
+            if (cancelledNow() || installed.cancelled) {
+                outcome.cancelled = true;
+                outcome.error = QStringLiteral("已取消");
+                outcome.local = installed.local;
+                outcome.fileOutcomes = installed.fileOutcomes;
+                return outcome;
+            }
+            if (!installed.ok()) {
+                if (installed.gated) {
+                    outcome.gated = true;
+                    outcome.gate.active = true;
+                    outcome.gate.category = installed.gateCategory;
+                    outcome.gate.locked = request.source.preferred;
+                    outcome.gate.alternative =
+                        request.source.preferred == DownloadSource::Official
+                            ? DownloadSource::BmclApi
+                            : DownloadSource::Official;
+                    outcome.gate.error = installed.gateError;
+                    outcome.gate.recovery = installed.gateRecovery;
+                }
+                if (installed.paused > 0) {
+                    outcome.paused = installed.paused;
+                    for (const auto &file : installed.fileOutcomes) {
+                        if (!file.paused) continue;
+                        outcome.pausedFiles << QStringLiteral("Java：%1").arg(file.label);
+                    }
+                }
+                outcome.local = installed.local;
+                outcome.fileOutcomes = installed.fileOutcomes;
+                outcome.error = installed.error;
+                return outcome;
+            }
+            useRuntime(installed.runtime, installed.reused);
+            outcome.local = installed.local;
+            outcome.fileOutcomes = installed.fileOutcomes;
+            outcome.notes << installed.notes;
+            if (!installed.reused)
+                outcome.notes << QStringLiteral("已下载 Java %1 到启动器管理的目录")
+                                     .arg(installed.runtime.version);
+            return outcome;
+        };
+
+        QFuture<JavaPrepOutcome> javaFuture;
+        bool javaFutureStarted = false;
+        if (javaWillRun) {
+            javaFuture = QtConcurrent::run(runJavaPrep);
+            javaFutureStarted = true;
+        }
+        // 任何提前返回（失败或取消）都先等后台 Java 线程收尾，不留残余后台线程。
+        struct JavaWaitGuard {
+            QFuture<JavaPrepOutcome> *future;
+            bool *started;
+            ~JavaWaitGuard()
+            {
+                if (*started && future->isValid()) future->waitForFinished();
+            }
+        } javaWaitGuard{&javaFuture, &javaFutureStarted};
+
         setPhase(request.source.locked()
-                     ? QStringLiteral("正在下载并校验游戏文件（锁定来源：%1；缺项会暂停）")
+                     ? QStringLiteral("正在下载并校验游戏文件并准备 Java 运行时（锁定来源：%1）")
                            .arg(request.source.name())
-                     : QStringLiteral("正在下载并校验游戏文件（首选来源：%1；失败时按文件换源）")
+                     : QStringLiteral("正在下载并校验游戏文件并准备 Java 运行时（首选来源：%1）")
                            .arg(downloadSourceName(request.source.preferred)));
         DownloadOptions downloadOptions = request.downloadOptions;
         downloadOptions.allowSourceSwitch = request.source.allowsSourceSwitch();
+        downloadOptions.cancel = cancel;
         const auto downloads = downloadFiles(
             plan.files, request.gameRoot, request.download, request.source.preferred,
             [&progress](const DownloadProgress &snapshot) {
@@ -804,6 +1130,11 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
         result.downloadedBmclapi = downloads.downloadedBmclapi;
         refreshSourceSummary();
         result.fileOutcomes = downloads.files;
+        if (downloads.cancelled || cancelledNow()) {
+            // 取消：已完成与断点内容保留，Java 后台线程由 wait guard 收尾。
+            result.failures.clear();
+            return returnCancelled();
+        }
         if (downloads.switched > 0) {
             QStringList switched;
             for (const auto &file : downloads.files) {
@@ -861,126 +1192,38 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
                         false);
         }
 
-        const bool loaderRequested = request.loader.valid();
-        const bool installerLoader = loaderRequested
-            && (request.loader.kind == LoaderKind::Forge
-                || request.loader.kind == LoaderKind::NeoForge);
-
-        // 准备 Java 运行时。安装器类加载器（Forge/NeoForge）要在安装阶段运行官方
-        // 安装器，所以先复用/取得满足要求的 Java（不下载任何东西时只接受已满足的）；
-        // 其他加载器与纯原版保持原顺序，在加载器就绪后再准备运行时。
-        auto prepareJava = [&](int required, const QString &managedComponent,
-                               bool allowDownload) -> QString {
-            QString javaError;
-            if (required <= 0) {
-                result.notes << QStringLiteral("版本描述未声明 Java 要求，需要手动指定运行时");
-                return {};
+        // 合并后台 Java 准备结果（已下载/复用的运行时、暂停项与说明）。
+        auto mergeJavaOutcome = [&](const JavaPrepOutcome &outcome) {
+            if (outcome.gated) {
+                result.gated = true;
+                result.gate = outcome.gate;
             }
-            auto useRuntime = [&result](const JavaRuntime &runtime, bool reused) {
-                result.java = runtime;
-                result.javaReused = reused;
-                result.javaDownloaded = !reused && runtime.source == QStringLiteral("managed");
-                result.notes << QStringLiteral("使用 Java %1（%2）").arg(runtime.version,
-                                                                         runtime.directory);
-            };
-            const auto targetArch = plan.gameArchitecture;
-            const auto system = inspectJava(request.systemJava);
-            if (system.isValid()
-                && compatibleJava(system, required, targetArch, plan.translated)) {
-                useRuntime(system, true);
-                result.notes << QStringLiteral("优先复用本机 Java %1，系统默认设置不变")
-                                    .arg(system.version);
-                return {};
+            if (outcome.paused > 0) {
+                result.paused += outcome.paused;
+                result.pausedFiles << outcome.pausedFiles;
             }
-            const auto managed = findManagedJava(request.javaRoot, managedComponent, required);
-            if (managed.isValid()
-                && compatibleJava(managed, required, targetArch, plan.translated)) {
-                useRuntime(managed, true);
-                return {};
+            result.local += outcome.local;
+            result.fileOutcomes += outcome.fileOutcomes;
+            if (outcome.runtime.isValid()) {
+                result.java = outcome.runtime;
+                result.javaReused = outcome.reused;
+                result.javaDownloaded = outcome.downloaded;
             }
-            if (!allowDownload || !request.allowJavaDownload) {
-                return QStringLiteral("缺少 Java %1，需要手动指定或允许下载运行时").arg(required);
-            }
-            QByteArray allBody;
-            QString fetchError;
-            DownloadSource javaSource = request.source.preferred;
-            InstallGate javaGate;
-            if (!fetchJson(QUrl(javaRuntimesUrl()), QStringLiteral("Java 运行时清单"),
-                           request.source, request.fetch, request.allowMetadataSourceSwitch,
-                           &allBody, &javaSource, &javaGate, &fetchError)) {
-                if (javaGate.active) {
-                    result.gated = true;
-                    result.gate = javaGate;
-                    return QStringLiteral("无法获取 Java 运行时清单：%1；可%2")
-                        .arg(fetchError,
-                             javaGate.recovery.join(QStringLiteral("、")));
-                }
-                return QStringLiteral("无法获取 Java 运行时清单：%1").arg(fetchError);
-            }
-            const auto note = metadataSwitchNote(request.source, javaSource,
-                                                 QStringLiteral("Java 运行时清单"));
-            if (!note.isEmpty()) result.notes << note;
-            QString platformError;
-            const auto platformKey =
-                javaPlatformKey(mcmeta::platformName(), targetArch, &platformError);
-            QString parseError;
-            const auto entries = parseJavaRuntimes(allBody, platformKey, &parseError);
-            JavaRuntimeEntry chosen;
-            QString chooseError;
-            if (platformKey.isEmpty()) {
-                return QStringLiteral(
-                           "%1；请手动指定可用的 Java 运行时，或在系统支持转译时改用 x64 组合")
-                    .arg(platformError);
-            }
-            if (entries.isEmpty()) return parseError;
-            if (!chooseJavaRuntime(entries, managedComponent, required, &chosen, &chooseError))
-                return chooseError;
-            JavaInstallRequest javaRequest;
-            javaRequest.runtime = chosen;
-            javaRequest.javaRoot = request.javaRoot;
-            javaRequest.source = request.source;
-            javaRequest.fetch = request.download;
-            javaRequest.allowMetadataSourceSwitch = request.allowMetadataSourceSwitch;
-            auto future = installJavaRuntime(
-                javaRequest, [&progress](const DownloadProgress &snapshot) {
-                    if (progress) progress->update(snapshot);
-                });
-            future.waitForFinished();
-            const auto installed = future.result();
-            if (!installed.ok()) {
-                if (installed.gated) {
-                    result.gated = true;
-                    result.gate.active = true;
-                    result.gate.category = installed.gateCategory;
-                    result.gate.locked = request.source.preferred;
-                    result.gate.alternative =
-                        request.source.preferred == DownloadSource::Official
-                            ? DownloadSource::BmclApi
-                            : DownloadSource::Official;
-                    result.gate.error = installed.gateError;
-                    result.gate.recovery = installed.gateRecovery;
-                }
-                if (installed.paused > 0) {
-                    result.paused += installed.paused;
-                    for (const auto &file : installed.fileOutcomes) {
-                        if (!file.paused) continue;
-                        result.pausedFiles << QStringLiteral("Java：%1").arg(file.label);
-                    }
-                }
-                result.local += installed.local;
-                result.fileOutcomes += installed.fileOutcomes;
-                refreshSourceSummary();
-                return installed.error;
-            }
-            useRuntime(installed.runtime, installed.reused);
-            result.local += installed.local;
-            result.fileOutcomes += installed.fileOutcomes;
+            result.notes << outcome.notes;
             refreshSourceSummary();
-            result.notes << installed.notes;
-            if (!installed.reused)
-                result.notes << QStringLiteral("已下载 Java %1 到启动器管理的目录")
-                                    .arg(installed.runtime.version);
-            return {};
+        };
+        // 取回后台 Java 结果；取消时返回「已取消」，不当作 Java 失败。
+        auto finishJava = [&]() -> QString {
+            if (!javaFutureStarted) return {};
+            if (!javaFuture.isFinished()) javaFuture.waitForFinished();
+            const JavaPrepOutcome outcome = javaFuture.result();
+            if (outcome.cancelled || cancelledNow()) {
+                result.cancelled = true;
+                result.error = QStringLiteral("已取消");
+                return QStringLiteral("已取消");
+            }
+            mergeJavaOutcome(outcome);
+            return outcome.error;
         };
 
         auto reportJavaFailure = [&](const QString &javaError, const QString &message) {
@@ -1000,12 +1243,11 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
         if (installerLoader) {
             setPhase(QStringLiteral("正在准备 %1 安装器所需的 Java 运行时…")
                          .arg(loaderKindName(request.loader.kind)));
-            const int installerRequired =
-                qMax(plan.javaMajor, result.loaderBuild.requiredJavaMajor);
-            // installJava（--skip-java 为 false）时不为安装器下载 Java：只接受已满足的运行时。
-            const QString javaError =
-                prepareJava(installerRequired, QString(), request.installJava);
+            // Java 运行时已与游戏文件下载并行准备（installJava 为 false 时不为安装器
+            // 下载 Java，只接受已满足的运行时）；这里合并结果。
+            const QString javaError = finishJava();
             if (!javaError.isEmpty()) {
+                if (result.cancelled || cancelledNow()) return returnCancelled();
                 reportJavaFailure(
                     javaError,
                     QStringLiteral("原版游戏文件已安装，但 %1 安装器所需的 Java 运行时未就绪：%2")
@@ -1013,6 +1255,7 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
                 return result;
             }
         }
+        if (cancelledNow()) return returnCancelled();
 
         // 原版文件就绪后再安装加载器：加载器依赖库与层描述全部成功才切换版本目录，
         // 失败时不会把原版启动当成加载器安装成功。
@@ -1026,6 +1269,7 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
             context.download = request.download;
             context.source = request.source;
             context.downloadOptions = request.downloadOptions;
+            context.downloadOptions.cancel = cancel;
             context.gameRoot = request.gameRoot;
             context.javaRoot = request.javaRoot;
             context.javaExecutable = result.java.executable;
@@ -1136,11 +1380,10 @@ QFuture<InstallResult> installVersion(const InstallRequest &request,
 
         if (request.installJava && !result.java.isValid()) {
             setPhase(QStringLiteral("正在准备 Java 运行时…"));
-            const int required =
-                qMax(plan.javaMajor, loaderRequested ? result.loaderBuild.requiredJavaMajor : 0);
-            const QString javaError = prepareJava(
-                required, loaderRequested ? QString() : plan.javaComponent, true);
+            // Java 运行时已与游戏文件下载并行准备；这里合并结果。
+            const QString javaError = finishJava();
             if (!javaError.isEmpty()) {
+                if (result.cancelled || cancelledNow()) return returnCancelled();
                 reportJavaFailure(javaError,
                                   QStringLiteral("游戏文件已安装，但 Java 运行时未就绪：%1"));
                 return result;

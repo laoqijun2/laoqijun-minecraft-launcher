@@ -1,12 +1,21 @@
 <RCC>
     <qresource prefix="/">
         <file>Main.qml</file>
-        <file>HomePage.qml</file>
         <file>OnboardingWizard.qml</file>
-        <file>pages/JavaPage.qml</file>
-        <file>pages/AppearancePage.qml</file>
+        <file>QuitConfirmDialog.qml</file>
+        <file>onboarding/JavaPage.qml</file>
+        <file>onboarding/AppearancePage.qml</file>
+        <file>onboarding/DownloadPage.qml</file>
+        <file>onboarding/LoginPage.qml</file>
+        <file>onboarding/FinishPage.qml</file>
         <file>pages/DownloadPage.qml</file>
-        <file>pages/LoginPage.qml</file>
-        <file>pages/FinishPage.qml</file>
+        <file>dialogs/InstallConfirmDialog.qml</file>
+        <file>dialogs/InstallProgressDialog.qml</file>
+        <file>pages/HomePage.qml</file>
+        <file>pages/InstancesPage.qml</file>
+        <file>dialogs/ImportDialog.qml</file>
+        <file>pages/AccountsPage.qml</file>
+        <file>pages/SettingsPage.qml</file>
+        <file>pages/ModsPage.qml</file>
     </qresource>
 </RCC>

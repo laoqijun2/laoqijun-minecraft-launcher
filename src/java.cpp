@@ -136,12 +136,15 @@ bool parseManifest(const QByteArray &body, QVector<DownloadItem> *items, QString
 // 运行时清单按来源策略取得：自动模式缺包时改用另一来源；锁定模式只问锁定来源，
 // 缺项时把恢复动作带回，不向未授权来源发出请求。
 DownloadMetadata downloadJson(const QUrl &url, const DownloadSourcePolicy &policy,
-                              const DownloadFetch &fetch, bool allowOtherSource)
+                              const DownloadFetch &fetch, bool allowOtherSource,
+                              const DownloadCancelPtr &cancel = {})
 {
-    const DownloadJsonFetch jsonFetch = [fetch](const QUrl &target, QByteArray *body,
-                                                QString *error) {
+    const DownloadJsonFetch jsonFetch = [fetch, cancel](const QUrl &target, QByteArray *body,
+                                                        QString *error) {
         DownloadResponse response;
-        if (!fetch(target, DownloadResume{}, &response, error)) return false;
+        DownloadResume resume;
+        resume.cancel = cancel;
+        if (!fetch(target, resume, &response, error)) return false;
         if (response.body.size() > kMaxJsonBytes) {
             *error = QStringLiteral("运行时清单过大");
             return false;
@@ -159,6 +162,7 @@ DownloadMetadata downloadJson(const QUrl &url, const DownloadSourcePolicy &polic
     options.retries = 1;
     options.retryDelayMs = 200;
     options.rateLimitDelayMs = 600;
+    options.cancel = cancel;
     return downloadMetadataBatch({request}, policy, jsonFetch, options).items.first();
 }
 
@@ -531,6 +535,13 @@ QFuture<JavaInstallResult> installJavaRuntime(
 {
     return QtConcurrent::run([request, progress]() {
         JavaInstallResult result;
+        const DownloadCancelPtr cancel = request.downloadOptions.cancel;
+        auto cancelledNow = [&cancel]() { return cancel && cancel->isCancelled(); };
+        if (cancelledNow()) {
+            result.cancelled = true;
+            result.error = QStringLiteral("已取消");
+            return result;
+        }
         if (!request.runtime.isValid()) {
             result.error = QStringLiteral("没有可用的 Java 运行时清单条目");
             return result;
@@ -562,8 +573,13 @@ QFuture<JavaInstallResult> installJavaRuntime(
         if (body.isEmpty()) {
             const auto meta = downloadJson(request.runtime.manifestUrl, request.source,
                                            request.fetch,
-                                           request.allowMetadataSourceSwitch);
+                                           request.allowMetadataSourceSwitch, cancel);
             if (!meta.ok) {
+                if (cancelledNow()) {
+                    result.cancelled = true;
+                    result.error = QStringLiteral("已取消");
+                    return result;
+                }
                 QString error = meta.error;
                 if (!meta.recovery.isEmpty())
                     error += QStringLiteral("；可%1")
@@ -604,13 +620,24 @@ QFuture<JavaInstallResult> installJavaRuntime(
                 return result;
             }
         }
-        DownloadOptions options;
+        DownloadOptions options = request.downloadOptions;
         options.allowSourceSwitch = request.source.allowsSourceSwitch();
+        options.cancel = cancel;
         const auto downloads = downloadFiles(items, directory, request.fetch,
                                              request.source.preferred, progress, options);
         result.paused = downloads.paused;
         result.local = downloads.local;
         result.fileOutcomes = downloads.files;
+        if (downloads.cancelled || cancelledNow()) {
+            result.cancelled = true;
+            result.error = QStringLiteral("已取消");
+            result.files = items.size();
+            result.downloaded = downloads.downloaded;
+            result.localReused = downloads.reused;
+            result.bytes = downloads.reusedBytes + downloads.downloadedBytes;
+            result.downloadedBytes = downloads.downloadedBytes;
+            return result;
+        }
         if (!downloads.ok()) {
             if (downloads.paused > 0) {
                 QStringList paused;

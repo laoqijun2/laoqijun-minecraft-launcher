@@ -8,6 +8,7 @@
 #include "optifineinstall.h"
 
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDesktopServices>
@@ -363,6 +364,10 @@ Home::Home()
     populateSourceModes();
     windowPolicy.setPreference(windowSettings.preference());
     windowPolicy.setIntentHandler([this](WindowIntent intent) { handleWindowIntent(intent); });
+    // 登录/刷新/启动准备等后台任务使用自有受管线程池，退出时由 cancelBackgroundWorkAndWait
+    // 做 clear() + 有界等待，不占用全局 QThreadPool。
+    taskPool = new QThreadPool;
+    taskPool->setMaxThreadCount(4);
     layout->addSpacing(26);
     auto *rule = new QWidget;
     rule->setFixedHeight(1);
@@ -515,6 +520,14 @@ Home::~Home()
     // 请求取消但不等后台任务：任务持有登录对象的共享所有权，窗口先安全退出，
     // 避免与可能在界面线程等待的浏览器/回调动作互相等待。
     if (microsoftAuth) microsoftAuth->cancel();
+    // 自有任务池：只有已空闲时才释放；仍有被阻塞的任务（例如启动准备被闸门挡住）时不等待，
+    // 交给任务自行收尾（有意泄漏池对象，同 GameLauncher::detach 策略），保证关闭/销毁窗口
+    // 立即返回；进程退出时的有界清理与兜底由 main 负责。
+    if (taskPool) {
+        taskPool->clear();
+        if (taskPool->waitForDone(0)) delete taskPool;
+        taskPool = nullptr;
+    }
 }
 
 void Home::setCatalogSetup(const CatalogSetup &setup)
@@ -558,6 +571,61 @@ void Home::setWindowIntentHandler(std::function<void(WindowIntent)> handler)
     windowIntentHandler = std::move(handler);
 }
 
+void Home::setCloseHandler(std::function<void()> handler)
+{
+    closeHandler = std::move(handler);
+}
+
+void Home::setCancelableRegistry(CancelableRegistrar registrar, CancelableRemover remover)
+{
+    cancelableRegistrar = std::move(registrar);
+    cancelableRemover = std::move(remover);
+}
+
+void Home::registerTask(const QString &slot, const QString &kind, const QString &label,
+                        std::function<void()> cancel)
+{
+    if (!cancelableRegistrar) return;
+    // 同一个槽位只保留一项登记：重新开始任务时先注销旧的，避免留下过期取消回调。
+    if (!taskIds.value(slot).isEmpty()) unregisterTask(slot);
+    taskIds.insert(slot, cancelableRegistrar(kind, label, std::move(cancel)));
+}
+
+void Home::unregisterTask(const QString &slot)
+{
+    const QString id = taskIds.take(slot);
+    if (!id.isEmpty() && cancelableRemover) cancelableRemover(id);
+}
+
+bool Home::gameRunning() const
+{
+    return launcher.running();
+}
+
+void Home::detachGame()
+{
+    launcher.detach();
+}
+
+bool Home::cancelBackgroundWorkAndWait(int waitMs)
+{
+    // 取消所有自有后台工作：启动准备、检查、登录/刷新与版本刷新。
+    cancelPendingLaunch();
+    watcher.cancel();
+    versionWatcher.cancel();
+    refreshWatcher.cancel();
+    launchWatcher.cancel();
+    if (microsoftAuth) microsoftAuth->cancel();
+    bool poolDone = true;
+    if (taskPool) {
+        taskPool->clear();
+        // 自有任务池必须排空；就绪检查可能运行在外部/全局池（无法强制取消），
+        // 仍在运行则返回 false，由 main 做有界兜底，避免析构时无限等待。
+        poolDone = taskPool->waitForDone(waitMs);
+    }
+    return poolDone && !watcher.isRunning();
+}
+
 void Home::setOnboardingLauncher(std::function<void()> launcher)
 {
     onboardingLauncher = std::move(launcher);
@@ -579,16 +647,33 @@ void Home::showEvent(QShowEvent *event)
     if (catalogSetup.fetch) QTimer::singleShot(versionRefreshDelay, this, &Home::refreshVersions);
 }
 
+void Home::closeEvent(QCloseEvent *event)
+{
+    // 关闭动作统一交给统一关闭确认流程（AppController::requestClose）：点 X 不再只隐藏窗口，
+    // 不会留下另一个窗口或后台任务让进程残留。没有注入处理器时保持原有行为。
+    if (closeHandler) {
+        event->ignore();
+        closeHandler();
+        return;
+    }
+    QWidget::closeEvent(event);
+}
+
 void Home::refreshVersions()
 {
     if (!catalogSetup.fetch || versionWatcher.isRunning()) return;
     CatalogSetup setup = catalogSetup;
     if (setup.cache.directory.isEmpty()) setup.cache = CatalogCache::defaults();
     versionWatcher.setFuture(loadCatalog(setup.fetch, setup.cache));
+    // 版本清单取数可取消：退出时取消 watcher（在途网络取数由全局取消钩子中止）。
+    registerTask(QStringLiteral("catalog"), QStringLiteral("catalog"), QStringLiteral("版本清单"), [this] {
+        versionWatcher.cancel();
+    });
 }
 
 void Home::versionRefreshFinished()
 {
+    unregisterTask(QStringLiteral("catalog"));
     const auto result = versionWatcher.result();
     // 刷新失败不改写首页：本地实例仍可检查并启动，版本浏览窗口会自行提示失败并重试。
     if (!result.ok()) return;
@@ -661,11 +746,15 @@ void Home::restoreMicrosoftAccounts()
     // 启动时静默刷新；失败时保留账号并要求重新登录，不自动改用离线身份。
     const auto auth = microsoftAuth;
     refreshWatcher.setFuture(
-        QtConcurrent::run([auth, refreshToken] { return auth->refresh(refreshToken); }));
+        QtConcurrent::run(taskPool, [auth, refreshToken] { return auth->refresh(refreshToken); }));
+    registerTask(QStringLiteral("auth-refresh"), QStringLiteral("auth"), QStringLiteral("微软登录"), [this] {
+        if (microsoftAuth) microsoftAuth->cancel();
+    });
 }
 
 void Home::microsoftRefreshFinished()
 {
+    unregisterTask(QStringLiteral("auth-refresh"));
     const auto result = refreshWatcher.result();
     if (result.ok()) {
         for (auto &saved : microsoftAccounts) {
@@ -855,11 +944,17 @@ void Home::beginMicrosoftSignIn(MicrosoftAuthMode mode)
     // 后台任务与窗口共享登录对象：窗口先关闭时任务仍能收尾且不会访问窗口。
     auto auth = microsoftAuth;
     microsoftWatcher.setFuture(
-        QtConcurrent::run([auth, mode] { return auth->signIn(mode); }));
+        QtConcurrent::run(taskPool, [auth, mode] { return auth->signIn(mode); }));
+    // 登录可取消：取消回调与关闭/退出都让 MicrosoftAuth 立即结束等待（环回回调与设备码轮询）。
+    registerTask(QStringLiteral("auth-signin"), QStringLiteral("auth"), QStringLiteral("微软登录"), [this] {
+        microsoftCancelRequested = true;
+        if (microsoftAuth) microsoftAuth->cancel();
+    });
 }
 
 void Home::microsoftSignInFinished()
 {
+    unregisterTask(QStringLiteral("auth-signin"));
     microsoftPending = false;
     microsoftDeviceHint.clear();
     hideDeviceCodePanel();
@@ -1259,10 +1354,15 @@ void Home::beginCheck(bool automatic)
     }
     watcher.setFuture(readinessCheck ? readinessCheck(gamePath, javaPath)
                                      : checkLocalGame(gamePath, javaPath));
+    // 就绪检查可取消：取消回调请求 watcher 取消；完成/取消后由 showReport 注销。
+    registerTask(QStringLiteral("readiness"), QStringLiteral("readiness"), QStringLiteral("就绪检查"), [this] {
+        watcher.cancel();
+    });
 }
 
 void Home::showReport()
 {
+    unregisterTask(QStringLiteral("readiness"));
     const bool automatic = automaticCheck;
     const bool stale = automatic && selectionEpoch != checkEpoch;
     automaticCheck = false;
@@ -1950,7 +2050,10 @@ void Home::chooseAccount(int index)
                 const auto auth = microsoftAuth;
                 const auto token = chosenAccount->refreshToken;
                 refreshWatcher.setFuture(
-                    QtConcurrent::run([auth, token] { return auth->refresh(token); }));
+                    QtConcurrent::run(taskPool, [auth, token] { return auth->refresh(token); }));
+                registerTask(QStringLiteral("auth-refresh"), QStringLiteral("auth"), QStringLiteral("微软登录"), [this] {
+                    if (microsoftAuth) microsoftAuth->cancel();
+                });
                 return;
             }
         }
@@ -2066,10 +2169,14 @@ void Home::launchGame()
     launchCancel = token;
     const auto prepare = launchPrepare;
     launcher.beginPreparation();
-    launchWatcher.setFuture(QtConcurrent::run([request, token, prepare] {
+    launchWatcher.setFuture(QtConcurrent::run(taskPool, [request, token, prepare] {
         if (prepare) return prepare(request, token);
         return prepareLaunch(request, RuntimeEnvironment::detected(), token);
     }));
+    // 启动准备可取消：关闭/退出取消回调让 token 置位，准备任务在步骤之间自行放弃并清理暂存目录。
+    registerTask(QStringLiteral("launch"), QStringLiteral("launch"), QStringLiteral("启动准备"), [this] {
+        cancelPendingLaunch();
+    });
 }
 
 // 启动准备在后台结束：只有仍属于当前请求且未被取消的结果才会启动进程。
@@ -2077,6 +2184,7 @@ void Home::launchGame()
 void Home::launchPreparationFinished()
 {
     if (shuttingDown) return;
+    unregisterTask(QStringLiteral("launch"));
     const auto preparation = launchWatcher.result();
     const bool current = launchPreparing && launchEpoch == launchRequestEpoch && launchCancel
         && !launchCancel->isCancelled() && !preparation.cancelled;

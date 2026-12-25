@@ -806,7 +806,10 @@ private slots:
                          || host == QStringLiteral("meta.legacyfabric.net")
                          || host == QStringLiteral("maven.legacyfabric.net")
                          || host == QStringLiteral("maven.neoforged.net")
-                         || host == QStringLiteral("optifine.net"),
+                         || host == QStringLiteral("optifine.net")
+                         // Java 运行时清单（launchermeta）随安装元数据并行预取一起请求；
+                         // 它是元数据宿主，不是内容下载，同样不携带任何登录凭据。
+                         || host == QStringLiteral("launchermeta.mojang.com"),
                      qPrintable(url));
         }
         for (const auto &request : microsoft.recorded()) {

@@ -24,6 +24,20 @@ namespace {
 constexpr int pollChunkMs = 100;
 constexpr int defaultPollIntervalSeconds = 5;
 
+// 当前线程正在进行的登录的取消标志。真实网络取数（authfetch.cpp）在等待响应期间
+// 通过 currentAuthCancelFlag() 读取它，置位时中止在途请求；测试注入的取数实现不读取。
+thread_local const std::atomic_bool *t_authCancelFlag = nullptr;
+
+struct AuthCancelScope {
+    explicit AuthCancelScope(const std::atomic_bool *flag)
+        : previous(t_authCancelFlag)
+    {
+        t_authCancelFlag = flag;
+    }
+    ~AuthCancelScope() { t_authCancelFlag = previous; }
+    const std::atomic_bool *previous;
+};
+
 // 百分号编码的表单字段；空白编码为 %20，避免被当成 +。
 QString formEncode(const QList<QPair<QString, QString>> &fields)
 {
@@ -76,6 +90,11 @@ QString xuiField(const QJsonObject &json, const QString &field)
     if (xui.isEmpty()) return {};
     return xui.first().toObject().value(field).toString();
 }
+}
+
+const std::atomic_bool *currentAuthCancelFlag()
+{
+    return t_authCancelFlag;
 }
 
 namespace msauth {
@@ -264,7 +283,11 @@ bool MicrosoftAuth::send(const AuthRequest &request, AuthResponse *response)
                     QStringLiteral("没有可用的网络取数实现，无法完成微软登录。"),
                     QStringLiteral("请重新启动启动器后重试。"));
     }
+    // 在调用取数实现期间暴露本轮登录的取消标志：真实取数据此 abort 在途请求。
+    AuthCancelScope cancelScope(&cancelRequested);
     if (!transport(request, response)) {
+        // 取消导致的中止按取消处理，不显示为网络失败。
+        if (cancelIfRequested()) return false;
         const auto detail = response->error.isEmpty() ? QStringLiteral("网络请求失败")
                                                       : response->error;
         return fail(MicrosoftAuthFailure::RequestFailed,
@@ -345,6 +368,8 @@ MicrosoftAuthResult MicrosoftAuth::signIn(MicrosoftAuthMode requested)
     QString microsoftToken;
     if (mode == MicrosoftAuthMode::AuthorizationCode) {
         if (!acquireByAuthorizationCode(&microsoftToken)) {
+            // 取消（含取数中止）统一以取消结果返回；即使正在改用设备码或网络失败。
+            if (cancelIfRequested()) return failedResult();
             // 本机无法监听环回回调时自动改用设备码；这是登录方式的变化，
             // 不是身份的变化，失败原因会在设备码流程里重新说明。
             if (callbackUnavailable) {
@@ -356,6 +381,7 @@ MicrosoftAuthResult MicrosoftAuth::signIn(MicrosoftAuthMode requested)
             }
         }
     } else if (!acquireByDeviceCode(&microsoftToken)) {
+        if (cancelIfRequested()) return failedResult();
         return failedResult();
     }
     if (cancelIfRequested()) return failedResult();

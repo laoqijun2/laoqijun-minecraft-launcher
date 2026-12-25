@@ -19,6 +19,8 @@ namespace {
 constexpr int kProxySchema = 1;
 constexpr int kMirrorProbeSchema = 1;
 constexpr qint64 kProbeCacheMaxAgeMs = 30 * 60 * 1000;  // 30 分钟
+// 探测结果全部失败时只缓存 60 秒：一次瞬时故障不应长期压住自动选源，过期后允许重探。
+constexpr qint64 kProbeShortCacheMaxAgeMs = 60 * 1000;
 
 // 应用数据目录下的配置文件路径。目录不可用时回落到主目录下的 .local-launcher，
 // 与 source.json / window.json 保持一致。
@@ -334,6 +336,14 @@ QVector<MirrorProbeResult> loadMirrorProbeCache()
         if (result.ok && result.elapsedMs < 0) continue;
         results.append(result);
     }
+    bool anyOk = false;
+    for (const auto &result : results) {
+        if (result.ok) {
+            anyOk = true;
+            break;
+        }
+    }
+    if (!anyOk && now - timestamp > kProbeShortCacheMaxAgeMs) return {};
     std::sort(results.begin(), results.end(), betterProbeResult);
     return results;
 }

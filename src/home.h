@@ -12,10 +12,13 @@
 #include "readiness.h"
 #include "windowpolicy.h"
 #include <QFutureWatcher>
+#include <QHash>
+#include <QThreadPool>
 #include <QWidget>
 #include <functional>
 #include <memory>
 
+class QCloseEvent;
 class QComboBox;
 class QFrame;
 class QLabel;
@@ -82,6 +85,25 @@ public:
     // 模组前置库补齐接缝：界面测试注入可控的 Modrinth 响应与下载，真实启动器
     // 使用官方 Modrinth API 与 CDN。首页「添加模组」与命令行共用 ModDependencyApp。
     void setModDependencySetup(const ModDependencySetup &setup);
+
+    // 关闭动作接缝：主程序注入 AppController::requestClose；测试可保持为空（此时保持原行为）。
+    // 点窗口关闭按钮不再只隐藏：有注入处理器时忽略默认关闭，交由统一关闭确认流程。
+    void setCloseHandler(std::function<void()> handler);
+
+    // 退出协作：游戏进程是否仍在运行；把运行中的游戏交给系统继续运行（完全退出/关闭确认）。
+    bool gameRunning() const;
+    void detachGame();
+
+    // 后台任务取消接线：开始可取消任务时向主程序登记（返回 id），完成/放弃时注销。
+    // 主程序注入 AppController 的注册表；测试可保持为空，此时只使用内部取消逻辑。
+    using CancelableRegistrar = std::function<QString(const QString &kind, const QString &label,
+                                                      std::function<void()> cancel)>;
+    using CancelableRemover = std::function<void(const QString &id)>;
+    void setCancelableRegistry(CancelableRegistrar registrar, CancelableRemover remover);
+
+    // 退出清理：取消所有后台工作，并让自有任务池在 waitMs 内结束；返回是否全部结束。
+    // 返回 false 表示仍有任务未排空（main 据此兜底强制退出，避免析构无限等待）。
+    bool cancelBackgroundWorkAndWait(int waitMs);
 
 private:
     void startMicrosoftSignIn();
@@ -151,12 +173,17 @@ private:
     void populateAccounts(const QString &uuid);
     void chooseWindowPreference(int index);
     void handleWindowIntent(WindowIntent intent);
+    void registerTask(const QString &slot, const QString &kind, const QString &label,
+                      std::function<void()> cancel);
+    void unregisterTask(const QString &slot);
     void copyDiagnostics();
     QString runningHint() const;
     QString diagnosticsText() const;
 
 protected:
     void showEvent(QShowEvent *event) override;
+    // 关闭动作统一走统一关闭确认流程：有注入处理器时忽略默认关闭并请求关闭确认。
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     QLabel *badge;
@@ -224,6 +251,13 @@ private:
     WindowPolicy windowPolicy;
     SourcePreferenceStore sourceSettings;
     std::function<void(WindowIntent)> windowIntentHandler;
+    std::function<void()> closeHandler;
+    CancelableRegistrar cancelableRegistrar;
+    CancelableRemover cancelableRemover;
+    QHash<QString, QString> taskIds;
+    // 登录、启动准备等后台任务使用受管线程池：退出时 clear() + 有界等待，不占全局池。
+    // 堆上分配：窗口销毁时若仍有被阻塞的任务则不等待（池由任务自行收尾），避免关闭卡住。
+    QThreadPool *taskPool = nullptr;
     std::function<void()> onboardingLauncher;
     Readiness report;
     QString lastCheckedJava;  // 最近一次检查通过的 Java，用于给出兼容选择

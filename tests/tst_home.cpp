@@ -1536,6 +1536,29 @@ private slots:
         QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
     }
 
+    // 关闭动作接缝：注入了关闭处理器时，点窗口关闭不隐藏/不销毁窗口，而是交给统一关闭
+    // 确认流程（AppController::requestClose）；未注入处理器时保持原有的直接关闭行为。
+    void closeGoesToHandlerWithoutHidingWindowWhenInjected()
+    {
+        Home home;
+        home.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&home));
+        int closeRequests = 0;
+        home.setCloseHandler([&] { ++closeRequests; });
+        home.close();
+        QCOMPARE(closeRequests, 1);
+        QVERIFY(home.isVisible());
+        // 再次关闭仍走处理器：不会因为第一次被忽略而丢失确认入口。
+        home.close();
+        QCOMPARE(closeRequests, 2);
+        QVERIFY(home.isVisible());
+        // 没有注入处理器（例如旧测试/独立嵌入）时保持原有行为：默认关闭隐藏窗口。
+        home.setCloseHandler(nullptr);
+        home.close();
+        QCOMPARE(closeRequests, 2);
+        QVERIFY(!home.isVisible());
+    }
+
     // 准备期间改选账号：旧的准备结果必须作废，不创建进程；之后可重新启动，
     // 新进程使用改选后的身份。
     void staleLaunchPreparationIsDroppedWhenAccountChanges()

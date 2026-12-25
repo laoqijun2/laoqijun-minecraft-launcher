@@ -40,6 +40,38 @@ bool parseKdeProxySettings(const QString &kioslaverc, LauncherProxyConfig *out);
 LauncherProxyConfig effectiveProxyConfig();
 void applyLauncherProxy(const LauncherProxyConfig &config, QNetworkAccessManager *manager);
 
+// 进程内按线程复用的 QNetworkAccessManager（keep-alive + 可用时 HTTP/2）：同一线程内
+// 的文件下载、重定向、探测与元数据取数共用连接与连接池；代理配置变化时重建。
+// 返回的指针由所在线程的 thread_local 持有，只能在调用它的线程内使用，直到线程结束。
+QNetworkAccessManager *sharedNetworkManager(const LauncherProxyConfig &config);
+
+// 元数据取数（httpFetch）的线程局部取消令牌：downloadMetadata 在调用阻塞的
+// CatalogFetch 前通过 MetadataCancelScope 设置，取数实现检查它并 abort 在途
+// QNetworkReply；作用域结束时恢复原值。
+inline DownloadCancelPtr &metadataCancelSlot()
+{
+    static thread_local DownloadCancelPtr slot;
+    return slot;
+}
+inline DownloadCancelPtr currentMetadataCancel()
+{
+    return metadataCancelSlot();
+}
+class MetadataCancelScope {
+public:
+    explicit MetadataCancelScope(const DownloadCancelPtr &cancel)
+        : previous(metadataCancelSlot())
+    {
+        metadataCancelSlot() = cancel;
+    }
+    ~MetadataCancelScope() { metadataCancelSlot() = previous; }
+    MetadataCancelScope(const MetadataCancelScope &) = delete;
+    MetadataCancelScope &operator=(const MetadataCancelScope &) = delete;
+
+private:
+    DownloadCancelPtr previous;
+};
+
 // 一次镜像测速的结果。elapsedMs 为 -1 表示未完成；ok 表示可用。
 struct MirrorProbeResult {
     DownloadSource source = DownloadSource::Official;
@@ -47,7 +79,8 @@ struct MirrorProbeResult {
     bool ok = false;
 };
 
-// 测速缓存保存在应用数据目录下的 mirror-probe.json，超过 30 分钟的条目不使用。
+// 测速缓存保存在应用数据目录下的 mirror-probe.json：全部来源可用时 30 分钟过期；
+// 全部失败时只缓存 60 秒便允许重探，避免一次瞬时故障长期压住自动选源。
 QString mirrorProbeCachePath();
 QVector<MirrorProbeResult> loadMirrorProbeCache();
 bool saveMirrorProbeCache(const QVector<MirrorProbeResult> &results);

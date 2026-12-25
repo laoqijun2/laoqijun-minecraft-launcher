@@ -38,13 +38,19 @@ SOURCES += src/main.cpp src/home.cpp src/accounts.cpp src/readiness.cpp \
            src/loader.cpp src/neoforgemeta.cpp src/neoforgeinstall.cpp src/legacyfabricmeta.cpp src/quiltmeta.cpp src/forgemeta.cpp src/forgeinstall.cpp \
            src/liteloadermeta.cpp \
            src/auth.cpp src/authfetch.cpp src/moddeps.cpp src/moddialog.cpp src/compat.cpp src/optifineinstall.cpp src/optifinecompat.cpp \
-           src/downloadsupport.cpp src/credentials.cpp src/theme.cpp src/onboarding.cpp src/homecontroller.cpp
+           src/downloadsupport.cpp src/credentials.cpp src/theme.cpp src/onboarding.cpp src/homecontroller.cpp \
+           src/appcontroller.cpp src/instancescontroller.cpp src/importcontroller.cpp \
+           src/accountscontroller.cpp src/settingscontroller.cpp src/modscontroller.cpp \
+           src/downloadcontroller.cpp src/versiontypes.cpp src/versionlistmodel.cpp src/installgroups.cpp
 HEADERS += src/home.h src/accounts.h src/readiness.h src/launch.h \
            src/versionmeta.h src/zip.h src/catalog.h src/catalogdialog.h \
            src/windowpolicy.h src/instances.h src/import.h src/download.h src/java.h \
            src/gameruntime.h src/install.h src/optifinemeta.h src/legacy.h src/loader.h \
            src/forgemeta.h src/forgeinstall.h src/neoforgemeta.h src/neoforgeinstall.h src/auth.h src/moddeps.h src/moddialog.h src/compat.h src/optifineinstall.h src/optifinecompat.h src/optifineprocess.h \
-           src/downloadsupport.h src/credentials.h src/theme.h src/onboarding.h src/homecontroller.h
+           src/downloadsupport.h src/credentials.h src/theme.h src/onboarding.h src/homecontroller.h \
+           src/appcontroller.h src/instancescontroller.h src/importcontroller.h \
+           src/accountscontroller.h src/settingscontroller.h src/modscontroller.h \
+           src/downloadcontroller.h src/versiontypes.h src/versionlistmodel.h src/installgroups.h
 RESOURCES += assets/art.qrc qml/qml.qrc
 
 # 安装前缀（打包时可传 PREFIX=/usr；默认使用标准 XDG 路径而非 Qt 的 /usr/share/qt6）
