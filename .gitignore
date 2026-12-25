@@ -1,4 +1,6 @@
 /build/
+/build-*/
+/.worktrees/
 /pkg/
 /src/laoqijun-minecraft-launcher/
 /.qmake.stash

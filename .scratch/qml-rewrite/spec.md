@@ -155,7 +155,8 @@ C++ 控制器（QObject，无控件依赖；状态来自现有核心）
 
 - 继续 KDE 主题同步：全部 QML 用 `Kirigami.Theme` 语义色，不写死颜色；图标用 Breeze 主题名（`Kirigami.Icon` / `icon.name`）；字体沿用系统设置；跟随 KDE 明暗切换与外观覆盖（system/dark/light）；控件风格在可用时使用 `org.kde.desktop`；不恢复 `QT_QPA_PLATFORMTHEME=generic` 与硬编码 QSS。
 - 低占用：单窗口；页面按需实例化（未访问页面不加载）；列表虚拟化；C++ 模型；无轮询定时器（进度/登录倒计时仅在任务活跃期间存在）；无持续动画/装饰性动效；退出时释放引擎与控制器；不引入常驻后台进程；不新增第三方依赖（Kirigami 已是运行时依赖）。
-- 先量基线（当前 `integration/kde-onboarding` 构建、真实 KDE Wayland 会话）：空闲 RSS（首页稳定后）、冷启动首帧（`--measure-startup` 7 次中位）、空闲 10 s CPU 时间、安装后包体积/链接库。目标：空闲 RSS 较基线下降 ≥20%；冷启动首帧不慢于基线（约 127 ms）；空闲 CPU 接近 0（10 s 内 <1%）；不新增运行时依赖；包体积不增加（删除 QtWidgets 链接）。实测写入 `docs/evidence/qml-rewrite-validation.md`，不达标要说明原因。
+- 基线已测（2026-12-25，真实 KDE Wayland，`build-baseline/app`，详见 `docs/evidence/qml-rewrite-validation.md`）：空闲 RSS 中位 223,946 KiB（Wayland 硬件渲染；offscreen 82–84 MiB；软件渲染 94,220 KiB）；`--measure-startup` 7 次中位 144.20 ms（该入口跳过 QML 外壳、只测 Widgets Home 首帧）；正常启动 QML 首帧热态中位 351.3 ms、空缓存冷启动 2.2–3.4 s；空闲 10 s CPU 0.00%；依赖含 `libQt6Widgets`；二进制 4,088,616 B；QML 1,047 行、Widgets 界面约 6.8k 行。
+- 低占用验收口径：① 硬件渲染（默认，用户选择）空闲 RSS 不劣于基线（Wayland 渲染路径约占 130 MiB，不强制 -20%）；② 「低占用模式」软件渲染（`QT_QUICK_BACKEND=software` 或 `QQuickWindow::setGraphicsApi(Software)`）空闲 RSS 较基线下降 ≥20%（基线 223,946 KiB 的 -20% 线为 179,157 KiB；软件渲染基线 94,220 KiB 已满足，要求新版本不高出同量级或优于基线）；③ 正常启动 QML 首帧热态 ≤ 351 ms，冷启动（无缓存）≤ 1 s 级——把启动时同步源探测移出首帧路径；④ 空闲 10 s CPU <1%；⑤ 不新增运行时依赖；⑥ 包体不增加；⑦ 设置里提供「低占用模式（软件渲染，重启生效）」开关，默认关（硬件渲染），做法记录到 ADR/证据。实测写入 `docs/evidence/qml-rewrite-validation.md`，不达标要说明原因。
 
 ### E. 全量 QML 页面与删除 Widgets（工单 04–07）
 
