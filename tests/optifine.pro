@@ -11,3 +11,5 @@ SOURCES += tst_optifine.cpp ../src/optifinemeta.cpp ../src/optifineinstall.cpp .
            ../src/download.cpp ../src/java.cpp ../src/versionmeta.cpp ../src/zip.cpp ../src/legacy.cpp
 HEADERS += ../src/optifinemeta.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h ../src/download.h \
            ../src/java.h ../src/versionmeta.h ../src/zip.h ../src/legacy.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

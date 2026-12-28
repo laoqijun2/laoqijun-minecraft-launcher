@@ -146,10 +146,13 @@ struct JavaInstallRequest {
     QByteArray manifestBody;  // 已有清单内容时可跳过取数
     // 玩家已明确授权：仅为 Java 运行时清单临时改用另一来源；文件仍遵守锁定。
     bool allowMetadataSourceSwitch = false;
+    // 下载档位/限速/取消与全局连接预算由调用方传入；取消保留断点，cancelled 为真。
+    DownloadOptions downloadOptions;
 };
 
 struct JavaInstallResult {
     QString error;
+    bool cancelled = false;  // 被取消（不视为失败；保留断点，再次安装可续传）
     JavaRuntime runtime;
     bool reused = false;
     int files = 0;

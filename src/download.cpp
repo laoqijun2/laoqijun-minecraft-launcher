@@ -1,10 +1,12 @@
 #include "download.h"
+#include "downloadsupport.h"
 
 #include "versionmeta.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFuture>
@@ -12,11 +14,13 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
 #include <QThreadPool>
+#include <QWaitCondition>
 #include <QtConcurrentRun>
 
 #include <atomic>
@@ -24,6 +28,155 @@
 namespace {
 
 constexpr qint64 kChunkSize = 256 * 1024;
+
+// ---- 取消、全局连接预算与来源健康度 ----------------------------------------
+bool cancelledNow(const DownloadCancelPtr &cancel)
+{
+    return cancel && cancel->isCancelled();
+}
+
+// 可取消的等待：每 20 ms 检查一次取消令牌；返回 false 表示等待期间已取消。
+bool sleepCancellable(int ms, const DownloadCancelPtr &cancel)
+{
+    for (int waited = 0; waited < ms; waited += 20) {
+        if (cancelledNow(cancel)) return false;
+        QThread::msleep(static_cast<unsigned long>(qMin(20, ms - waited)));
+    }
+    return !cancelledNow(cancel);
+}
+
+bool isCancelError(const QString &error)
+{
+    return error.contains(QStringLiteral("已取消"));
+}
+
+// 进程级全局在途连接预算：文件下载、分块与元数据请求共用一个上限，
+// 安装阶段 Java 与游戏文件并发下载时也不会突破总连接数。
+class ConnectionLimiter {
+public:
+    static ConnectionLimiter &instance()
+    {
+        static ConnectionLimiter limiter;
+        return limiter;
+    }
+    // 取得一个在途连接名额；取消时返回 false，不无限等待。
+    bool acquire(const DownloadCancelPtr &cancel)
+    {
+        QMutexLocker lock(&mutex);
+        for (;;) {
+            if (active < kDownloadConnectionBudget) {
+                ++active;
+                return true;
+            }
+            if (cancelledNow(cancel)) return false;
+            wait.wait(&mutex, 20);
+        }
+    }
+    void release()
+    {
+        QMutexLocker lock(&mutex);
+        if (active > 0) --active;
+        wait.wakeOne();
+    }
+
+private:
+    QMutex mutex;
+    QWaitCondition wait;
+    int active = 0;
+};
+
+struct ConnectionPermit {
+    explicit ConnectionPermit(const DownloadCancelPtr &cancel)
+        : held(ConnectionLimiter::instance().acquire(cancel))
+    {}
+    ~ConnectionPermit()
+    {
+        if (held) ConnectionLimiter::instance().release();
+    }
+    ConnectionPermit(const ConnectionPermit &) = delete;
+    ConnectionPermit &operator=(const ConnectionPermit &) = delete;
+    bool held = false;
+};
+
+// 来源健康度：慢源进入冷却期，后续文件优先健康源；429 只记录并退避，不据此换源。
+constexpr qint64 kSlowSourceCooldownMs = 10 * 60 * 1000;
+
+struct SourceHealthEntry {
+    qint64 slowUntilMs = 0;
+    int slowCount = 0;
+    int successes = 0;
+    int failures = 0;
+    int rateLimited = 0;
+};
+
+struct SourceHealthState {
+    QMutex mutex;
+    SourceHealthEntry entries[2];
+};
+
+SourceHealthState &sourceHealthState()
+{
+    static SourceHealthState state;
+    return state;
+}
+
+int sourceHealthIndex(DownloadSource source)
+{
+    return source == DownloadSource::BmclApi ? 1 : 0;
+}
+
+void markSourceSlow(DownloadSource source)
+{
+    auto &state = sourceHealthState();
+    QMutexLocker lock(&state.mutex);
+    auto &entry = state.entries[sourceHealthIndex(source)];
+    entry.slowUntilMs = QDateTime::currentMSecsSinceEpoch() + kSlowSourceCooldownMs;
+    ++entry.slowCount;
+}
+
+void markSourceRateLimited(DownloadSource source)
+{
+    auto &state = sourceHealthState();
+    QMutexLocker lock(&state.mutex);
+    ++state.entries[sourceHealthIndex(source)].rateLimited;
+}
+
+void markSourceSucceeded(DownloadSource source)
+{
+    auto &state = sourceHealthState();
+    QMutexLocker lock(&state.mutex);
+    auto &entry = state.entries[sourceHealthIndex(source)];
+    entry.slowUntilMs = 0;
+    ++entry.successes;
+}
+
+void markSourceFailed(DownloadSource source)
+{
+    auto &state = sourceHealthState();
+    QMutexLocker lock(&state.mutex);
+    ++state.entries[sourceHealthIndex(source)].failures;
+}
+
+bool sourceIsSlow(DownloadSource source)
+{
+    auto &state = sourceHealthState();
+    QMutexLocker lock(&state.mutex);
+    return state.entries[sourceHealthIndex(source)].slowUntilMs
+        > QDateTime::currentMSecsSinceEpoch();
+}
+
+// 健康来源优先：慢源冷却中的来源排到后面，其余保持原顺序（首选来源仍在前）。
+QVector<DownloadSourceTarget> orderedTargets(const QVector<DownloadSourceTarget> &targets)
+{
+    QVector<DownloadSourceTarget> healthy;
+    QVector<DownloadSourceTarget> slow;
+    for (const auto &target : targets) {
+        if (sourceIsSlow(target.source)) slow.append(target);
+        else healthy.append(target);
+    }
+    healthy += slow;
+    return healthy;
+}
 
 QString bmclapiRoot()
 {
@@ -105,6 +258,8 @@ struct ItemOutcome {
     QVector<DownloadRecovery> recoveryOptions;
     QString recoveryHint;
     qint64 bytes = 0;
+    bool cancelled = false;
+    qint64 reportedBytes = 0;  // 本次运行已上报的在途字节（供完工时从在途计数中扣除）
 };
 
 struct Counters {
@@ -122,19 +277,23 @@ struct Counters {
     std::atomic<qint64> completedBytes{0};
     std::atomic<qint64> reusedBytes{0};
     std::atomic<qint64> localBytes{0};
+    std::atomic<qint64> inFlightBytes{0};
+    std::atomic<int> cancelled{0};
 };
 
 struct SharedState {
     QMutex mutex;
     QString current;
     QString currentSource;
+    QString currentFile;
 };
 
 DownloadProgress snapshot(const QVector<DownloadItem> &items, Counters &counters,
-                          SharedState &shared, bool finished)
+                          SharedState &shared, bool finished, bool cancelled = false)
 {
     DownloadProgress progress;
     progress.finished = finished;
+    progress.cancelled = cancelled;
     progress.total = items.size();
     progress.completed = counters.completed.load();
     progress.reused = counters.reused.load();
@@ -148,20 +307,15 @@ DownloadProgress snapshot(const QVector<DownloadItem> &items, Counters &counters
     progress.downloadedBmclapi = counters.downloadedBmclapi.load();
     progress.completedBytes = counters.completedBytes.load();
     progress.reusableBytes = counters.reusedBytes.load();
+    progress.inFlightBytes = counters.inFlightBytes.load();
     for (const auto &item : items) {
         if (item.size > 0) progress.totalBytes += item.size;
     }
     QMutexLocker lock(&shared.mutex);
     progress.current = shared.current;
     progress.currentSource = shared.currentSource;
+    progress.currentFile = shared.currentFile;
     return progress;
-}
-
-constexpr int kTransferSchema = 1;
-
-QString metaPathFor(const QString &finalPath)
-{
-    return finalPath + QStringLiteral(".part.meta");
 }
 
 // 续传状态以 .part 的实际字节数为准：崩溃时文件里只有真正写入的部分，
@@ -174,15 +328,11 @@ struct TransferState {
 
 bool readTransferMeta(const QString &finalPath, QByteArray *validator, qint64 *totalSize)
 {
-    QFile file(metaPathFor(finalPath));
-    if (!file.open(QIODevice::ReadOnly)) return false;
-    const auto document = QJsonDocument::fromJson(file.readAll());
-    if (!document.isObject()) return false;
-    const auto object = document.object();
-    if (object.value(QStringLiteral("schema")).toInt() != kTransferSchema) return false;
-    *validator = object.value(QStringLiteral("validator")).toString().toUtf8();
-    *totalSize = object.value(QStringLiteral("totalSize")).toInteger(-1);
-    return true;
+    ChunkMeta meta;
+    if (!readChunkMeta(finalPath, &meta)) return false;
+    *validator = meta.validator;
+    *totalSize = meta.totalSize;
+    return !meta.validator.isEmpty() || meta.totalSize >= 0;
 }
 
 // 记录断点标识。写入用 QSaveFile：崩溃时 sidecar 要么是旧内容，要么是新内容，
@@ -190,25 +340,21 @@ bool readTransferMeta(const QString &finalPath, QByteArray *validator, qint64 *t
 bool saveTransferState(const QString &finalPath, const TransferState &state)
 {
     if (state.validator.isEmpty() && state.totalSize < 0) {
-        QFile::remove(metaPathFor(finalPath));
+        clearChunkMeta(finalPath);
         return true;
     }
-    const QJsonObject object{{QStringLiteral("schema"), kTransferSchema},
-                             {QStringLiteral("validator"),
-                              QString::fromUtf8(state.validator)},
-                             {QStringLiteral("totalSize"), state.totalSize}};
-    QSaveFile file(metaPathFor(finalPath));
-    if (!file.open(QIODevice::WriteOnly)) return false;
-    const auto body = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (file.write(body) != body.size() || !file.commit()) return false;
-    return true;
+    ChunkMeta meta;
+    meta.validator = state.validator;
+    meta.totalSize = state.totalSize;
+    if (state.offset > 0) meta.completed.append(ByteRange{0, state.offset});
+    return saveChunkMeta(finalPath, meta);
 }
 
 // 清理一个目标文件的全部下载残留。只在内容已经生效、或被确认无法使用时调用。
 void clearTransferState(const QString &finalPath)
 {
     QFile::remove(finalPath + QStringLiteral(".part"));
-    QFile::remove(metaPathFor(finalPath));
+    clearChunkMeta(finalPath);
 }
 
 // 把 body 写入 .part：append 为真时追加，否则覆盖。返回值表示写入是否完整。
@@ -270,26 +416,337 @@ bool verifyStagedFile(const QString &path, const DownloadItem &item, QString *er
 // 改名失败时恢复原文件。这样下载或校验失败不会破坏已经存在的目标文件，
 // 崩溃在两步之间时由 recoverDownloadTarget() 继续或回滚。
 bool publishPart(const QString &partPath, const QString &finalPath, const DownloadItem &item,
-                 QString *error)
+                  QString *error)
 {
     if (!verifyStagedFile(partPath, item, error)) {
         QFile::remove(partPath);
         return false;
     }
     if (!activateStagedFile(partPath, finalPath, error)) return false;
-    QFile::remove(metaPathFor(finalPath));
+    clearChunkMeta(finalPath);
     return true;
+}
+
+enum class ChunkAttempt { Success, Degrade, Cancelled };
+
+// 大文件多连接 Range 分块：只请求未完成区间，每个区间独立重试且不清空已完成区间。
+// 来源返回 429 或无视 Range（非 206）时只降级该文件为单连接顺序下载；自动模式下
+// 某个分块在观测窗口内过慢则中止该来源并换到下一来源，已完成区间保留。
+ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
+                          const QVector<DownloadSourceTarget> &targets,
+                          const QByteArray &validator, qint64 totalSize,
+                          const DownloadFetch &fetch, const DownloadOptions &options,
+                          ItemOutcome *outcome, const std::function<void(qint64)> &inFlightDelta,
+                          DownloadSource *successSource, QUrl *successUrl, QString *error)
+{
+    if (totalSize <= 0 || options.chunkCount < 2) return ChunkAttempt::Degrade;
+    if (targets.isEmpty()) return ChunkAttempt::Degrade;
+    if (!QDir().mkpath(QFileInfo(partPath).absolutePath())) return ChunkAttempt::Degrade;
+    QFile part(partPath);
+    if (!part.open(QIODevice::ReadWrite)) {
+        *error = part.errorString();
+        return ChunkAttempt::Degrade;
+    }
+    if (part.size() < totalSize && !part.resize(totalSize)) {
+        *error = part.errorString();
+        return ChunkAttempt::Degrade;
+    }
+    part.close();
+
+    ChunkMeta meta;
+    if (!readChunkMeta(finalPath, &meta) || meta.validator != validator
+        || meta.totalSize != totalSize) {
+        meta = ChunkMeta{};
+        meta.validator = validator;
+        meta.totalSize = totalSize;
+    }
+    QMutex metaMutex;
+    QMutex errorMutex;
+    QByteArray currentValidator = meta.validator;
+    QString roundError;
+    bool slowSeenAny = false;
+    bool exhaustedAny = false;
+    bool rangeIgnoredAny = false;
+    bool rateLimitedAny = false;
+    const DownloadCancelPtr cancel = options.cancel;
+    auto cancelled = [&cancel]() { return cancelledNow(cancel); };
+    const int attemptsPerSource = qMax(1, options.retries + 1);
+
+    for (int targetIndex = 0; targetIndex < targets.size(); ++targetIndex) {
+        if (cancelled()) return ChunkAttempt::Cancelled;
+        QVector<ByteRange> pending;
+        {
+            QMutexLocker lock(&metaMutex);
+            pending = pendingByteRanges(meta.completed, totalSize, options.chunkCount);
+            if (pending.isEmpty()) {
+                if (allRangesComplete(meta.completed, totalSize)) {
+                    if (successSource) *successSource = targets.at(targetIndex).source;
+                    if (successUrl) *successUrl = targets.at(targetIndex).url;
+                    return ChunkAttempt::Success;
+                }
+                return ChunkAttempt::Degrade;
+            }
+        }
+        const auto source = targets.at(targetIndex).source;
+        const auto url = targets.at(targetIndex).url;
+        if (targetIndex > 0) {
+            // 换源后不再沿用上一来源的 ETag/Last-Modified 做 If-Range：不同镜像的
+            // 校验头可能不同，返回 200 会被误判为不支持 Range；内容最终仍由 SHA1 判定。
+            QMutexLocker lock(&metaMutex);
+            currentValidator.clear();
+            meta.validator.clear();
+            saveChunkMeta(finalPath, meta);
+        }
+        const qint64 minSlowBytes =
+            options.slowSourceMinBytesPerSec * options.slowSourceWindowMs / 1000;
+        const bool slowEligible = options.slowSourceSwitch && options.slowSourceWindowMs > 0
+            && options.slowSourceMinBytesPerSec > 0 && options.rateLimitKBps <= 0
+            && targetIndex + 1 < targets.size() && !cancelled();
+        const int workers = qBound(1, options.chunkCount, pending.size());
+        std::atomic<int> nextIndex{0};
+        std::atomic<bool> stopRound{false};
+        std::atomic<bool> slowSeen{false};
+        std::atomic<bool> cancelSeen{false};
+        std::atomic<bool> rangeIgnored{false};
+        std::atomic<bool> rateLimitedSeen{false};
+        std::atomic<bool> exhausted{false};
+        std::atomic<int> chunkAttempts{0};
+        QThreadPool pool;
+        pool.setMaxThreadCount(workers);
+        QVector<QFuture<void>> futures;
+        futures.reserve(workers);
+        for (int worker = 0; worker < workers; ++worker) {
+            futures.append(QtConcurrent::run(&pool, [&] {
+                for (;;) {
+                    if (stopRound.load() || cancelled()) {
+                        if (cancelled()) cancelSeen.store(true);
+                        return;
+                    }
+                    const int index = nextIndex.fetch_add(1);
+                    if (index >= pending.size()) return;
+                    const auto range = pending.at(index);
+                    // 小于观测窗口内阈值字节数的区间不参与慢源判定：小数据块不应因
+                    // 首字节延迟被误判为慢源。
+                    const bool rangeSlowEligible =
+                        slowEligible && (range.end - range.start) > minSlowBytes;
+                    bool done = false;
+                    bool lastWasRateLimit = false;
+                    for (int attempt = 0; attempt < attemptsPerSource; ++attempt) {
+                        if (stopRound.load() || cancelled()) {
+                            if (cancelled()) cancelSeen.store(true);
+                            return;
+                        }
+                        if (attempt > 0) {
+                            const int delay = lastWasRateLimit ? options.rateLimitDelayMs * attempt
+                                                              : options.retryDelayMs;
+                            if (delay > 0 && !sleepCancellable(delay, cancel)) {
+                                cancelSeen.store(true);
+                                return;
+                            }
+                        }
+                        DownloadResume resume;
+                        resume.offset = range.start;
+                        {
+                            QMutexLocker lock(&metaMutex);
+                            resume.validator = currentValidator;
+                        }
+                        resume.partPath = partPath;
+                        resume.rangeStart = range.start;
+                        resume.rangeEnd = range.end;
+                        resume.cancel = cancel;
+                        resume.rateLimitKBps = options.rateLimitKBps;
+                        QElapsedTimer timer;
+                        timer.start();
+                        qint64 attemptReceived = 0;
+                        bool slowThisAttempt = false;
+                        resume.onProgress = [&](qint64 received) -> bool {
+                            if (cancelled()) return true;
+                            if (received > attemptReceived) {
+                                const qint64 delta = received - attemptReceived;
+                                attemptReceived = received;
+                                if (inFlightDelta) inFlightDelta(delta);
+                            }
+                            if (!rangeSlowEligible) return false;
+                            const qint64 elapsed = timer.elapsed();
+                            if (elapsed >= options.slowSourceWindowMs
+                                && attemptReceived * 1000
+                                    < options.slowSourceMinBytesPerSec * elapsed) {
+                                slowThisAttempt = true;
+                                return true;
+                            }
+                            return false;
+                        };
+                        DownloadResponse response;
+                        QString chunkError;
+                        chunkAttempts.fetch_add(1);
+                        bool ok = false;
+                        {
+                            // 全局连接预算：每次分块请求占用一个名额，完成后立即归还。
+                            ConnectionPermit permit(cancel);
+                            if (!permit.held) {
+                                cancelSeen.store(true);
+                                stopRound.store(true);
+                                return;
+                            }
+                            ok = fetch(url, resume, &response, &chunkError);
+                        }
+                        if (cancelled() || response.cancelled) {
+                            cancelSeen.store(true);
+                            stopRound.store(true);
+                            return;
+                        }
+                        if (slowThisAttempt) {
+                            slowSeen.store(true);
+                            stopRound.store(true);
+                            QMutexLocker lock(&errorMutex);
+                            if (roundError.isEmpty())
+                                roundError = QStringLiteral("来源过慢，已中止分块下载");
+                            return;
+                        }
+                        if (!ok) {
+                            lastWasRateLimit = rateLimited(chunkError);
+                            QMutexLocker lock(&errorMutex);
+                            if (roundError.isEmpty())
+                                roundError = chunkError.isEmpty()
+                                    ? QStringLiteral("分块取数失败") : chunkError;
+                            if (lastWasRateLimit) {
+                                // 429 只降级该文件：不重试分块，交给单连接顺序下载按退避处理。
+                                rateLimitedSeen.store(true);
+                                stopRound.store(true);
+                                return;
+                            }
+                            continue;  // 只重试这一区间，不影响已完成区间
+                        }
+                        if (!response.partial) {
+                            rangeIgnored.store(true);
+                            stopRound.store(true);
+                            QMutexLocker lock(&errorMutex);
+                            if (roundError.isEmpty())
+                                roundError = QStringLiteral("来源不支持 Range 分块，改用单连接下载");
+                            return;
+                        }
+                        if (!response.streamed) {
+                            // 注入的测试接缝仍返回 body：按分块偏移写入 .part。
+                            QFile writer(partPath);
+                            if (!writer.open(QIODevice::ReadWrite) || !writer.seek(range.start)
+                                || writer.write(response.body) != response.body.size()) {
+                                QMutexLocker lock(&errorMutex);
+                                if (roundError.isEmpty())
+                                    roundError = QStringLiteral("无法写入分块 %1-%2")
+                                                     .arg(range.start).arg(range.end);
+                                exhausted.store(true);
+                                stopRound.store(true);
+                                return;
+                            }
+                        }
+                        const qint64 got = response.streamed ? response.streamedBytes
+                                                             : response.body.size();
+                        if (got != range.end - range.start) {
+                            QMutexLocker lock(&errorMutex);
+                            if (roundError.isEmpty())
+                                roundError = QStringLiteral("分块 %1-%2 只取得 %3 字节")
+                                                 .arg(range.start).arg(range.end).arg(got);
+                            continue;  // 只重试本区间
+                        }
+                        {
+                            QMutexLocker lock(&metaMutex);
+                            if (currentValidator.isEmpty())
+                                currentValidator = response.validator;
+                            mergeByteRanges(meta.completed, range);
+                            saveChunkMeta(finalPath, meta);
+                        }
+                        done = true;
+                        break;
+                    }
+                    if (!done && !stopRound.load() && !cancelled()) {
+                        // 本区间在当前来源重试耗尽：保留已完成区间，换下一来源重试剩余区间；
+                        // 没有其他来源时才降级为单连接。
+                        exhausted.store(true);
+                        stopRound.store(true);
+                        return;
+                    }
+                }
+            }));
+        }
+        for (auto &future : futures) future.waitForFinished();
+        pool.waitForDone();
+        outcome->attempts += chunkAttempts.load();
+        if (cancelled() || cancelSeen.load()) return ChunkAttempt::Cancelled;
+        if (slowSeen.load()) {
+            markSourceSlow(source);
+            slowSeenAny = true;
+            QMutexLocker lock(&errorMutex);
+            if (roundError.isEmpty())
+                roundError = QStringLiteral("来源过慢，已中止分块下载");
+            continue;  // 换下一来源，已完成区间保留
+        }
+        if (exhausted.load()) {
+            markSourceFailed(source);
+            exhaustedAny = true;
+            continue;  // 换下一来源重试剩余区间
+        }
+        if (rateLimitedSeen.load()) {
+            markSourceRateLimited(source);
+            rateLimitedAny = true;
+            break;  // 只降级该文件为单连接，由顺序下载按 429 退避处理
+        }
+        if (rangeIgnored.load()) {
+            markSourceFailed(source);
+            rangeIgnoredAny = true;
+            break;  // 服务端忽略 Range：按现有语义从 0 单连接重下
+        }
+        bool complete = false;
+        {
+            QMutexLocker lock(&metaMutex);
+            complete = allRangesComplete(meta.completed, totalSize);
+        }
+        if (complete) {
+            markSourceSucceeded(source);
+            if (successSource) *successSource = source;
+            if (successUrl) *successUrl = url;
+            return ChunkAttempt::Success;
+        }
+    }
+    // 所有来源都未能完成分块：说明原因并降级为单连接顺序下载。
+    QMutexLocker lock(&errorMutex);
+    if (!roundError.isEmpty()) *error = roundError;
+    else if (rateLimitedAny) *error = QStringLiteral("HTTP 429：分块请求被限流，改用单连接下载");
+    else if (rangeIgnoredAny) *error = QStringLiteral("来源不支持 Range 分块，改用单连接下载");
+    else if (slowSeenAny) *error = QStringLiteral("来源过慢，已中止分块下载");
+    else if (exhaustedAny) *error = QStringLiteral("分块重试耗尽，改用单连接下载");
+    return ChunkAttempt::Degrade;
 }
 
 // 下载一项：处理复用、上次中断的恢复、续传、重试、按来源退避与换源，以及校验。
 // 每一个可用来源都按各自的重试次数尝试；同一来源收到 429 时先退避重试，
 // 仍失败才换到下一个提供该内容的来源。返回是否成功，实际来源通过 outcome 带出。
 bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetch &fetch,
-               DownloadSource preferred, const DownloadOptions &options, ItemOutcome *outcome)
+               DownloadSource preferred, const DownloadOptions &options, ItemOutcome *outcome,
+               const std::function<void(qint64)> &inFlightDelta)
 {
     const auto label = item.label.isEmpty() ? item.relativePath : item.label;
     const QString finalPath = QDir(root).filePath(item.relativePath);
     const QString partPath = finalPath + QStringLiteral(".part");
+    const DownloadCancelPtr cancel = options.cancel;
+    auto cancelled = [&cancel]() { return cancelledNow(cancel); };
+    // 本次运行已收字节（含失败重试与换源），完工时由调用方从在途计数里扣除。
+    std::atomic<qint64> reportedThisRun{0};
+    struct ReportGuard {
+        std::atomic<qint64> &reported;
+        ItemOutcome *outcome;
+        ~ReportGuard() { outcome->reportedBytes = reported.load(); }
+    } reportGuard{reportedThisRun, outcome};
+    auto addReceived = [&](qint64 delta) {
+        if (delta <= 0) return;
+        reportedThisRun.fetch_add(delta);
+        if (inFlightDelta) inFlightDelta(delta);
+    };
+    if (cancelled()) {
+        outcome->cancelled = true;
+        outcome->failureKind = DownloadFailureKind::Cancelled;
+        outcome->failure = QStringLiteral("已取消");
+        return false;
+    }
 
     outcome->identityKnown = !item.sha1.isEmpty() || !item.md5.isEmpty();
     const auto other = preferred == DownloadSource::Official ? DownloadSource::BmclApi
@@ -441,23 +898,113 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
     }
     if (!outcome->identityKnown && targets.size() > 1)
         targets = targets.mid(0, 1);
+    // 后续文件优先健康源：慢源冷却中的来源排到后面，其余保持首选在前。
+    targets = orderedTargets(targets);
     const auto preferredUrl = sourceUrl(item.url, preferred);
     const int attemptsPerSource = qMax(1, options.retries + 1);
     QString lastError;
     bool lastErrorWasRateLimit = false;
     DownloadFailureKind lastFailureKind = DownloadFailureKind::Unknown;
     QString lastAttemptedUrl;
-    for (int index = 0; index < targets.size(); ++index) {
+    // 大文件且清单声明了内容标识时先尝试 Range 分块；不支持 206、429 或分块中断时
+    // 清理分块残留并继续走下面的单连接顺序下载，不改校验与锁定源语义。
+    // 上次分块中断时 .part.meta 会记录已完成区间：即使 .part 尚未达到完整大小，
+    // 也优先按区间续传，而不是把 .part 当成单连接断点。
+    bool stopAll = false;
+    ChunkMeta existing;
+    // 分块只在允许换源（非锁定单源）、≥ 阈值、有校验值、非锁定时启用。
+    // 只有本次确实会走 Range 分块的大文件，才把 .part.meta 的已完成区间当作分块断点；
+    // 单连接续传同样把已完成前缀写进 meta，不能因此把 offset 归零（否则小文件取消后
+    // 再次安装会从头下载而不是续传）。
+    const bool chunkEligible = allowSwitch && options.chunked
+        && item.size >= options.chunkThresholdBytes && outcome->identityKnown
+        && !targets.isEmpty();
+    const bool hasChunkRanges = chunkEligible && readChunkMeta(finalPath, &existing)
+        && !existing.completed.isEmpty() && existing.totalSize == item.size;
+    if (hasChunkRanges) offset = 0;
+    if (chunkEligible && offset == 0) {
+        if (hasChunkRanges) validator = existing.validator;
+        QString chunkError;
+        DownloadSource chunkSource = targets.first().source;
+        QUrl chunkUrl = targets.first().url;
+        lastAttemptedUrl = chunkUrl.toString();
+        const auto attempt = fetchChunked(partPath, finalPath, targets, validator, item.size,
+                                          fetch, options, outcome, inFlightDelta, &chunkSource,
+                                          &chunkUrl, &chunkError);
+        if (attempt == ChunkAttempt::Success) {
+            QString publishError;
+            if (publishPart(partPath, finalPath, item, &publishError)) {
+                outcome->downloaded = true;
+                outcome->source = chunkSource;
+                outcome->switched = chunkSource != preferred && chunkUrl != preferredUrl;
+                outcome->resolvedUrl = chunkUrl.toString();
+                outcome->bytes = item.size;
+                return true;
+            }
+            lastError = publishError;
+            lastFailureKind = classifyPublishError(publishError);
+            clearTransferState(finalPath);
+        } else if (attempt == ChunkAttempt::Cancelled) {
+            outcome->cancelled = true;
+            lastError = QStringLiteral("已取消");
+            lastFailureKind = DownloadFailureKind::Cancelled;
+            stopAll = true;
+        } else {
+            lastError = chunkError.isEmpty() ? QStringLiteral("分块取数失败") : chunkError;
+            lastFailureKind = classifyFetchError(lastError);
+            clearTransferState(finalPath);
+            // 分块阶段若已判定慢源，健康度已更新：顺序下载按健康顺序重排来源。
+            targets = orderedTargets(targets);
+            offset = 0;
+            validator.clear();
+        }
+    }
+    // 慢源中止后先换到另一来源；若另一来源也失败，再给慢源一次不被中止的机会，
+    // 避免一次瞬时慢启动把原本可完成的文件判死。
+    QVector<DownloadSourceTarget> slowAbortedTargets;
+    bool disableSlow = false;
+    for (int pass = 0; pass < 2 && !stopAll; ++pass) {
+        if (pass == 1) {
+            if (slowAbortedTargets.isEmpty() || cancelled()) break;
+            targets = slowAbortedTargets;
+            slowAbortedTargets.clear();
+            disableSlow = true;
+        }
+        for (int index = 0; index < targets.size() && !stopAll; ++index) {
+        if (cancelled()) {
+            outcome->cancelled = true;
+            lastError = QStringLiteral("已取消");
+            lastFailureKind = DownloadFailureKind::Cancelled;
+            break;
+        }
         const auto source = targets.at(index).source;
         const auto url = targets.at(index).url;
         lastAttemptedUrl = url.toString();
-        if (index > 0 && options.sourceSwitchDelayMs > 0)
-            QThread::msleep(static_cast<unsigned long>(options.sourceSwitchDelayMs));
+        if (index > 0 && options.sourceSwitchDelayMs > 0
+            && !sleepCancellable(options.sourceSwitchDelayMs, cancel)) {
+            outcome->cancelled = true;
+            lastError = QStringLiteral("已取消");
+            lastFailureKind = DownloadFailureKind::Cancelled;
+            break;
+        }
         for (int attempt = 0; attempt < attemptsPerSource; ++attempt) {
+            if (cancelled()) {
+                outcome->cancelled = true;
+                lastError = QStringLiteral("已取消");
+                lastFailureKind = DownloadFailureKind::Cancelled;
+                stopAll = true;
+                break;
+            }
             if (attempt > 0) {
                 const int delay = lastErrorWasRateLimit ? options.rateLimitDelayMs * attempt
                                                         : options.retryDelayMs;
-                if (delay > 0) QThread::msleep(static_cast<unsigned long>(delay));
+                if (delay > 0 && !sleepCancellable(delay, cancel)) {
+                    outcome->cancelled = true;
+                    lastError = QStringLiteral("已取消");
+                    lastFailureKind = DownloadFailureKind::Cancelled;
+                    stopAll = true;
+                    break;
+                }
             }
             ++outcome->attempts;
             lastErrorWasRateLimit = false;
@@ -490,17 +1037,65 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             DownloadResume resume;
             resume.offset = round;
             resume.validator = validator;
+            resume.partPath = partPath;
+            resume.cancel = cancel;
+            resume.rateLimitKBps = options.rateLimitKBps;
+            // 自动模式按慢换源：观测窗口内吞吐低于阈值时中止本来源并换到下一来源。
+            // 锁定来源（只剩一个目标）、无校验值（已截断为单目标）、限速下载不触发。
+            // 小于观测窗口内阈值字节数的文件不参与慢源判定：小文件不应因首字节延迟
+            // 被误判为慢源而换源（换到另一个来源反而更慢或触发超时）。
+            const qint64 minSlowBytes =
+                options.slowSourceMinBytesPerSec * options.slowSourceWindowMs / 1000;
+            const bool slowEligible = options.slowSourceSwitch && options.slowSourceWindowMs > 0
+                && options.slowSourceMinBytesPerSec > 0 && options.rateLimitKBps <= 0
+                && !disableSlow && (item.size < 0 || item.size > minSlowBytes)
+                && index + 1 < targets.size() && !cancelled();
+            QElapsedTimer attemptTimer;
+            attemptTimer.start();
+            qint64 attemptReceived = 0;
+            bool slowThisAttempt = false;
+            resume.onProgress = [&](qint64 received) -> bool {
+                if (cancelled()) return true;
+                if (received > attemptReceived) {
+                    const qint64 delta = received - attemptReceived;
+                    attemptReceived = received;
+                    addReceived(delta);
+                }
+                if (!slowEligible) return false;
+                const qint64 elapsed = attemptTimer.elapsed();
+                if (elapsed >= options.slowSourceWindowMs
+                    && attemptReceived * 1000 < options.slowSourceMinBytesPerSec * elapsed) {
+                    slowThisAttempt = true;
+                    return true;
+                }
+                return false;
+            };
             DownloadResponse response;
             QString error;
-            if (!fetch(url, resume, &response, &error)) {
+            bool fetched = false;
+            {
+                // 全局连接预算：每次文件/续传请求占用一个名额，完成后立即归还。
+                ConnectionPermit permit(cancel);
+                if (!permit.held) {
+                    outcome->cancelled = true;
+                    lastError = QStringLiteral("已取消");
+                    lastFailureKind = DownloadFailureKind::Cancelled;
+                    stopAll = true;
+                    break;
+                }
+                fetched = fetch(url, resume, &response, &error);
+            }
+            if (!fetched) {
                 lastError = error.isEmpty() ? QStringLiteral("取数失败") : error;
                 lastErrorWasRateLimit = rateLimited(lastError);
                 lastFailureKind = classifyFetchError(lastError);
                 // 真实中断时取数实现可能已经收到部分内容：把它落成断点，下一轮从这里继续。
-                if (!response.body.isEmpty()) {
+                const qint64 received = response.streamed ? response.streamedBytes
+                                                           : response.body.size();
+                if (received > 0) {
                     const bool append = round > 0 && response.partial;
                     QString writeError;
-                    if (writePart(partPath, response.body, append, &writeError)) {
+                    if (response.streamed || writePart(partPath, response.body, append, &writeError)) {
                         offset = QFileInfo(partPath).size();
                         if (!response.validator.isEmpty()) {
                             if (round > 0 && !validator.isEmpty()
@@ -526,6 +1121,24 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                     offset = 0;
                     validator.clear();
                 }
+                if (cancelled() || response.cancelled) {
+                    // 取消：保留已写入的 .part/.part.meta 断点，不计为失败。
+                    outcome->cancelled = true;
+                    lastError = QStringLiteral("已取消");
+                    lastFailureKind = DownloadFailureKind::Cancelled;
+                    stopAll = true;
+                    break;
+                }
+                if (slowThisAttempt) {
+                    // 慢源：已收字节已落成断点，标记来源不健康并立即换到下一来源。
+                    slowAbortedTargets.append(DownloadSourceTarget{source, url});
+                    markSourceSlow(source);
+                    lastError = QStringLiteral("%1 来源响应过慢，已换到下一来源")
+                                    .arg(downloadSourceName(source));
+                    lastFailureKind = DownloadFailureKind::Timeout;
+                    ++outcome->attempts;
+                    break;
+                }
                 continue;
             }
             // 服务端忽略 Range（200 返回完整内容）：从头写入，不把完整内容追加到断点后面。
@@ -546,7 +1159,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 continue;
             }
             QString writeError;
-            if (!writePart(partPath, response.body, append, &writeError)) {
+            if (!response.streamed && !writePart(partPath, response.body, append, &writeError)) {
                 lastError = writeError;
                 lastFailureKind = DownloadFailureKind::Io;
                 continue;
@@ -579,6 +1192,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 outcome->switched = source != preferred && url != preferredUrl;
                 outcome->resolvedUrl = url.toString();
                 outcome->bytes = item.size >= 0 ? item.size : QFileInfo(finalPath).size();
+                markSourceSucceeded(source);
                 return true;
             }
             // 校验失败的内容已被删除，下一轮从零开始；生效失败时保留已下载的内容，
@@ -594,6 +1208,12 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 validator.clear();
             }
         }
+        // 本来源的尝试全部失败：记录健康度（429 单独记录并已按退避重试，不据此换源）。
+        if (!(cancelled() || outcome->cancelled)) {
+            if (lastErrorWasRateLimit) markSourceRateLimited(source);
+            else markSourceFailed(source);
+        }
+        }
     }
     // 失败收尾：上次中断把原目标挪成了 <目标>.old，若还没能生效，就把它放回去，
     // 保证原有可用文件不会因为一次失败而丢失；断点内容保留给下一次继续。
@@ -604,6 +1224,11 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
     for (const auto &target : targets) sourceNames << downloadSourceName(target.source);
     outcome->failureKind = lastFailureKind;
     outcome->resolvedUrl = lastAttemptedUrl;
+    if (outcome->cancelled) {
+        outcome->failureKind = DownloadFailureKind::Cancelled;
+        outcome->failure = QStringLiteral("已取消");
+        return false;
+    }
     const auto failureText = lastError.isEmpty() ? QStringLiteral("未知错误") : lastError;
     if (!options.allowSourceSwitch && !recovery.allowOtherSource) {
         pauseForLock(lastFailureKind,
@@ -929,6 +1554,139 @@ bool SourcePreferenceStore::save(DownloadSourceMode mode, QString *error)
     return true;
 }
 
+QString downloadProfileKey(DownloadProfile profile)
+{
+    switch (profile) {
+    case DownloadProfile::LowFootprint: return QStringLiteral("low-footprint");
+    case DownloadProfile::Fast: return QStringLiteral("fast");
+    case DownloadProfile::Balanced: break;
+    }
+    return QStringLiteral("balanced");
+}
+
+QString downloadProfileName(DownloadProfile profile)
+{
+    switch (profile) {
+    case DownloadProfile::LowFootprint: return QStringLiteral("低占用");
+    case DownloadProfile::Fast: return QStringLiteral("高速");
+    case DownloadProfile::Balanced: break;
+    }
+    return QStringLiteral("平衡");
+}
+
+bool parseDownloadProfile(const QString &value, DownloadProfile *profile)
+{
+    if (!profile) return false;
+    const auto normalized = value.trimmed().toLower();
+    if (normalized == QStringLiteral("balanced") || normalized == QStringLiteral("balance")
+        || normalized == QStringLiteral("default")) {
+        *profile = DownloadProfile::Balanced;
+        return true;
+    }
+    if (normalized == QStringLiteral("low-footprint") || normalized == QStringLiteral("lowfootprint")
+        || normalized == QStringLiteral("low")) {
+        *profile = DownloadProfile::LowFootprint;
+        return true;
+    }
+    if (normalized == QStringLiteral("fast") || normalized == QStringLiteral("high")) {
+        *profile = DownloadProfile::Fast;
+        return true;
+    }
+    return false;
+}
+
+void applyDownloadProfile(DownloadProfile profile, DownloadOptions *options)
+{
+    if (!options) return;
+    options->profile = profile;
+    int concurrency = kBalancedFileConcurrency;
+    int chunks = kBalancedChunkConcurrency;
+    switch (profile) {
+    case DownloadProfile::LowFootprint:
+        concurrency = kLowFootprintFileConcurrency;
+        chunks = kLowFootprintChunkConcurrency;
+        break;
+    case DownloadProfile::Fast:
+        concurrency = kFastFileConcurrency;
+        chunks = kFastChunkConcurrency;
+        break;
+    case DownloadProfile::Balanced:
+        break;
+    }
+    // 只有仍为平衡档默认值的字段才替换：显式设置的并发/分块值优先。
+    if (options->concurrency == kBalancedFileConcurrency) options->concurrency = concurrency;
+    if (options->chunkCount == kBalancedChunkConcurrency) options->chunkCount = chunks;
+}
+
+namespace {
+constexpr int kDownloadTuningSchema = 1;
+
+QString defaultDownloadTuningFile()
+{
+    auto base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (base.isEmpty()) base = QDir::home().filePath(QStringLiteral(".local-launcher"));
+    return base + QStringLiteral("/download.json");
+}
+} // namespace
+
+DownloadTuningStore::DownloadTuningStore(QString filePath)
+    : path(filePath.isEmpty() ? defaultDownloadTuningFile() : filePath)
+{
+    load();
+}
+
+bool DownloadTuningStore::load()
+{
+    current = DownloadTuning{};
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isObject()) return false;
+    const auto root = document.object();
+    if (root.value(QStringLiteral("schema")).toInt() != kDownloadTuningSchema) return false;
+    DownloadProfile profile = DownloadProfile::Balanced;
+    if (!parseDownloadProfile(root.value(QStringLiteral("profile")).toString(), &profile))
+        return false;
+    const int rate = root.value(QStringLiteral("rateLimitKBps")).toInt(0);
+    if (rate < 0) return false;
+    current.profile = profile;
+    current.rateLimitKBps = rate;
+    return true;
+}
+
+bool DownloadTuningStore::save(const DownloadTuning &tuning, QString *error)
+{
+    const int rate = qMax(0, tuning.rateLimitKBps);
+    const QJsonObject root{{QStringLiteral("schema"), kDownloadTuningSchema},
+                           {QStringLiteral("profile"), downloadProfileKey(tuning.profile)},
+                           {QStringLiteral("rateLimitKBps"), rate}};
+    const QFileInfo info(path);
+    if (!QDir().mkpath(info.absolutePath())) {
+        if (error) *error = QStringLiteral("无法创建设置目录 %1").arg(info.absolutePath());
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error) *error = QStringLiteral("无法写入下载设置 %1").arg(path);
+        return false;
+    }
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        if (error) *error = QStringLiteral("无法保存下载设置 %1").arg(path);
+        return false;
+    }
+    current.profile = tuning.profile;
+    current.rateLimitKBps = rate;
+    return true;
+}
+
+void resetDownloadSourceHealth()
+{
+    auto &state = sourceHealthState();
+    QMutexLocker lock(&state.mutex);
+    for (auto &entry : state.entries) entry = SourceHealthEntry{};
+}
+
 bool sourceProvidesCategory(DownloadSource source, const QString &category)
 {
     if (source == DownloadSource::Official) return true;
@@ -993,10 +1751,25 @@ QVector<DownloadSourceTarget> downloadTargets(const QUrl &official, DownloadSour
     return targets;
 }
 
-DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
-                                  const DownloadSourcePolicy &policy,
-                                  const DownloadJsonFetch &fetch, qint64 maxBytes,
-                                  bool allowOtherSource)
+// 只有瞬时错误才在同一来源上重试；404/403 等明确的缺项立刻交给换源或 gating。
+bool retryableMetadataError(const QString &error)
+{
+    if (error.contains(QStringLiteral("404"))
+        || error.contains(QStringLiteral("403"))
+        || error.contains(QStringLiteral("Not Found"), Qt::CaseInsensitive))
+        return false;
+    if (rateLimited(error)) return true;
+    if (QRegularExpression(QStringLiteral("\\b5[0-9]{2}\\b")).match(error).hasMatch())
+        return true;
+    return classifyFetchError(error) == DownloadFailureKind::Timeout;
+}
+
+DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &category,
+                                      const DownloadSourcePolicy &policy,
+                                      const DownloadJsonFetch &fetch, qint64 maxBytes,
+                                      bool allowOtherSource, int retries,
+                                      int retryDelayMs, int rateLimitDelayMs,
+                                      const DownloadCancelPtr &cancel)
 {
     DownloadMetadata meta;
     meta.category = category;
@@ -1004,6 +1777,10 @@ DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
     meta.attemptedUrl = official.toString();
     if (!fetch) {
         meta.error = QStringLiteral("未配置取数实现");
+        return meta;
+    }
+    if (cancelledNow(cancel)) {
+        meta.error = QStringLiteral("已取消");
         return meta;
     }
     const auto other = policy.preferred == DownloadSource::Official ? DownloadSource::BmclApi
@@ -1029,25 +1806,72 @@ DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
         return meta;
     }
     QStringList failures;
+    const int attemptsPerSource = qMax(1, retries + 1);
     for (const auto &target : allowed) {
+        if (cancelledNow(cancel)) {
+            meta.ok = false;
+            meta.gated = false;
+            meta.error = QStringLiteral("已取消");
+            return meta;
+        }
         meta.attemptedUrl = target.url.toString();
-        QByteArray body;
-        QString failure;
-        if (fetch(target.url, &body, &failure)) {
-            if (maxBytes > 0 && body.size() > maxBytes) {
-                failures << QStringLiteral("%1：%2 响应过大")
-                                .arg(downloadSourceName(target.source), category);
-                continue;
+        QString lastFailure;
+        bool cancelledHere = false;
+        for (int attempt = 0; attempt < attemptsPerSource; ++attempt) {
+            if (cancelledNow(cancel)) {
+                cancelledHere = true;
+                break;
             }
-            meta.ok = true;
-            meta.body = body;
-            meta.source = target.source;
-            meta.switched = target.source != policy.preferred;
+            if (attempt > 0) {
+                const int delay = rateLimited(lastFailure) ? rateLimitDelayMs * attempt
+                                                           : retryDelayMs;
+                if (delay > 0 && !sleepCancellable(delay, cancel)) {
+                    cancelledHere = true;
+                    break;
+                }
+            }
+            QByteArray body;
+            QString failure;
+            bool fetched = false;
+            {
+                // 线程局部取消令牌 + 全局连接预算：阻塞的取数实现据此 abort 在途请求。
+                MetadataCancelScope cancelScope(cancel);
+                ConnectionPermit permit(cancel);
+                if (!permit.held) {
+                    cancelledHere = true;
+                    break;
+                }
+                fetched = fetch(target.url, &body, &failure);
+            }
+            if (cancelledNow(cancel)) {
+                cancelledHere = true;
+                break;
+            }
+            if (fetched) {
+                if (maxBytes > 0 && body.size() > maxBytes) {
+                    lastFailure = QStringLiteral("%1 响应过大").arg(category);
+                    break;
+                }
+                meta.ok = true;
+                meta.body = body;
+                meta.source = target.source;
+                meta.switched = target.source != policy.preferred;
+                return meta;
+            }
+            lastFailure = failure.isEmpty() ? QStringLiteral("取数失败") : failure;
+            if (attempt + 1 < attemptsPerSource && retryableMetadataError(lastFailure))
+                continue;
+            break;
+        }
+        if (cancelledHere || cancelledNow(cancel)) {
+            // 取消是中止而不是缺项：不设置 gated，不给出锁定恢复动作。
+            meta.ok = false;
+            meta.gated = false;
+            meta.error = QStringLiteral("已取消");
             return meta;
         }
         failures << QStringLiteral("%1：%2")
-                        .arg(downloadSourceName(target.source),
-                             failure.isEmpty() ? QStringLiteral("取数失败") : failure);
+                        .arg(downloadSourceName(target.source), lastFailure);
     }
     meta.error = failures.join(QStringLiteral("；"));
     if (policy.locked()) {
@@ -1060,6 +1884,83 @@ DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
                                  .arg(category, downloadSourceName(other));
     }
     return meta;
+}
+
+DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
+                                  const DownloadSourcePolicy &policy,
+                                  const DownloadJsonFetch &fetch, qint64 maxBytes,
+                                  bool allowOtherSource, const DownloadCancelPtr &cancel)
+{
+    return downloadMetadataImpl(official, category, policy, fetch, maxBytes, allowOtherSource,
+                                0, 0, 0, cancel);
+}
+
+bool MetadataPrefetchResult::ok() const
+{
+    for (const auto &item : items) {
+        if (!item.ok) return false;
+    }
+    return true;
+}
+
+MetadataPrefetchResult downloadMetadataBatch(const QVector<MetadataPrefetchItem> &items,
+                                             const DownloadSourcePolicy &policy,
+                                             const DownloadJsonFetch &fetch,
+                                             const MetadataPrefetchOptions &options)
+{
+    MetadataPrefetchResult result;
+    result.items.resize(items.size());
+    if (items.isEmpty()) return result;
+    const DownloadCancelPtr cancel = options.cancel;
+    auto fillCancelled = [&](int index) {
+        auto &meta = result.items[index];
+        meta = DownloadMetadata{};
+        meta.category = items.at(index).category;
+        meta.preferred = policy.preferred;
+        meta.attemptedUrl = items.at(index).official.toString();
+        meta.error = QStringLiteral("已取消");
+    };
+    if (!fetch) {
+        for (int index = 0; index < items.size(); ++index) {
+            result.items[index] = downloadMetadataImpl(items.at(index).official,
+                                                       items.at(index).category, policy, fetch,
+                                                       items.at(index).maxBytes,
+                                                       items.at(index).allowOtherSource, 0, 0, 0,
+                                                       cancel);
+        }
+        return result;
+    }
+    const int workers = qBound(1, options.concurrency, items.size());
+    const int retries = qMax(0, options.retries);
+    const int retryDelayMs = qMax(0, options.retryDelayMs);
+    const int rateLimitDelayMs = qMax(0, options.rateLimitDelayMs);
+    std::atomic<int> nextIndex{0};
+    QThreadPool pool;
+    pool.setMaxThreadCount(workers);
+    QVector<QFuture<void>> futures;
+    futures.reserve(workers);
+    for (int worker = 0; worker < workers; ++worker) {
+        futures.append(QtConcurrent::run(&pool, [&] {
+            for (;;) {
+                if (cancelledNow(cancel)) return;
+                const int index = nextIndex.fetch_add(1);
+                if (index >= items.size()) return;
+                const auto &request = items.at(index);
+                result.items[index] = downloadMetadataImpl(
+                    request.official, request.category, policy, fetch, request.maxBytes,
+                    request.allowOtherSource, retries, retryDelayMs, rateLimitDelayMs, cancel);
+            }
+        }));
+    }
+    for (auto &future : futures) future.waitForFinished();
+    pool.waitForDone();
+    // 取消后未开始或未完成的项统一标为「已取消」；不误报缺项，也不算锁定 gating。
+    for (int index = 0; index < items.size(); ++index) {
+        const auto &meta = result.items.at(index);
+        if (!meta.ok && (meta.error.isEmpty() || isCancelError(meta.error)))
+            fillCancelled(index);
+    }
+    return result;
 }
 
 QUrl sourceUrl(const QUrl &official, DownloadSource source)
@@ -1182,6 +2083,7 @@ QString downloadFailureKindKey(DownloadFailureKind kind)
     case DownloadFailureKind::Incomplete: return QStringLiteral("incomplete");
     case DownloadFailureKind::Io: return QStringLiteral("io");
     case DownloadFailureKind::Rejected: return QStringLiteral("rejected");
+    case DownloadFailureKind::Cancelled: return QStringLiteral("cancelled");
     case DownloadFailureKind::Unknown: return QStringLiteral("unknown");
     }
     return QStringLiteral("unknown");
@@ -1222,6 +2124,11 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
     }
     QDir().mkpath(root);
 
+    // 档位决定并发/分块默认值；显式设置的并发值优先。限速由取数实现按连接执行。
+    DownloadOptions effective = options;
+    applyDownloadProfile(effective.profile, &effective);
+    const DownloadCancelPtr cancel = effective.cancel;
+
     QVector<DownloadItem> pending;
     pending.reserve(items.size());
     QStringList rejected;
@@ -1238,14 +2145,18 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
         result.failed = rejected.size();
         Counters emptyCounters;
         SharedState emptyShared;
-        if (progress) progress(snapshot(items, emptyCounters, emptyShared, true));
+        if (progress) progress(snapshot(items, emptyCounters, emptyShared, true, cancelledNow(cancel)));
+        if (cancelledNow(cancel)) {
+            result.cancelled = true;
+            result.error = QStringLiteral("已取消");
+        }
         return result;
     }
 
     Counters counters;
     SharedState shared;
     std::atomic<int> pendingIndex{0};
-    const int workers = qBound(1, options.concurrency, pending.size());
+    const int workers = qBound(1, effective.concurrency, pending.size());
     QVector<ItemOutcome> outcomes(pending.size());
     QThreadPool pool;
     pool.setMaxThreadCount(workers);
@@ -1253,13 +2164,31 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
     futures.reserve(workers);
     for (int worker = 0; worker < workers; ++worker) {
         futures.append(QtConcurrent::run(&pool, [&pending, &outcomes, &counters, &shared,
-                                                 &pendingIndex, &fetch, source, &options, root] {
+                                                 &pendingIndex, &fetch, source, &effective, root,
+                                                 &cancel] {
+            // 在途字节增量：每收到一块就累加到 inFlightBytes，完成/失败时按项扣除。
+            auto inFlightDelta = [&counters](qint64 delta) {
+                if (delta > 0) counters.inFlightBytes.fetch_add(delta);
+            };
             for (;;) {
+                if (cancelledNow(cancel)) return;
                 const int index = pendingIndex.fetch_add(1);
                 if (index >= pending.size()) return;
+                {
+                    QMutexLocker lock(&shared.mutex);
+                    shared.currentFile = pending.at(index).relativePath;
+                }
                 ItemOutcome outcome;
-                const bool ok = fetchItem(pending.at(index), root, fetch, source, options, &outcome);
+                const bool ok = fetchItem(pending.at(index), root, fetch, source, effective,
+                                          &outcome, inFlightDelta);
+                if (outcome.reportedBytes > 0)
+                    counters.inFlightBytes.fetch_sub(outcome.reportedBytes);
                 outcomes[index] = outcome;
+                if (outcome.cancelled || cancelledNow(cancel)) {
+                    // 取消不计为失败；已完成内容与未完成断点都保留。
+                    counters.cancelled.fetch_add(1);
+                    continue;
+                }
                 if (ok) {
                     counters.completed.fetch_add(1);
                     if (outcome.recovered) counters.recovered.fetch_add(1);
@@ -1293,17 +2222,21 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
         }));
     }
 
-    // 控制线程按固定间隔汇报进度；回调只在这里调用，界面可以安全地排队处理。
+    // 控制线程按约 100 ms 节流汇报进度（含在途字节与取消状态）；回调只在这里调用，
+    // 界面可以安全地排队处理。取消请求置位后立即汇报一次并进入收尾。
     qint64 lastReport = 0;
     const auto start = QDateTime::currentMSecsSinceEpoch();
     for (;;) {
-        const int finished = counters.completed.load() + counters.failed.load();
+        const bool cancelRequested = cancelledNow(cancel);
+        const int finished = counters.completed.load() + counters.failed.load()
+            + counters.cancelled.load();
         const auto now = QDateTime::currentMSecsSinceEpoch();
-        if (progress && (now - lastReport >= 100 || finished >= pending.size())) {
-            progress(snapshot(items, counters, shared, false));
+        if (progress
+            && (now - lastReport >= 100 || finished >= pending.size() || cancelRequested)) {
+            progress(snapshot(items, counters, shared, false, cancelRequested));
             lastReport = now;
         }
-        if (finished >= pending.size()) break;
+        if (finished >= pending.size() || cancelRequested) break;
         QThread::msleep(20);
         if (now - start > 24LL * 60 * 60 * 1000) break;  // 兜底，不让线程无限等待
     }
@@ -1316,6 +2249,8 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
     result.local = counters.local.load();
     result.paused = counters.paused.load();
     result.failed = counters.failed.load() + rejected.size();
+    result.cancelledCount = counters.cancelled.load();
+    result.cancelled = cancelledNow(cancel) || result.cancelledCount > 0;
     result.switched = counters.switched.load();
     result.downloadedOfficial = counters.downloadedOfficial.load();
     result.downloadedBmclapi = counters.downloadedBmclapi.load();
@@ -1334,6 +2269,7 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
         file.recovered = outcome.recovered;
         file.local = outcome.local;
         file.paused = outcome.paused;
+        file.cancelled = outcome.cancelled;
         file.switched = outcome.switched;
         file.resolvedUrl = outcome.resolvedUrl;
         file.identityKnown = !pending.at(index).sha1.isEmpty() || !pending.at(index).md5.isEmpty();
@@ -1344,10 +2280,13 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
         file.recoveryOptions = outcome.recoveryOptions;
         file.recoveryHint = outcome.recoveryHint;
         result.files.append(file);
-        if (!outcome.failure.isEmpty()) result.failures << outcome.failure;
+        // 取消不是失败：不进入 failures，也不计入失败数。
+        if (!outcome.cancelled && !outcome.failure.isEmpty())
+            result.failures << outcome.failure;
     }
     result.downloadedBytes = counters.completedBytes.load() - counters.reusedBytes.load()
         - counters.localBytes.load();
-    if (progress) progress(snapshot(items, counters, shared, true));
+    if (result.cancelled) result.error = QStringLiteral("已取消");
+    if (progress) progress(snapshot(items, counters, shared, true, result.cancelled));
     return result;
 }

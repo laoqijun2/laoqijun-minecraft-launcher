@@ -29,9 +29,24 @@ struct Readiness {
     bool ready() const { return !version.isEmpty() && issues.isEmpty(); }
 };
 
+// 检查开关（来自全局设置与实例覆盖的有效值）：
+//  - verifyGame 为 true 时核对游戏文件的大小与内容校验值（声明了校验信息才校验）；
+//    false 时只保留最低启动条件：路径安全、元数据完整、文件存在且可读。
+//  - verifyJava 为 true 时核对 Java 版本是否满足游戏要求；false 时跳过版本兼容性，
+//    但仍保留可执行文件有效性与运行架构核对（路径与进程安全）。
+struct ReadinessOptions {
+    bool verifyGame = true;
+    bool verifyJava = true;
+};
+
 QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath);
+QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath,
+                                  const ReadinessOptions &options);
 
 // 用注入的平台能力与兼容库做同样的检查：自动化测试用它覆盖原生、兼容库、
 // 仅可转译和无可行组合四条路径，不需要真实 ARM64 设备。
 QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath,
                                   const RuntimeEnvironment &environment);
+QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath,
+                                  const RuntimeEnvironment &environment,
+                                  const ReadinessOptions &options);

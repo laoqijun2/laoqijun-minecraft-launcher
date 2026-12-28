@@ -90,14 +90,24 @@ struct InstallPlan {
     const InstallCategory *category(const QString &name) const;
 };
 
+// 安装开始前并行预取的元数据（版本描述、Java 运行时清单等无依赖请求）。
+// 预取命中时 buildInstallPlan 不再重复向来源请求版本描述；缺省为空时保持原行为。
+struct InstallMetadataPrefetch {
+    bool hasVersion = false;
+    DownloadMetadata version;
+    bool hasJavaManifest = false;
+    DownloadMetadata javaManifest;
+};
+
 // 读取版本描述与资源索引，列出全部安装项。来源缺项时返回 false 并说明原因；
-// 不写入 gameRoot，也不改动现有实例。
+// 不写入 gameRoot，也不改动现有实例。prefetch 非空时使用其中已预取的版本描述。
 bool buildInstallPlan(const CatalogVersion &version, const CatalogFetch &fetch,
                       const CatalogCache &cache, const DownloadSourcePolicy &source,
                       const QString &gameRoot, const QString &reuseRoot, InstallPlan *plan,
                       QString *error = nullptr,
                       const RuntimeEnvironment &environment = RuntimeEnvironment::detected(),
-                      bool allowMetadataSourceSwitch = false);
+                      bool allowMetadataSourceSwitch = false,
+                      const InstallMetadataPrefetch *prefetch = nullptr);
 
 // 后台安装的进度快照：工作线程更新，界面用定时器读取，不需要跨线程信号。
 class InstallProgressState {
@@ -124,6 +134,7 @@ struct ModFilePlacement {
 
 struct InstallResult {
     bool ok = false;
+    bool cancelled = false;  // 安装被取消（不视为失败；保留 .part/.part.meta 与已完成内容，可续传）
     QString error;
     QStringList failures;
     QString sourceKey;
@@ -189,6 +200,9 @@ struct InstallRequest {
     CatalogFetch fetch;
     DownloadFetch download;
     DownloadOptions downloadOptions;
+    // 协作式取消令牌；空表示不可取消。取消时尽快返回 cancelled=true，
+    // 保留断点与已完成内容；在途元数据与文件请求会被 abort。
+    DownloadCancelPtr cancel;
     DownloadSourcePolicy source;
     // 玩家已明确授权：仅为该次安装/预览所需的整组元数据（版本描述/资源索引/Java 清单/
     // 加载器元数据）临时改用另一来源；一次授权同时放开这组元数据，文件下载仍遵守

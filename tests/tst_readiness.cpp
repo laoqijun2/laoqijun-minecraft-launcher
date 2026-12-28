@@ -857,6 +857,75 @@ private slots:
             QVERIFY2(issues.contains(QStringLiteral("转译")), qPrintable(issues));
         }
     }
+    // 关闭游戏完整性验证：真实跳过大小/校验值核对（损坏内容不再阻止），但保留最低启动条件（缺文件仍阻止）。
+    void skippingGameIntegrityStillKeepsMinimumLaunchConditions()
+    {
+        Sample s;
+        s.complete();
+        // 资源内容损坏（同大小、哈希不符）：默认开启验证时阻止，关闭后跳过。
+        s.put(s.asset, "bad");
+        const auto strict = checkLocalGame(s.version, s.java, ReadinessOptions{true, true}).result();
+        QVERIFY(!strict.ready());
+        QVERIFY2(strict.issues.join('\n').contains(QStringLiteral("内容校验未通过")),
+                 qPrintable(strict.issues.join('\n')));
+        const auto skipped = checkLocalGame(s.version, s.java, ReadinessOptions{false, true}).result();
+        QVERIFY2(skipped.ready(), qPrintable(skipped.issues.join('\n')));
+        QVERIFY2(skipped.notes.join('\n').contains(QStringLiteral("跳过游戏文件完整性校验")),
+                 qPrintable(skipped.notes.join('\n')));
+        // 文件大小不符同样属于完整性：关闭后跳过。
+        s.put(s.asset, "abc");
+        s.put(s.version + "/1.20.1.jar", "a");
+        QVERIFY(!checkLocalGame(s.version, s.java).result().ready());
+        QVERIFY(checkLocalGame(s.version, s.java, ReadinessOptions{false, true}).result().ready());
+        // 但最低启动条件仍在：缺库文件仍报告，不因关闭验证而误报就绪。
+        QVERIFY(QFile::remove(s.executable));
+        s.complete();
+        s.put(s.asset, "bad");
+        QVERIFY(QFile::remove(s.game + "/libraries/demo/core.jar"));
+        const auto missing = checkLocalGame(s.version, s.java, ReadinessOptions{false, true}).result();
+        QVERIFY(!missing.ready());
+        QVERIFY2(missing.issues.join('\n').contains(QStringLiteral("core.jar")),
+                 qPrintable(missing.issues.join('\n')));
+        // 缺 Java 可执行文件仍是最低条件。
+        s.put(s.game + "/libraries/demo/core.jar", "lib");
+        s.put(s.asset, "bad");
+        QVERIFY(QFile::remove(s.executable));
+        const auto noJava = checkLocalGame(s.version, s.java, ReadinessOptions{false, false}).result();
+        QVERIFY(!noJava.ready());
+        QVERIFY2(noJava.issues.join('\n').contains(QStringLiteral("Java")),
+                 qPrintable(noJava.issues.join('\n')));
+    }
+
+    // 关闭 Java 版本兼容性验证：跳过版本不符；可执行文件有效性与运行架构核对仍保留。
+    void skippingJavaVersionStillKeepsExecutableAndArchitectureSafety()
+    {
+        Sample s;
+        s.complete();
+        const auto arch = QSysInfo::currentCpuArchitecture();
+        // 游戏要求 Java 17，实际为 Java 8：默认阻止，关闭版本验证后放行。
+        s.put(s.java + "/release", "JAVA_VERSION=\"1.8.0_202\"\nOS_ARCH=\"" + arch.toUtf8() + "\"\n");
+        const auto strict = checkLocalGame(s.version, s.java, ReadinessOptions{true, true}).result();
+        QVERIFY(!strict.ready());
+        QVERIFY2(strict.issues.join('\n').contains(QStringLiteral("游戏需要 Java 17")),
+                 qPrintable(strict.issues.join('\n')));
+        const auto skipped = checkLocalGame(s.version, s.java, ReadinessOptions{true, false}).result();
+        QVERIFY2(skipped.ready(), qPrintable(skipped.issues.join('\n')));
+        QVERIFY2(skipped.notes.join('\n').contains(QStringLiteral("跳过 Java 版本兼容性校验")),
+                 qPrintable(skipped.notes.join('\n')));
+        QCOMPARE(skipped.javaVersion, QStringLiteral("1.8.0_202"));
+        // 进程安全：架构不符即使关闭版本验证也阻止。
+        const QString foreign = arch == QStringLiteral("x86_64") ? QStringLiteral("aarch64")
+                                                                  : QStringLiteral("x86_64");
+        s.put(s.java + "/release", "JAVA_VERSION=\"17.0.9\"\nOS_ARCH=\"" + foreign.toUtf8() + "\"\n");
+        const auto wrongArch = checkLocalGame(s.version, s.java, ReadinessOptions{true, false}).result();
+        QVERIFY(!wrongArch.ready());
+        QVERIFY2(wrongArch.issues.join('\n').contains(QStringLiteral("架构")),
+                 qPrintable(wrongArch.issues.join('\n')));
+        // 版本验证关闭不影响可执行文件缺失检查。
+        QVERIFY(QFile::remove(s.executable));
+        const auto missing = checkLocalGame(s.version, s.java, ReadinessOptions{true, false}).result();
+        QVERIFY(!missing.ready());
+    }
 };
 
 QTEST_GUILESS_MAIN(ReadinessTests)

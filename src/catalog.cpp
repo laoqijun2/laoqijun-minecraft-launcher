@@ -26,6 +26,26 @@ QString manifestUrl()
     return QStringLiteral("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json");
 }
 
+// 版本清单与版本描述经统一元数据预取接缝取数：瞬时错误在同一来源上额外重试一次，
+// 来源顺序与锁定 gating 仍由 downloadMetadataBatch 保持一致。
+DownloadMetadata fetchCatalogMetadata(const QUrl &official, const QString &category,
+                                      const DownloadSourcePolicy &source,
+                                      const CatalogFetch &fetch,
+                                      bool allowOtherSource = false)
+{
+    MetadataPrefetchItem request;
+    request.official = official;
+    request.category = category;
+    request.maxBytes = kMaxBodyBytes;
+    request.allowOtherSource = allowOtherSource;
+    MetadataPrefetchOptions options;
+    options.concurrency = 1;
+    options.retries = 1;
+    options.retryDelayMs = 200;
+    options.rateLimitDelayMs = 600;
+    return downloadMetadataBatch({request}, source, fetch, options).items.first();
+}
+
 QString safeFileName(const QString &name)
 {
     static const QRegularExpression invalid(QStringLiteral("[^A-Za-z0-9._-]"));
@@ -420,8 +440,8 @@ QFuture<Catalog> loadCatalog(CatalogFetch fetch, const CatalogCache &cache,
         if (!fetch) {
             fetchError = QStringLiteral("未配置取数实现");
         } else {
-            const auto meta = downloadMetadata(QUrl(manifestUrl()), QStringLiteral("版本清单"),
-                                               source, fetch, kMaxBodyBytes);
+            const auto meta = fetchCatalogMetadata(QUrl(manifestUrl()), QStringLiteral("版本清单"),
+                                                   source, fetch);
             if (meta.ok) {
                 fetched = true;
                 body = meta.body;
@@ -483,9 +503,8 @@ QFuture<VersionPreview> previewVersion(const CatalogVersion &version, CatalogFet
         if (fromCache) {
             document = QJsonDocument::fromJson(body);
         } else {
-            const auto meta = downloadMetadata(version.url, QStringLiteral("版本描述"), source,
-                                               fetch, kMaxBodyBytes,
-                                               allowMetadataSourceSwitch);
+            const auto meta = fetchCatalogMetadata(version.url, QStringLiteral("版本描述"),
+                                                   source, fetch, allowMetadataSourceSwitch);
             fetchedMeta = meta;
             if (meta.ok) {
                 body = meta.body;

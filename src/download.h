@@ -6,7 +6,9 @@
 #include <QStringList>
 #include <QUrl>
 #include <QVector>
+#include <atomic>
 #include <functional>
+#include <memory>
 
 // 下载源。官方源指相应发布方的服务；BMCLAPI 是镜像源。
 // 选源策略（自动换源、锁定来源）属工单 08、09；这里只负责按玩家选择改写地址。
@@ -15,6 +17,15 @@ enum class DownloadSource { Official, BmclApi };
 QString downloadSourceName(DownloadSource source);
 QString downloadSourceKey(DownloadSource source);
 bool parseDownloadSource(const QString &value, DownloadSource *source);
+
+// 协作式取消令牌：下载、安装与元数据取数共用的取消接缝。置位后各层尽快中止在途
+// 请求，保留已验证文件与 .part/.part.meta 断点，再次安装可续传。
+struct DownloadCancel {
+    std::atomic_bool requested{false};
+    void cancel() { requested.store(true, std::memory_order_relaxed); }
+    bool isCancelled() const { return requested.load(std::memory_order_relaxed); }
+};
+using DownloadCancelPtr = std::shared_ptr<DownloadCancel>;
 
 // 玩家对下载来源的选择：自动按文件换源，或锁定只用一个来源。
 // 锁定后只有玩家显式授权才能为单个文件或单类元数据临时改用另一来源。
@@ -104,6 +115,19 @@ QVector<DownloadSourceTarget> downloadTargets(const QUrl &official, DownloadSour
 struct DownloadResume {
     qint64 offset = 0;
     QByteArray validator;  // ETag 或 Last-Modified 原值；空表示无法确认内容标识
+    // 真实取数实现可把响应流式写入 .part，避免整文件累积在内存；注入的测试接缝忽略它。
+    QString partPath;
+    // 单文件分块 Range：[rangeStart, rangeEnd)，rangeEnd 不含；两者都 < 0 表示普通续传。
+    qint64 rangeStart = -1;
+    qint64 rangeEnd = -1;
+    // 协作式取消令牌（来自 DownloadOptions.cancel）；空表示不可取消。
+    DownloadCancelPtr cancel;
+    // 单连接限速（KB/s）；0 表示不限速（来自 DownloadOptions.rateLimitKBps）。
+    int rateLimitKBps = 0;
+    // 本次响应已收字节数回调（仅本请求新增的字节，不是全文件累计）。返回 true 表示
+    // 请求方要求中止（例如判定来源过慢）；真实取数实现收到数据时调用，测试接缝用它
+    // 模拟慢源/取消。
+    std::function<bool(qint64 received)> onProgress;
 };
 
 // 一次取数的响应。partial 表示服务端按 Range 只返回了 resume.offset 之后的内容；
@@ -114,6 +138,9 @@ struct DownloadResponse {
     bool partial = false;
     QByteArray validator;  // 本次响应的 ETag 或 Last-Modified，供下一次续传使用
     qint64 totalSize = -1;  // 完整内容的字节数；无法确定时为 -1
+    bool streamed = false;        // 响应已直接写入 resume.partPath，body 为空
+    qint64 streamedBytes = 0;     // 本次实际写入 .part 的字节数
+    bool cancelled = false;       // 取数被取消令牌或慢源中止
 };
 
 // 取数接缝：读取 url 从 resume.offset 字节开始的内容，并按 Range 条件返回标识。
@@ -145,7 +172,42 @@ DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
                                   const DownloadSourcePolicy &policy,
                                   const DownloadJsonFetch &fetch,
                                   qint64 maxBytes = 64LL * 1024 * 1024,
-                                  bool allowOtherSource = false);
+                                  bool allowOtherSource = false,
+                                  const DownloadCancelPtr &cancel = {});
+
+// 一项待并行预取的元数据：official 为官方源地址，category 决定来源可用性与锁定语义，
+// maxBytes 限制响应体大小，allowOtherSource 仅对这一项授权临时改用另一来源。
+struct MetadataPrefetchItem {
+    QUrl official;
+    QString category;
+    qint64 maxBytes = 64LL * 1024 * 1024;
+    bool allowOtherSource = false;
+};
+
+// 元数据并行预取参数：concurrency 限制同时发出的请求数；retries 是同一来源遇到
+// 瞬时错误（429、5xx、超时、网络中断）时的额外重试次数，404/403 等缺项不重试。
+struct MetadataPrefetchOptions {
+    int concurrency = 4;
+    int retries = 2;
+    int retryDelayMs = 200;
+    int rateLimitDelayMs = 600;
+    // 取消令牌：置位后不再发起新请求，在途取数尽快中止，未完成项返回「已取消」
+    // 失败原因（不误报为缺项或锁定 gating）。空表示不可取消。
+    DownloadCancelPtr cancel;
+};
+
+struct MetadataPrefetchResult {
+    QVector<DownloadMetadata> items;  // 与请求顺序一致
+    bool ok() const;
+};
+
+// 并行预取多项相互独立的元数据（版本清单、版本描述、资源索引、Java 运行时清单等）。
+// 每一项都沿用 downloadMetadata 的来源策略、锁定 gating、逐项换源与恢复动作语义，
+// 只向允许来源发请求；并发受 options.concurrency 限制。
+MetadataPrefetchResult downloadMetadataBatch(const QVector<MetadataPrefetchItem> &items,
+                                             const DownloadSourcePolicy &policy,
+                                             const DownloadJsonFetch &fetch,
+                                             const MetadataPrefetchOptions &options = {});
 
 // 一次真实下载请求的组成：公开文件地址、User-Agent 与断点续传需要的 Range。
 // 结构里没有身份凭据字段，下载引擎也不会从别处取凭据；地址自身带凭据时拒绝请求。
@@ -206,21 +268,81 @@ struct DownloadProgress {
     qint64 totalBytes = 0;       // 声明大小合计，未声明大小的项目不计入
     qint64 completedBytes = 0;   // 已完成项目的大小合计
     qint64 reusableBytes = 0;
+    qint64 inFlightBytes = 0;    // 在途已收字节（未完成文件）；完成时并入 completedBytes，不重复计数
     QString current;             // 最近完成的项目
     QString currentSource;       // 最近完成项目的实际来源名称
+    QString currentFile;         // 正在下载/最近处理的项目相对路径
+    bool cancelled = false;      // 本次下载已被取消（保留已完成内容与断点）
 };
 
+// 下载档位。平衡档是默认值；低占用档降低并发与分块；高速档提高并发与分块。
+// 档位写入设置文件（DownloadTuningStore），由调用方在构造 DownloadOptions 时填入。
+enum class DownloadProfile { Balanced, LowFootprint, Fast };
+QString downloadProfileKey(DownloadProfile profile);
+QString downloadProfileName(DownloadProfile profile);
+bool parseDownloadProfile(const QString &value, DownloadProfile *profile);
+
+// 默认档位的并发参数：文件 10 路、分块 4 路、≥4 MB 才分块；全局在途连接预算 32。
+constexpr int kDownloadConnectionBudget = 32;
+constexpr int kBalancedFileConcurrency = 10;
+constexpr int kBalancedChunkConcurrency = 4;
+constexpr qint64 kBalancedChunkThresholdBytes = 4LL * 1024 * 1024;
+constexpr int kLowFootprintFileConcurrency = 4;
+constexpr int kLowFootprintChunkConcurrency = 2;
+constexpr int kFastFileConcurrency = 16;
+constexpr int kFastChunkConcurrency = 8;
+
 struct DownloadOptions {
-    int concurrency = 4;  // 并发上限，至少 1
+    int concurrency = kBalancedFileConcurrency;  // 文件并发上限，至少 1
     int retries = 3;      // 单个文件在同一个来源失败后的额外重试次数
     int retryDelayMs = 200;
     int rateLimitDelayMs = 600;    // HTTP 429 的退避基数，按尝试次数递增
     int sourceSwitchDelayMs = 100; // 换到另一来源前的短暂等待
     bool allowSourceSwitch = true; // 自动模式按文件换源；锁定来源时只允许首选来源
+    bool chunked = true;                     // 大文件启用多连接 Range 分块
+    qint64 chunkThresholdBytes = kBalancedChunkThresholdBytes; // 小于该阈值保持单连接
+    int chunkCount = kBalancedChunkConcurrency; // 单文件分块数（与文件并发共同限制总连接数）
+    // 下载档位：LowFootprint/Fast 在 concurrency/chunkCount 仍为平衡档默认值时才替换，
+    // 显式设置的并发值优先，便于测试与调用方精确控制。
+    DownloadProfile profile = DownloadProfile::Balanced;
+    int rateLimitKBps = 0;  // 单连接限速（KB/s）；0 表示不限速
+    // 自动模式下按慢换源：首 slowSourceWindowMs 内平均吞吐低于 slowSourceMinBytesPerSec
+    // 就中止当前来源并换到另一来源（锁定来源、无校验值或已是最后一个来源时不换）。
+    int slowSourceWindowMs = 1500;
+    qint64 slowSourceMinBytesPerSec = 160LL * 1024;
+    bool slowSourceSwitch = true;
+    // 协作式取消令牌；空表示不可取消。取消后保留 .part/.part.meta 与已完成内容。
+    DownloadCancelPtr cancel;
     // 玩家为单个文件选择的恢复方式，键为 relativePath。恢复只影响这一项：
     // 其余文件和之后的安装继续遵守原来的锁定设置。
     QHash<QString, DownloadItemRecovery> recoveries;
 };
+
+// 把档位对应的并发/分块默认值写入 options（只覆盖仍为平衡档默认值的字段）。
+void applyDownloadProfile(DownloadProfile profile, DownloadOptions *options);
+
+// 玩家下载档位与限速设置，保存在应用数据目录下的 download.json；
+// 没有文件或内容损坏时回落到平衡档、不限速，不阻止启动。
+struct DownloadTuning {
+    DownloadProfile profile = DownloadProfile::Balanced;
+    int rateLimitKBps = 0;
+};
+class DownloadTuningStore {
+public:
+    explicit DownloadTuningStore(QString filePath = {});
+
+    QString filePath() const { return path; }
+    DownloadTuning tuning() const { return current; }
+    bool load();
+    bool save(const DownloadTuning &tuning, QString *error = nullptr);
+
+private:
+    QString path;
+    DownloadTuning current;
+};
+
+// 清空进程内的来源健康度记录；自动化测试在用例之间调用以保证隔离。
+void resetDownloadSourceHealth();
 
 enum class DownloadFailureKind {
     None,
@@ -231,6 +353,7 @@ enum class DownloadFailureKind {
     Incomplete,   // 只取得部分内容
     Io,           // 本地写入、移动或读取失败
     Rejected,     // 路径或地址非法
+    Cancelled,    // 用户取消（不属于失败）
     Unknown,
 };
 QString downloadFailureKindKey(DownloadFailureKind kind);
@@ -246,6 +369,7 @@ struct DownloadFileOutcome {
     bool recovered = false;  // 上次中断留下的内容经校验后生效或旧文件被恢复
     bool local = false;   // 内容来自玩家提供的本地补件，没有向来源请求
     bool paused = false;  // 锁定来源缺项：停下来等待玩家选择恢复方式
+    bool cancelled = false;  // 因取消而中止（保留断点，不计为失败）
     bool switched = false;
     bool identityKnown = false;  // 清单声明了 SHA1 或 MD5，可确认内容标识
     int attempts = 0;
@@ -272,6 +396,8 @@ struct DownloadResult {
     int local = 0;       // 本地补件补齐的文件数
     int paused = 0;      // 锁定来源缺项、等待玩家处理的文件数
     int failed = 0;
+    int cancelledCount = 0;  // 因取消而中止的项目数（不计入 failed）
+    bool cancelled = false;  // 本次下载被取消（保留已完成内容与断点）
     int switched = 0;
     int downloadedOfficial = 0;
     int downloadedBmclapi = 0;
@@ -314,7 +440,10 @@ bool activateStagedFile(const QString &stagedPath, const QString &finalPath,
 // - 并发数受限，失败项按重试次数重试，最终逐项报告。
 // - 已有目标文件不会在网络取数前被删除：只有通过校验的新内容才会替换它；
 //   下载或校验失败时原文件保持原样（崩溃遗留在 <目标>.old 的恢复属工单 10）。
-// progress 在控制线程中被周期调用（可能为空）。测试通过它观察进度与来源无关的行为。
+// - options.cancel 置位时中止在途请求并尽快返回：已完成与已验证内容保留，
+//   未完成的 .part/.part.meta 断点保留，result.cancelled 为真。
+// progress 在控制线程中被周期调用（约 100 ms 节流，可能为空）；含已完成字节、
+// 在途已收字节、当前文件与取消状态。测试通过它观察进度与来源无关的行为。
 DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &root,
                              const DownloadFetch &fetch, DownloadSource source,
                              const std::function<void(const DownloadProgress &)> &progress = {},

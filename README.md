@@ -2,53 +2,125 @@
 
 > **非官方项目**：与 Mojang Studios、Microsoft 无关联，未经其批准或背书。Minecraft 是 Mojang/Microsoft 的商标。本项目不分发游戏本体、Java 运行时、模组或加载器文件；请使用自己合法取得的游戏。
 
-一个使用 **C++17 + Qt 6 Widgets** 编写的本地 Minecraft Java 版启动器，在 Linux 桌面（AMD64）上开发并完成实机验证，同时验证了 Windows x86_64/ARM64 与 Linux ARM64 的交叉编译（仅编译，未运行）。支持本地游戏检查与启动、官方版本清单与安装、自动 Java 管理、离线账号、实例隔离与导入、实验版压缩包、旧版/远古版、Fabric/Quilt/Forge/NeoForge/LiteLoader/Legacy Fabric、OptiFine、模组前置库、锁定下载源与断点续传，以及微软账号登录（真实登录待项目应用注册与 Mojang 白名单批准）。
+一个使用 **C++17 + Qt 6（全量 Kirigami/QML 界面，不链接 Qt Widgets）** 编写的本地 Minecraft Java 版启动器，在 Linux 桌面（AMD64）上开发并完成实机验证；支持本地游戏检查与启动、官方版本清单与安装、自动 Java 管理、离线/微软账号、实例隔离与导入、实验版压缩包、旧版/远古版、Fabric/Quilt/Forge/NeoForge/LiteLoader/Legacy Fabric、OptiFine、模组前置库、锁定下载源与断点续传，以及 HMCL 式版本分区下载页、关闭确认与优雅退出、低占用软件渲染开关和 KDE 主题同步。微软登录使用本机未跟踪文件提供的项目自有 Client ID；真实登录与 Mojang 白名单联测待验证。
 
 **主要功能**
 
-- 首页检查本地游戏与 Java 并显示缺失项；就绪后直接启动，窗口行为可选保持、隐藏后恢复或完全退出。
+- **Kirigami/QML 界面**。首页可启动当前实例。通过「实例」打开独立的新建与管理窗口。
+- **关闭与退出**：点关闭先弹确认（空闲/有在途任务/游戏运行中三种说明）；确认后取消在途登录、下载/安装、元数据、启动准备等请求，保留下载 `.part` 断点，游戏继续运行（`detach()`），启动器有界等待后退出；设置页提供「关闭时确认」开关（默认开）。
+- **HMCL 式下载页**：版本按正式版/快照版/远古版本/愚人节版本/其他分区（默认仅正式版展开，搜索跨区并自动展开），愚人节版本单独成区；自动安装（推荐版本 + 加载器）与手动安装（分类浏览、选版本、加载器/OptiFine、安装清单五分组、预计下载/已可复用）；进度含在途字节，取消保留断点可续传。整合包可从文件、目录或 HTTPS 直链导入。
+- **下载引擎**：连接复用、按慢换源与来源健康度、动态分块与并发档位（平衡/低占用/高速，可限速）、元数据并行与 Java/游戏下载重叠、in-flight 进度。
+- **低占用与主题**：未指定渲染方式时默认使用 Qt Quick 软件渲染；保留已保存的选择。滚动不够流畅时，在设置页关闭「低占用模式」并重启即可回到硬件渲染。启动器跟随 KDE 配色、图标与字体；应用内浅色、深色选择覆盖系统配色。
 - 官方清单浏览与原版安装：校验下载、断点续传、逐文件自动换源，可锁定官方源/BMCLAPI；本地补件与单文件临时换源。
 - Java 自动匹配与下载；实例级 Java 指定。
 - 多实例隔离、已有游戏导入、官方实验版 ZIP 导入、模组依赖自动补齐。
 - 旧版布局与远古 Alpha/Beta；Fabric、Quilt、Forge、NeoForge、LiteLoader、Legacy Fabric；OptiFine 独立安装与 Forge/NeoForge 组合（按发布方依据拦截已知冲突）。
 - 启动准备移出界面线程；启动诊断与凭据脱敏。
-- 微软账号登录协议流程已实现（系统浏览器 PKCE / 设备码 → Xbox Live/XSTS → Minecraft 资格与档案），当前为会话级在线身份；面向普通玩家的登录体验与持久化计划见 [工单 36](.scratch/qt-minecraft-launcher/issues/36-microsoft-login-experience.md) 与 [微软登录接入教程](docs/guides/microsoft-login-setup.md)。
+- 微软账号登录协议流程已实现（系统浏览器 PKCE / 设备码 → Xbox Live/XSTS → Minecraft 资格与档案），支持凭据库/本地加密持久化、自动静默刷新、多账号并存与刷新失败要求重新登录；真实登录联测与公开分发接入方式见 [ADR-0005](docs/adr/0005-local-client-id-conflict.md)、[工单 36](.scratch/qt-minecraft-launcher/issues/36-microsoft-login-experience.md) 与 [微软登录接入教程](docs/guides/microsoft-login-setup.md)。
 
-**截图**
+**截图（2026-12-26，真实 KDE Wayland 会话，暗色 Breeze 配色）**
 
-![启动器首页（本机路径已隐藏）](docs/evidence/forge-fabric-isolation-home-forge.png)
+![启动器首页](docs/evidence/screenshots/home-final.png)
 
-![Forge + OptiFine 视频设置](docs/evidence/28-forge-optifine-video-settings.png)
+![HMCL 式下载页](docs/evidence/screenshots/download-final.png)
 
-![NeoForge 1.20.1 主菜单](docs/evidence/neoforge-1-20-1-main-menu.png)
+![设置页](docs/evidence/screenshots/settings-final.png)
 
-> 截图来自 Linux AMD64 实机测试，启动器界面里显示的本机路径已隐藏。更多截图与实测记录见 [docs/evidence/](docs/evidence/)。
+> 截图来自 Linux AMD64 真实 KDE Wayland 会话（1040×720），启动器界面里显示的本机路径已隐藏。6 页最终截图（首页/下载/设置/账号/实例/模组）与更多实测记录见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5.4 与 [docs/evidence/](docs/evidence/)。
 
-**验证状态（2026-12-22）**：Linux AMD64 完成真实下载、安装与实机启动（1.20.1、1.12.2、1.6.4、13w41a、a1.2.6、b1.7.3、1.17.1/Java 16、1.21.11/Java 21、26.4.1/Java 25 及多个加载器与 OptiFine 组合）；Windows x86_64 与 Windows ARM64 完成真实交叉编译（**未运行**）；Linux ARM64 完成真实交叉编译（**未运行**）；macOS 未编译（缺 Apple SDK）。微软账号真实登录待项目微软应用与 Minecraft 白名单批准。完整范围与未完成项见 [docs/spec-status.md](docs/spec-status.md)。
+**验证状态（2026-12-26；QML 重写轮）**：Linux AMD64 / KDE Wayland 真实会话完成 6 页启动与截图、下载页真实清单（936 版本）、1.20.1 预览与安装 5 s 取消（断点保留）、空闲退出无残留；`scripts/check.sh` 的 45 个套件按同一命令行逐套件构建运行，**747 passed / 0 failed / 2 skipped**；`qmllint` 17 个 QML 文件 0 errors / 147 warnings；`desktop-file-validate` 通过。下载基准：1.12.2 全新安装（含 Java 8）187.5 s → 75.1 s 中位（约 2.5×）；首帧、RSS 与包体对照见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5。**未达标**：硬件渲染空闲 RSS +10.5%、二进制 +15.6%；**未做**：1.20.1 真实 UI 全量安装到完成、HMCL 同机对比、本轮 Windows/macOS 交叉编译、真实微软登录/KWallet 联测。
+
+此前 2026-12-22 的实机记录仍作为历史证据保留：Linux AMD64 完成真实下载、安装与实机启动（1.20.1、1.12.2、1.6.4、13w41a、a1.2.6、b1.7.3、1.17.1/Java 16、1.21.11/Java 21、26.4.1/Java 25 及多个加载器与 OptiFine 组合）；Windows x86_64、Windows ARM64 与 Linux ARM64 完成真实交叉编译（**未运行**）；macOS 未编译（缺 Apple SDK）。这些记录属于 Widgets 时代树；本轮 QML-only 树未在真实会话启动游戏进入主菜单，也未重新执行交叉编译。完整范围与未完成项见 [docs/spec-status.md](docs/spec-status.md) 与 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5.6。
 
 ## 构建与运行
 
-使用 C++17、Qt 6.5 或更新版本、qmake 及对应编译工具。需要 Qt Widgets、Concurrent、SVG 和 Qt Test。以下命令适用于安装了 `qmake6` 和 GNU Make 的 Linux 桌面。
+软件显示名、包名与可执行文件均使用 GitHub 仓库名 `laoqijun-minecraft-launcher`；应用数据目录仍沿用 `Local Launcher` 以兼容既有账号与实例。
+
+使用 C++17、Qt 6.5 或更新版本、qmake 及对应编译工具。需要 Qt 的 Core、Gui、Qml、Quick、Concurrent、Network 与 SVG（`launcher.pro`：`QT += concurrent svg network qml quick`；`ldd` 另有 DBus、OpenGL 等间接链接）以及 Qt Test；**不链接 Qt Widgets**（`launcher.pro` 无 `widgets`，`ldd` 无 `libQt6Widgets`）。运行还需要 QML 模块：Kirigami（如 `qml6-module-org-kde-kirigami`）与 Qt Quick Controls 2（随 Qt Declarative 提供）；KDE 桌面建议安装 `qqc2-desktop-style`（提供 `org.kde.desktop` 风格；缺失时回退 Qt 默认风格，不阻断启动）。以下命令适用于安装了 `qmake6` 和 GNU Make 的 Linux 桌面。
+
+整合包读写需要支持 ZIP、7z 与 LZMA2 的 libarchive 开发库（Linux 和 macOS 链接 `-larchive`，MSVC 链接 `archive.lib`）。
 
 原生库解压使用 zlib。Linux 与 macOS 链接系统提供的 zlib（开发包通常已随系统安装）；Windows 构建需要自备 zlib 开发库：MSVC 提供 `zlib.lib`（例如用 vcpkg 安装 `zlib` 并把库目录加入 `LIB`），MinGW 与 llvm-mingw（`win32-g++`、`win32-clang-g++`）提供 `-lz`。
 
+可选凭据依赖（qmake 自动探测头文件/库或 `pkg-config`，缺失时仍可构建，但对应保护级别不可用）：
+- OpenSSL 开发库（`libcrypto`，`openssl/evp.h`）：本地 AES-256-GCM 加密凭据回退；缺失时凭据持久化不可用。
+- Qt6Keychain（Linux 上 `qt6keychain/keychain.h` + `libqt6keychain`，如 `qt6keychain-dev`）：优先使用系统凭据库（libsecret/KWallet）；缺失时退回本地加密文件。Windows/macOS 使用系统凭据 API，无需 Qt6Keychain。
+
 ```sh
-mkdir -p build/app build/tests
+mkdir -p build/app
 qmake6 -o build/app/Makefile launcher.pro CONFIG+=release
 make -C build/app -j4
-./build/app/local-launcher
+./build/app/laoqijun-minecraft-launcher
 ```
 
-Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-windows.sh --fetch`，说明、产物与边界见 [Windows x86_64 交叉编译记录](docs/evidence/cross-compile-windows.md)。Linux ARM64 同样可在 Linux AMD64 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-linux-arm64.sh`，见 [Linux ARM64 交叉编译记录](docs/evidence/cross-compile-linux-arm64.md)。Windows ARM64 的真实完整编译与 macOS x86_64/arm64 的可行性/阻塞（缺 Apple SDK，未编译）见 [其他目标交叉编译记录](docs/evidence/cross-compile-other-targets.md)。按当前验证口径，非本机架构/系统只做编译验证、不做运行测试；以上产物均未运行，不替代实机验收。交叉编译产物与临时工作树不入库，可用对应脚本复现。
+测试与测量：
 
-## 选择要检查的内容
+```sh
+# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 55 个套件（需要 offscreen 平台插件）
+JOBS=2 ./scripts/check.sh
 
-- **游戏目录** 支持标准的游戏根目录、具体的版本文件夹或直接粘贴版本描述文件路径。目录包含多个版本时会提示选择。首个验证样例为现代原版 1.20.1。
-- **Java 运行时** 可以选择 Java 可执行文件或输入 Java 安装目录。默认显示系统可找到的 Java。检查读取安装目录的运行时信息，识别 `1.8.0_x` 与 `17.x` 两种版本写法。Java 8 游戏要求 Java 8，Java 16 及以上的游戏也接受更新的运行时，因此 Java 21 可以满足要求 Java 17 的 1.20.1。1.20.1 对应 Java 17。
-- **架构说明** 运行时未声明架构、或与本机架构不同时不阻止检查，只记录提示。跨架构是否真正可用取决于游戏原生库，属后续工单的验证范围（见 `docs/adr/0002-separate-launcher-and-game-architectures.md`）。
-- **检查详情** 覆盖客户端、按平台规则与架构变体筛选的依赖库、日志配置、资源索引及资源文件。根据描述中提供的大小和校验值检查内容。大资源包的读取在后台进行。
+# 界面测量（真实 KDE Wayland 会话；脚本使用临时 HOME，不修改真实配置）
+python3 scripts/measure-ui-rewrite.py attach  --bin build-clean/app/laoqijun-minecraft-launcher --runs 7
+python3 scripts/measure-ui-rewrite.py startup --bin build-clean/app/laoqijun-minecraft-launcher --runs 7
+python3 scripts/measure-ui-rewrite.py idle    --bin build-clean/app/laoqijun-minecraft-launcher --runs 3
+python3 scripts/measure-ui-rewrite.py idle    --bin build-clean/app/laoqijun-minecraft-launcher --render software --runs 3
+```
 
-「文件检查通过」只表示本轮文件检查通过，不代表游戏可以运行。文件齐备后可用当前离线身份启动该实例；游戏兼容性验证、自动下载、继承版本与跨架构运行由后续工单处理。界面方案已按工单 30 的实测结果确定为 Qt Widgets（见[界面方案实测与选择](#界面方案实测与选择工单-30)与[实测记录](docs/evidence/ticket-30-qt-ui.md)）。
+2026-12-26 的 45 套件全量结果为 **747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包、`compat` 冻结缓存各 1 项按设计跳过）；`scripts/check.sh` 之后登记增至 55 个套件（新增 `gamedirectory`、`folderpicker`、`packformat`、`packworkflow`、`packarchive`、`packnetwork`、`packui`、`instancefiles`、`instancewindows`、`packrecovery`）。2026-12-29 复验其中新增的 `packrecovery` 为 **6 passed / 0 failed / 0 skipped**（4 个用例 + init/cleanup，需 `CURSEFORGE_API_KEY` 为空）；其余新增套件与完整 55 套件同批运行结果待补跑留档。`qmllint`（`/usr/lib/qt6/bin/qmllint`）17 个 QML 文件 0 errors / 147 warnings（`unqualified access`、`var` 块作用域提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。
+
+Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-windows.sh --fetch`，说明、产物与边界见 [Windows x86_64 交叉编译记录](docs/evidence/cross-compile-windows.md)。Linux ARM64 同样可在 Linux AMD64 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-linux-arm64.sh`，见 [Linux ARM64 交叉编译记录](docs/evidence/cross-compile-linux-arm64.md)。Windows ARM64 的真实完整编译与 macOS x86_64/arm64 的可行性/阻塞（缺 Apple SDK，未编译）见 [其他目标交叉编译记录](docs/evidence/cross-compile-other-targets.md)。**注意**：上述交叉编译记录与脚本来自 2026-12-22（Widgets 时代树）；本轮 QML-only 树未在本机执行交叉编译（环境无 llvm-mingw / Qt 目标包），沿用「非本机架构/系统只做编译验证、不做运行测试」的约定。交叉编译产物与临时工作树不入库，可用对应脚本复现。
+
+### Arch / CachyOS 本机打包（x86_64）
+
+在仓库根目录用普通用户运行 `makepkg`。默认在 `build-pacman/` 独立构建，不复制工作树，也不把源码目录 `src/` 当成临时目录。已有同名包时，确认要覆盖它再用 `makepkg --force`。
+
+```sh
+makepkg
+pacman -Qip ./laoqijun-minecraft-launcher-0.1.0-10-x86_64.pkg.tar.zst
+```
+
+**仅限本机自用，请勿公开发布。** 构建时若存在 `src/auth_local.h`，其中的微软应用 Client ID 会编入主程序。若没有该文件，微软登录需另行配置 `LAUNCHER_MS_CLIENT_ID`。
+
+[PKGBUILD](PKGBUILD) 使用 `-Oz`、LTO、链接时移除未使用的节、strip 和 Zstd `--ultra -22`。包内只安装主程序、桌面入口、图标和许可证；Qt 6、Kirigami 等由系统提供，不捆绑 Java 或游戏文件。安装、升级或卸载后若 KDE 菜单未及时刷新，可运行 `kbuildsycoca6 --noincremental`。
+
+2026-12-28 构建的 `0.1.0-9` 压缩包为 **836,651 B**，安装文件合计 **2,384,001 B**（不含系统依赖）。
+
+## 界面导航
+
+主窗口保留六项导航。新建实例和管理实例使用独立窗口，同一实例只打开一个管理窗口。首次运行引导仍在主窗口内完成。
+
+| 页面 | 主要内容 |
+| --- | --- |
+| 首页 | 当前实例、启动和取消、失败诊断、游戏目录、当前身份与快捷入口 |
+| 下载 | 游戏目录、搜索与下载源状态；自动安装（推荐版本 + 加载器）；手动安装（正式版/快照版/远古版本/愚人节版本分区、预览、加载器/OptiFine、安装清单五分组、预计下载/已可复用）；安装确认、进度/取消/续传；模组和整合包导入入口 |
+| 实例 | 单击选择，右下角启动。顶部添加实例，双击打开管理窗口。可导入已有游戏或整合包 |
+| 模组 | 选择实例，查询 Fabric API 等前置库（Modrinth 官方，校验 SHA1/大小），预览并补齐到实例 `mods/` 目录；进度/取消/失败恢复 |
+| 账号 | 离线账号新建/重命名/选择/删除；微软账号浏览器登录（授权码 + PKCE 回环）与设备码登录（代码、倒计时、复制/打开、取消）；刷新、登出、多账号并存与凭据保护说明 |
+| 设置 | 外观（跟随系统/深色/浅色）；下载源（自动/仅官方/仅 BMCLAPI）；代理（跟随系统/直连/HTTP/SOCKS5）；下载档位（平衡/低占用/高速）与限速；窗口行为与关闭时确认；游戏完整性验证、Java 兼容性验证、Java 路径；低占用模式（默认开启，软件渲染，重启生效）；重新运行首次运行引导 |
+
+### 选择文件夹
+
+「游戏目录 → 更改目录… → 浏览…」和「导入本地游戏 → 选择目录」共用一个按需打开的目录窗口。单击或按 ↑ / ↓ 选中，选中行有描边、加粗文字和「已选」标记。双击或按 Enter 进入子目录，按 Backspace 返回上级，也可输入完整路径后点「转到」。隐藏目录会标出「隐藏」。
+
+点击选择按钮回填路径，Esc 或「取消」保留原值。更改安装位置还需单独点击「确认并归并」。Java、压缩包等文件仍使用原文件选择器。
+
+## 游戏目录与旧实例归并
+
+**游戏目录就是安装位置。** 首页和下载页共用一个「游戏目录」。默认位置为 `~/.local/share/Local Launcher/game`。要换盘，点击「更改目录…」，在对话框中选择或输入一个空目录（「浏览…」打开目录窗口）。启动时由控制器按实例或全局检查设置自动核对，没有单独的「检查与启动路径」入口。
+
+1. 升级后若检测到以前单独保存的实例，启动器会提示「归并旧实例到游戏目录」。保持原值可将旧实例归并到默认位置，也可以填写新位置。点击「取消」会保留旧布局，之后可在首页或下载页点「归并旧实例…」。
+2. 关闭游戏和其他启动器窗口，等待下载、检查和导入结束。确认路径和可用空间后，点击「确认并归并」。复制和校验期间请保持磁盘连接。
+3. 成功后，启动器会记住新位置，并按它重新计算下载清单。原文件保留作为备份。重启后可检查旧实例的存档，再在安装确认框核对新版本的目标路径。
+
+游戏目录下的 `versions/`、`assets/` 和 `libraries/` 存放托管的游戏文件，`instances/<id>/` 分别保存每个实例的存档、模组和配置。归并保留外部导入的来源引用，请保留这些来源。账号、启动器设置和 Java 运行时位置不变。
+
+若目标存在同名内容、磁盘空间不足、目录相互嵌套或遇到无法安全重建的链接，归并会停止并保留原位置。请根据提示检查，再选择空目录重试。自选磁盘离线时请先重新连接，不要在挂载点新建同名目录。
+
+## 启动验证
+
+设置页的「游戏完整性验证」与「Java 兼容性验证」默认都开启。前者核对游戏文件，后者核对选定的 Java 与游戏需要的版本和架构。自动检测 Java、自动下载运行时是独立选项。
+
+双击实例打开管理窗口，在「设置」分区调整这两项验证。新实例默认使用全局设置。关闭「使用全局设置」后可以单独调整这两项验证，再次跟随全局时保留本地选择。关闭验证后仍需读取版本描述、定位可执行的 Java 和准备启动参数。
 
 ## 旧版正式版与快照
 
@@ -60,7 +132,7 @@ Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`
 
 ## 离线账号
 
-首页「离线玩家名」一行管理本机保存的自定义离线账号：输入玩家名后点「保存账号」，或用左侧下拉框在已保存的账号之间切换。启动时使用当前选中的身份，游戏收到的 `--username` 与 `--uuid` 都由这个账号决定。身份由玩家名推导：同名账号始终是同一名本地玩家，不同账号（包括仅大小写不同的名字）之间互不混淆。
+账号页「离线账号」区域管理本机保存的自定义离线账号：输入玩家名后新建离线账号，或在已保存的账号之间切换。启动时使用当前选中的身份，游戏收到的 `--username` 与 `--uuid` 都由这个账号决定。身份由玩家名推导：同名账号始终是同一名本地玩家，不同账号（包括仅大小写不同的名字）之间互不混淆。
 
 账号列表和上次的选择保存在应用数据目录下的 `accounts.json`（Linux 上为 `~/.local/share/Local Launcher/accounts.json`），重启启动器后恢复上次的有效选择。文件中与玩家名不一致的条目会被丢弃，过期的选择不会被恢复成别的身份。账号只读写本地文件，不访问网络，断网时仍可切换账号并启动本地游戏。
 
@@ -68,33 +140,50 @@ Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`
 
 ## 微软账号登录
 
-首页「登录微软账号」由系统浏览器完成微软登录：优先使用授权码 + PKCE（授权结果经本机环回回调送回），无法建立本地回调时改用设备码（在浏览器中输入启动器显示的代码）。成功后依次经 Xbox Live、XSTS 与 Minecraft 官方服务确认游戏资格并读取档案，自动选中这个在线身份；「启动游戏」以该身份启动已就绪实例，游戏收到的 `--username`、`--uuid`、`--accessToken`、`--userType msa`、`--xuid` 与 `--clientId` 都来自这次确认过的在线身份。
+账号页与首次运行引导均提供两种**微软账号**登录方式：
 
-登录只使用项目自己的应用接入配置，启动器不内置任何第三方 Client ID。设置环境变量 `LAUNCHER_MS_CLIENT_ID`（需要时用 `LAUNCHER_MS_TENANT` 指定租户，默认 `consumers`）后才会发出登录请求；没有配置时登录入口会说明缺少接入配置，不发出任何请求。正式登录还要求该应用在 Minecraft 应用白名单中登记，因此**项目当前还没有自己的应用接入资格，真实登录联测未做**；当前验证全部使用可控官方响应与虚构凭据。注册与申请步骤见 [微软登录接入教程](docs/guides/microsoft-login-setup.md)，面向普通玩家的登录体验与持久化计划见工单 36。
+- **浏览器登录**：授权码 + PKCE，经系统浏览器打开微软官方页面，授权结果由 `http://localhost:<随机端口>/` 本机环回回调送回；回调不可用时自动回退**设备码登录**。
+- **设备码登录**：微软签发一次性用户码，启动器显示大号代码、复制按钮、官方验证链接、有效期倒计时与取消按钮；玩家在浏览器打开 `https://www.microsoft.com/link` 输入代码即可完成登录。
 
-失败时（取消授权、登录请求失败、无法确认游戏资格、缺少接入配置）界面说明原因与恢复建议，可以重试或手动改选已保存的离线账号；登录失败绝不会自动改用离线身份。在线身份只属于本次会话，不写入 `accounts.json`，启动器也不保存刷新令牌；重启后恢复上次保存的离线账号（持久化加密保存与多微软账号设计见工单 36）。身份验证信息只发往 `login.microsoftonline.com`、`user.auth.xboxlive.com`、`xsts.auth.xboxlive.com` 与 `api.minecraftservices.com` 等官方地址，下载镜像不接触登录凭据；登录请求的跨主机重定向不会被跟随，设备码验证地址必须是微软 HTTPS 官方入口。窗口提示、日志和复制出的诊断内容经 `redactSecrets` 脱敏，不显示访问令牌、刷新令牌、授权码或原始响应。
+登录成功或失败都会在界面上显示真实阶段提示（不会出现只显示「已请求登录」却无后续反馈的情况）；脱敏阶段日志写入应用数据目录的 `diagnostics.log`（权限 0600，不含授权码、设备码、令牌或 URL 查询参数），可在「查看详情」中查看。取消登录会中断后台等待且不切换身份。成功后依次经 Xbox Live、XSTS 与 Minecraft 官方服务确认游戏资格并读取档案，自动选中这个在线身份；「启动游戏」以该身份启动已就绪实例，游戏收到的 `--username`、`--uuid`、`--accessToken`、`--userType msa`、`--xuid` 与 `--clientId` 都来自这次确认过的在线身份。
 
-应用接口在 `src/auth.h` / `src/auth.cpp`：`MicrosoftAuth` 是界面与自动化测试共用的登录入口，网络取数、系统浏览器与本地回调都是可注入接缝；真实实现放在 `src/authfetch.cpp`，仅主程序链接，测试套件不链接 Qt Network、不联网。
+本机环回回调使用 `http://localhost:<随机端口>/`，与 Microsoft Entra 公共客户端登记的 `http://localhost` 匹配（localhost 忽略端口，路径归一化为 `/`）；若应用注册的是带路径的 URI，需在 Azure 门户补登记 `http://localhost` 或同步调整 `src/authfetch.cpp`。
+
+登录只使用项目自己的应用接入配置，启动器不内置任何第三方 Client ID。按用户要求，本机 Client ID 由 `scripts/setup-local-client-id.sh` 写入被 `.gitignore` 排除的 `src/auth_local.h`（不随公开仓库同步），可用环境变量 `LAUNCHER_MS_CLIENT_ID` 覆盖（需要时用 `LAUNCHER_MS_TENANT` 指定租户，默认 `consumers`）；没有配置时登录入口会说明缺少接入配置，不发出任何请求。正式登录还要求该应用在 Minecraft 应用白名单中登记，因此**真实登录与白名单联测尚未完成**；当前验证全部使用可控官方响应与虚构凭据，真实登录仍待白名单获批与账号持有人授权的测试账号。这一实现与「普通玩家无需配置 Client ID」的公开分发目标存在明确冲突，见 [ADR-0005](docs/adr/0005-local-client-id-conflict.md)；注册与申请步骤见 [微软登录接入教程](docs/guides/microsoft-login-setup.md)。
+
+失败时（取消授权、登录请求失败、无法确认游戏资格、缺少接入配置、刷新失败）界面说明原因与恢复建议，可以重试或手动改选已保存的离线账号；登录或刷新失败绝不会自动改用离线身份，刷新失败会保留所选微软账号并标记为「需重新登录」。在线身份不写入 `accounts.json`；刷新令牌由 `CredentialStore` 优先保存在系统凭据库（QtKeychain / Secret Service / Windows 凭据管理器 / macOS Keychain），不可用时退回仅当前用户可读的本地 AES-256-GCM 加密文件（0600 主密钥）。启动时自动静默刷新并恢复上次所选微软账号，可与多个微软账号及自定义离线账号并存；详见 [ADR-0003](docs/adr/0003-microsoft-oauth-and-encrypted-credentials.md) 与 [ADR-0005](docs/adr/0005-local-client-id-conflict.md)。身份验证信息只发往 `login.microsoftonline.com`、`user.auth.xboxlive.com`、`xsts.auth.xboxlive.com` 与 `api.minecraftservices.com` 等官方地址，下载镜像不接触登录凭据；登录请求的跨主机重定向不会被跟随，设备码验证地址必须是微软 HTTPS 官方入口。窗口提示、日志和复制出的诊断内容经 `redactSecrets` 脱敏，不显示访问令牌、刷新令牌、授权码或原始响应。
+
+应用接口在 `src/auth.h` / `src/auth.cpp`：`MicrosoftAuth` 是界面与自动化测试共用的登录入口，网络取数、系统浏览器与本地回调都是可注入接缝；真实实现放在 `src/authfetch.cpp`（仅主程序链接，显式应用 `effectiveProxyConfig()` 代理），测试套件注入 `AuthHttp`、不发起真实认证请求。
 
 ## 游戏实例
 
-同一游戏版本可以保留多个游戏实例。首页「游戏实例」一行列出本机保存的实例：「新建实例」为当前检查通过的版本建立一个可命名的实例，「删除实例」移除选中的实例。每个实例有自己的 `saves/`、`mods/` 和 `config/`，启动时 `--gameDir` 指向所选实例的目录，因此修改或删除一个实例的存档、模组和配置不会影响另一个。
+在「实例」选中一行后，点击右下角「启动」。双击会打开该实例的独立管理窗口。可以同时管理多个实例，启动器一次只运行一个游戏。
 
-实例元数据保存在应用数据目录下的 `instances.json`（与 `accounts.json` 同目录），实例目录为同级的 `instances/<id>/`。游戏版本目录、`assets/`、`libraries/` 和启动器管理的 Java 运行时由所有实例共享，只读复用，不复制进实例目录。删除实例只删除它自己的目录；共享的游戏文件和 Java 保留，其他实例（以及之后重建的实例）仍可启动。应用接口在 `src/instances.h` / `src/instances.cpp`，界面与自动化测试共用同一套实例逻辑。
+点击「添加实例」，设置名称、图标、分组，选择游戏版本与加载器。所有实例沿用当前游戏目录，切换位置会走已有的迁移确认流程。同一版本可以创建多套实例，每套实例拥有独立的 `saves/`、`mods/` 和 `config/`。
 
-实例行下方显示所选实例实际生效的 Java 运行时（版本与架构）。在「Java 运行时」里选择或填写手动取得的运行时，再点「指定此 Java」，启动器先按该实例游戏版本声明的 `javaVersion` 与本机架构核对，通过才写入该实例的元数据（`instances.json` 的 `javaChoice`）；版本或架构不符时说明具体原因并列出兼容运行时供选择。指定只影响这个实例，重启后沿用，其他实例和系统默认 Java 不变；「跟随检查」取消指定，改回本轮检查的 Java。指定的运行时之后缺失、版本不符或架构不符时，启动前会说明原因、列出兼容选择并阻止启动，而不是静默换用其他 Java。
+实例索引 `instances.json` 保存在应用数据目录中，与 `accounts.json` 同级。启动器按索引恢复游戏目录和上一次选择的实例。删除实例只删除它自己的目录，其他实例共享的版本、资源、依赖库和 Java 会保留。
+
+管理窗口始终跟随打开时的实例。可以查看游戏日志、版本与其他日志，管理模组、资源包、光影包、备注、世界、服务器、截图和设置。日志只在本地查看、复制或导出。
+
+## 整合包导入与导出
+
+选择「添加实例」中的整合包导入入口，打开本机压缩包或文件夹，也可以输入 HTTPS 文件直链。支持 MultiMC、HMCL、FTB、CurseForge、Modrinth、MCBBS 和 LQJ。先核对识别出的游戏及加载器版本，确认文件选择再创建独立实例。请只导入来自可信作者的模组和配置。
+
+CurseForge 的 API 密钥默认留空，可在本机设置环境变量 `CURSEFORGE_API_KEY` 后启动；密钥只随 CurseForge API 请求发送，不写入整合包。必要文件无法自动取得时，按缺件提示手动选择本地文件，再继续导入；有校验信息的文件必须匹配，缺件时不会提交新实例。下载源锁定为「仅 BMCLAPI」时，不会自动从 Modrinth、CurseForge 等平台下载模组或自动识别来源，可在缺件列表手动选择本地文件（或切换下载源）。
+
+从实例管理窗口打开 LQJ 导出，选择随包保存的目录。已识别的模组可只保存来源，其他模组可以填写项目和具体版本 ID，或勾选放入 `data/`。存档默认不勾选，日志（`logs/`、`crash-reports/`、`*.log`）不会随包；`mods.txt` 始终写出，没有远程模组时是零字节文件。详见 [LQJ 整合包格式](docs/lqj.md)。
 
 模拟测试用假 Java 核对 `--gameDir` 与工作目录指向所选实例；真实游戏中对存档、模组和配置的实际隔离效果仍需合法游戏文件在实机上验证。
 
 ## 导入已有游戏
 
-首页「导入实例」打开导入窗口，可选两类来源：`versions/` 下的单个版本文件夹（或版本描述文件），或包含 `versions/` 的游戏目录。预览列出可识别的内容：版本描述、客户端、按平台规则与架构筛选的依赖库、资源索引与资源文件，以及来源游戏目录中的存档、模组和配置；来源含多个版本时可在窗口里改选要导入的版本。导入前显示目标实例名称、只读复用与可复制的项数及大小，以及待处理项。
+首页或实例页的「导入本地游戏」打开导入对话框，可选两类来源：`versions/` 下的单个版本文件夹（或版本描述文件），或包含 `versions/` 的游戏目录。预览列出可识别的内容：版本描述、客户端、按平台规则与架构筛选的依赖库、资源索引与资源文件，以及来源游戏目录中的存档、模组和配置；来源含多个版本时可在窗口里改选要导入的版本。导入前显示目标实例名称、只读复用与可复制的项数及大小，以及待处理项。
 
 可复制的内容是存档、模组和配置，默认全部勾选，可以取消勾选不需要的存档或模组，未选内容不会复制。版本目录、`assets/` 和 `libraries/` 按 `docs/adr/0001-isolate-game-instances.md` 只读复用原件：记录路径、不复制进实例目录，也从不写入来源。缺少客户端、依赖库、资源索引或资源文件，或者没有可用的 Java 运行时、来源无法确定游戏根目录时，待处理项会逐条列出并阻止导入，不会只导入一半。
 
 复制先写入实例根目录下的临时目录，全部成功后才用 `InstanceStore` 建立实例并把内容改名进实例目录。取消（导入窗口中随时可用）或复制中断（来源文件不可读、预览后来源发生变化、改名失败）都会清理临时产物：不产生半成品实例，首页实例列表保持不变，来源与已有实例不受影响，窗口里说明原因。导入成功后首页切到新实例并重新检查当前版本，检查通过即可从新实例启动；导入的实例与新建实例一样拥有自己的 `saves/`、`mods/` 和 `config/`，修改它的世界或配置不会影响来源。导入的原件完整性与真实游戏中的隔离效果仍需合法游戏文件在实机上验证。
 
-应用接口在 `src/import.h` / `src/import.cpp`：`ImportApp` 负责预览与导入，`ImportDialog` 是首页与自动化测试共用的真实窗口。
+应用接口在 `src/import.h` / `src/import.cpp`：`ImportApp` 负责预览与导入；`src/importcontroller.*` 是对话层控制器，`qml/dialogs/ImportDialog.qml` 是首页/实例页共用、按需加载的 QML 对话框，自动化测试驱动 `ImportController`。
 
 ## 导入实验版压缩包
 
@@ -110,29 +199,34 @@ Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`
 
 安全与失败路径：只读取压缩包中央目录与需要的那几个条目，不整包解压；条目路径含 `..`、反斜杠、盘符或绝对路径，条目数、单条目大小与累计解压量超限时拒绝整个压缩包。压缩包损坏、内容越出目标范围、描述缺少主类或标识无法用作目录名时给出可处理的原因。导入先在临时工作目录组装完整托管树（重复导入同一实验版时克隆旧托管树，保留已准备的客户端/依赖库/资源，再覆盖本包内容）；全部就绪后才用旧根的备份做整体切换，切换成功后才删除备份。失败或取消只丢弃工作目录，旧托管内容、已建立实例与存档保持可用，不留下半成品；压缩包与其他实例保持原样。
 
-## 浏览官方版本清单
+## 下载页与版本分类（HMCL 式）
 
-首页的「浏览版本」打开官方版本浏览器。它读取 Mojang 的 `version_manifest_v2.json`，保留原始版本标识，可按正式版、快照（含预发布与候选）、远古 Alpha 和远古 Beta 筛选，因此 24w14potato、3D Shareware v1.34 这类特殊标识也能直接选中。
+下载页读取 Mojang 的 `version_manifest_v2.json`，按类型分区展示：**正式版 / 快照版 / 远古版本 / 愚人节版本 / 其他**；快照行内标「预发布」「候选」，远古行内标 Alpha/Beta；默认只展开「正式版」，快照/远古/愚人节折叠并显示数量。搜索跨全部分区匹配版本号（不区分大小写）并自动展开命中分区，无结果有空态与「清空搜索」。愚人节版本按内置静态名单从正式版、快照版与远古版本中剥离并单独成区（名单 `26w14a` 待人工复核）。
 
-选中版本后，右侧预览该版本声明的 Java 要求、客户端、依赖库、资源索引与资源对象以及日志配置，并给出预计下载量和可复用内容。可复用项按「游戏目录」中现有文件的大小判断；没有现成文件时全部计入预计下载。版本描述缺少 `javaVersion` 等声明时，会列为未知项而不是猜测。切换选择会丢弃先返回的旧请求，预览始终对应当前选择；关闭浏览器不会下载或安装任何文件，也不会改动现有实例。
+- **自动安装**：选择推荐版本（默认最新正式版，可切最新快照）与加载器（原版/Forge/NeoForge/Fabric/Quilt/OptiFine/LiteLoader/Legacy Fabric）后进入安装清单。
+- **手动安装**：左侧版本分区列表，右侧预览所选版本的 Java 要求、类型、发布日期、加载器/OptiFine 选项与安装清单；安装清单按「必需项·游戏本体 / 必需项·游戏资源 / 必需项·运行环境 / 附加组件（可选）/ 已可复用」分组，显示条目数、大小、可复用/未知与「预计下载 X · 已可复用 Y」。
+- 选中版本后异步取版本描述并产出预览；切换选择会丢弃先返回的旧请求，预览始终对应当前选择。版本描述缺少 `javaVersion` 等声明时列为未知项而不是猜测。
+- 「其他下载」的整合包入口可打开导入界面。资源包和光影包的在线下载仍未开放。
 
 版本清单与版本描述缓存在 `QStandardPaths::AppDataLocation` 下的 `catalog` 目录；取数失败时回落到上次缓存的清单，连缓存也没有时显示错误和「重试」。真实取数使用 Qt Network；自动化测试注入录制好的响应，不联网。
 
 ## 窗口行为与启动诊断
 
-首页的「窗口行为」可选三种启动成功后的处理方式：保持原样（默认）、隐藏启动器并在游戏正常结束或崩溃后恢复、完全退出启动器让游戏独立继续运行。三种设置都只在取得游戏已开始运行的可信信号后生效；仅有 Java 进程创建信号时，窗口保持可操作。启动成功前失败（含提前退出）时窗口始终保留，并显示原因、恢复建议和日志。
+设置页「窗口行为与关闭确认」可选三种启动成功后的处理方式：保持原样（默认）、隐藏启动器并在游戏正常结束或崩溃后恢复、完全退出启动器让游戏独立继续运行；「关闭时确认」默认开启，可在设置页关闭。三种窗口设置都只在取得游戏已开始运行的可信信号后生效；仅有 Java 进程创建信号时，窗口保持可操作。启动成功前失败（含提前退出）时窗口始终保留，并显示原因、恢复建议和日志。
 
 点击「启动游戏」后的启动准备（版本描述解析、运行架构与缺失文件核对、原生库解压、旧版资源准备）在后台线程完成：界面立即进入「准备启动」并保持可操作，Java 进程仍由启动器线程创建。准备失败时不会创建进程，实例原有原生库与存档保持不变，首页给出原因与恢复建议；改选版本、实例、账号或关闭窗口会取消在途准备，迟到的结果不会启动游戏。
 
-偏好保存在应用数据目录下的 `window.json`（Linux 上为 `~/.local/share/Local Launcher/window.json`）。「查看详情」与「复制诊断」使用同一份文本：访问令牌、刷新令牌和登录凭据在窗口、日志文件和复制出的内容中都会替换为 `[已隐藏]`。
+偏好保存在应用数据目录下的 `window.json`（Linux 上为 `~/.local/share/Local Launcher/window.json`）；关闭确认开关保存在同目录的 `quit.json`。首页「诊断与窗口行为」中的诊断文本与「复制诊断」使用同一份文本：访问令牌、刷新令牌和登录凭据在窗口、日志文件和复制出的内容中都会替换为 `[已隐藏]`。
 
 ## 快速启动与后台刷新
 
-打开首页时优先展示本地保存的选择：上次的实例会立即填好它记录的游戏目录与 Java，首帧绘制后在后台做一次必要的本地检查（客户端、依赖库、资源索引与资源对象）。检查通过后「启动游戏」直接可用，不必再点「开始检查」；检查期间页面的输入、按钮和实例切换保持可操作，玩家改选后旧检查的迟到结果会被丢弃，不会覆盖新的选择。上次的实例没有记录 Java 时沿用本机 Java；记录的游戏版本目录已不存在时，首页说明原因并要求重新选择，不会静默换用其他实例。当前实例确实缺少某项内容时仍照常逐项提示，不把缺件实例当成可启动。
+打开首页时优先展示本地保存的选择：上次的实例会立即填好它记录的版本路径与 Java，首帧绘制后在后台做一次必要的本地检查（客户端、依赖库、资源索引与资源对象）。检查通过后「启动游戏」直接可用；检查期间页面的输入、按钮和实例切换保持可操作，玩家改选后旧检查的迟到结果会被丢弃，不会覆盖新的选择。上次的实例没有记录 Java 时沿用本机 Java；记录的游戏版本目录已不存在时，首页说明原因并要求重新选择，不会静默换用其他实例。当前实例确实缺少某项内容时仍照常逐项提示，不把缺件实例当成可启动。
 
-官方版本清单在首页显示后延迟一次后台刷新，结果只写入本地缓存供「浏览版本」和「安装」使用；它不阻塞窗口操作，也不参与已就绪实例的检查与启动。刷新失败（例如断网）时首页不显示取数错误，本地实例照常检查和启动，版本浏览器会自行提示失败并提供重试。关闭启动器时，仍在等待的取数会被中止，后台刷新不会拖慢退出。
+版本清单在首次进入下载页时加载（`DownloadController::loadCatalog()`），结果写入应用数据目录的 `catalog` 缓存供预览与安装使用；它不阻塞窗口操作，也不参与已就绪实例的检查与启动。取数失败（例如断网）时下载页显示错误与「重试」，本地实例照常检查和启动。关闭启动器时，仍在等待的取数会被中止，不会拖慢退出。
 
 ## 界面方案实测与选择（工单 30）
+
+> **历史说明（2026-12-26）**：本节记录 2026-12-25 工单 30 的实测与当时「保留 Widgets」的结论；该结论已被 2026-12-25 用户决定与 [ADR-0006](docs/adr/0006-qml-only-ui-and-hmcl-style-download.md) 推翻，本轮已全量 QML 重写并删除 Widgets 界面层。以下数据仅作为历史对照保留，最终低占用/首帧对照见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5。
 
 在相同设备、实例、数据与缓存条件下，比较了维护中的 Qt Widgets 界面与一个调用同一应用接口的最小 Qt Quick 候选（源码与脚本在 [`bench/`](bench/README.md)）。**“同等功能”仅指参与比较的流程**：恢复选择、本地检查、启动、三种窗口行为、长列表滚动/预览、实例切换与安装进度；Quick 候选不实现微软登录、本地导入、模组加载器、OptiFine、实例级 Java 指定等产品功能，因此不是完整功能等价的替代品，也不是可发布界面；结论只用于首页与窗口行为对比及是否重写的取舍。实测在 Linux AMD64、Qt 6.12.1、发布构建、Xvfb + Mesa llvmpipe 上进行；测量期间工作区有其他并行任务，负载约 17–39（6 逻辑 CPU），候选按轮次交替配对，每轮负载都记录在原始结果里。数据支持**保留 Qt Widgets 作为维护中的界面，不做 Qt Quick 重写**：
 
@@ -148,17 +242,17 @@ Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`
 
 ## 从官方源安装原版
 
-首页「安装」与「浏览版本」打开同一个版本浏览器。选中版本后右侧显示预览；「安装此版本」先给出一份确认清单，包含版本、下载源、安装位置、预计下载量与可复用内容以及 Java 处理方式。确认后开始下载并校验，安装窗口和首页提示行都会显示进度与实际来源。取消确认不会写入任何文件。
+下载页的「自动安装」与「手动安装」都通过同一个 `DownloadController` 产出预览与安装清单。选中版本后右侧显示预览；「安装此版本」先给出一份确认对话框，包含版本、下载源、安装位置、预计下载量与可复用内容、加载器/OptiFine 以及 Java 处理方式。确认后开始下载并校验，进度对话框和首页提示行都会显示进度与实际来源。取消确认不会写入任何文件。
 
-安装目标是**启动器管理的目录**（Linux 上为 `~/.local/share/Local Launcher/game`），不是玩家选择的原游戏目录。布局为 `versions/<版本>/`、`libraries/`、`assets/`，与现有检查、启动流程使用同一套目录约定。会取得客户端、按平台规则与架构筛选的依赖库、本平台原生库、资源索引、全部资源对象和日志配置；版本描述与资源索引先写入目标目录，再由下载引擎按 SHA1 校验。
+安装确认框中的「游戏目录（安装位置）」与实际下载目标一致。启动器会取得客户端、适用的依赖和原生库、资源索引与资源对象及日志配置，并按清单校验文件。
 
-- **可复用**：目标目录里已存在且校验通过的文件（再次安装、断点重试）直接复用；「游戏目录」里已有的文件也可作为只读复用来源，复制或链接到目标目录，原目录不改动。
+- **可复用** 目标中已经校验通过的文件可直接复用。切换游戏目录后，旧位置的安装重试请求失效，请从更新后的清单启动安装。
 - **续传**：下载写入 `<目标>.part`，并把已收到的字节数与来源的内容标识（ETag/Last-Modified）记在旁边；来源支持 HTTP Range 且内容未变时从断点继续（官方源用 `If-Range`，BMCLAPI 经签名跳转后也能用普通 Range 续传），内容变化或来源不执行 Range 时只重新取得该文件。校验失败的内容不会被发布成目标文件，并会重试。
 - **中断恢复**：进程在替换目标文件的两次改名之间退出时，下次打开启动器会先恢复：已完整的 `.part` 校验通过就直接生效，目标缺失则从 `<目标>.old` 恢复上一次可用的文件，失效残留被清理；生效失败时原目标与已校验内容都保留，重试不再重新下载。
-- **并发**：默认同时下载 4 个文件，可按文件重试；进度回调由控制线程周期触发。
-- **失败与暂停**：任一文件最终失败时整次安装不会标成成功；已校验的文件保留，供重试复用。安装窗口与首页提示直接说明失败原因和恢复操作（重试只补未完成文件、已校验内容复用、原有实例与存档未受影响）。锁定来源缺项时该文件暂停、其他文件继续，窗口列出暂停项与「重试 / 本地补件 / 仅为该文件换源」三种恢复动作。
+- **并发**：默认同时下载 6 个文件，可按文件重试；≥8 MB 且清单声明校验值的文件启用最多 3 路并发 Range 分块写入同一 `.part`（各分块偏移互不重叠，`.part.meta` 记录已完成区间；429、不支持 206 或短分块时降级单连接）；进度回调由控制线程周期触发。
+- **失败与暂停**：任一文件最终失败时整次安装不会标成成功；已校验的文件保留，供重试复用。安装进度对话框与首页提示直接说明失败原因和恢复操作（重试只补未完成文件、已校验内容复用、原有实例与存档未受影响）。锁定来源缺项时该文件暂停、其他文件继续，对话框列出暂停项与「重试 / 本地补件 / 仅为该文件换源」三种恢复动作。
 
-安装进行中版本列表保持可滚动、可改选查看其他版本的预览；「安装此版本」按钮在任务结束前禁用并显示「正在安装…」，选看别的版本不会把安装进度清掉。安装完成后首页自动把游戏目录指向新版本，按现有检查流程确认文件，并为它准备一个独立的游戏实例（存档、模组、配置在实例自己的目录）。删除实例只删除实例目录，共享的游戏文件保留。
+安装时仍可滚动列表和查看其他版本的预览。安装完成后，若首页空闲，启动器会选中实际安装的版本并检查文件。已有匹配实例时优先复用，新版本会创建独立实例。
 
 ## 安装 Forge
 
@@ -173,12 +267,12 @@ Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`
 
 **已实测（2026-12-22，Linux x86_64）**：Minecraft 1.20.1 + Forge 47.4.32（官方推荐构建），官方安装器退出码 0，用时约 64 秒，29 个加载器依赖全部校验后发布；版本目录为 `1.20.1-forge-47.4.32`，基础版本 1.20.1。安装器本身需要 Java 17；在链接 zlib-ng 的系统上（例如 CachyOS）用系统/Mojang 运行时会因安装器的 jar 校验值不同而失败，改用自带经典 zlib 的 Temurin 17（Adoptium 官方构建）后成功——这是安装器对运行时库的要求，启动器不会绕过校验。游戏启动仍可使用启动器管理的 Mojang 运行时。
 
-Forge 的构建列表、安装清单与安装入口由共享加载器接口（`src/loader.h`）暴露给界面与命令行；官方元数据与安装器处理在 `src/forgemeta.*`、`src/forgeinstall.*`，离线测试为 `tests/tst_forge.cpp`。版本浏览器的「模组加载器」列出 Forge 构建，预览与确认清单说明 Forge 安装器、Java 17 与经典 zlib 要求；确认后 `installVersion` 会先选用检查通过的本机/已管理 Java 运行时（安装器与游戏可共用），再在原版文件就绪后运行官方安装器。2026-12-22 用合并后的 `launcher-cli --loader forge:47.4.32 --system-java <Temurin 17>` 重新实测：原版 3632 个文件全部复用，安装器在暂存目录运行 63.4 s、退出码 0，写入 `1.20.1-forge-47.4.32` 与 29 个依赖库，`--verify` 通过。
+Forge 的构建列表、安装清单与安装入口由共享加载器接口（`src/loader.h`）暴露给界面与命令行；官方元数据与安装器处理在 `src/forgemeta.*`、`src/forgeinstall.*`，离线测试为 `tests/tst_forge.cpp`。下载页手动安装的「模组加载器」列出 Forge 构建，预览与确认清单说明 Forge 安装器、Java 17 与经典 zlib 要求；确认后 `installVersion` 会先选用检查通过的本机/已管理 Java 运行时（安装器与游戏可共用），再在原版文件就绪后运行官方安装器。2026-12-22 用合并后的 `launcher-cli --loader forge:47.4.32 --system-java <Temurin 17>` 重新实测：原版 3632 个文件全部复用，安装器在暂存目录运行 63.4 s、退出码 0，写入 `1.20.1-forge-47.4.32` 与 29 个依赖库，`--verify` 通过。
 
 
 ## 安装 NeoForge
 
-版本浏览器的「模组加载器」一行现在也列出 NeoForge 的可用构建（与 Fabric、Quilt、Forge 在同一个选择器里）。NeoForge 的发行版与版本配对只读取官方 Maven `https://maven.neoforged.net/releases/`：
+下载页手动安装的「模组加载器」一行现在也列出 NeoForge 的可用构建（与 Fabric、Quilt、Forge 在同一个选择器里）。NeoForge 的发行版与版本配对只读取官方 Maven `https://maven.neoforged.net/releases/`：
 
 - **Minecraft 1.20.1** 是早期 `net.neoforged:forge` 制品，Maven 版本形如 `1.20.1-47.1.106`，安装器写出的配置为 `1.20.1-forge-47.1.106`（仍带 `net.minecraftforge` 命名空间的 FML 层、`net.neoforged.fancymodloader` 库与 `--launchTarget forgeclient`）；
 - **Minecraft 1.20.2 及以后**使用 `net.neoforged:neoforge`，版本号前两段对应游戏次版本与补丁版本（如 `21.1.209` 对应 1.21.1，`20.4.249` 对应 1.20.4）；26.x 按第三段是否为 0 区分次版本与补丁版本（`26.1.0.5-beta` 属于 26.1，`26.1.2.88` 属于 26.1.2）。
@@ -270,15 +364,15 @@ qmake6 -o build/cli/Makefile tools/cli.pro && make -C build/cli -j2
 
 ## Fabric Loader
 
-版本浏览器的「模组加载器」一行可选「原版（不添加加载器）」或 Fabric Loader。选定 Fabric 后，预览会通过官方 `meta.fabricmc.net` 读取该游戏版本可用的构建，列出将随原版一起安装的 Fabric Loader 版本与依赖库，并单独标出 **Fabric API**：Fabric Loader 是模组加载器，Fabric API 是许多 Fabric 模组需要的前置库，不随加载器安装，需要它的模组在依赖补齐时单独判断（工单 26）。上游没有适用构建时预览说明原因并禁用安装，不会退回只装原版再当成 Fabric 成功。
+下载页手动安装的「模组加载器」一行可选「原版（不添加加载器）」或 Fabric Loader。选定 Fabric 后，预览会通过官方 `meta.fabricmc.net` 读取该游戏版本可用的构建，列出将随原版一起安装的 Fabric Loader 版本与依赖库，并单独标出 **Fabric API**：Fabric Loader 是模组加载器，Fabric API 是许多 Fabric 模组需要的前置库，不随加载器安装，需要它的模组在依赖补齐时单独判断（工单 26）。上游没有适用构建时预览说明原因并禁用安装，不会退回只装原版再当成 Fabric 成功。
 
 确认一次后，启动器复用已校验的原版文件与兼容 Java，下载 Fabric Loader 的依赖库（官方 Maven）、写入加载器版本描述，并保留原版版本目录不变。加载器版本目录为 `versions/fabric-loader-<加载器版本>-<游戏版本>/`，其中的版本描述通过 `inheritsFrom` 指向原版版本；就绪检查与启动会合并主类、依赖库、启动参数、资源索引与日志配置，客户端 jar 仍来自原版版本目录。加载器依赖库全部通过 SHA1 校验后才写入版本描述，失败时提示「原版游戏文件已安装，但 Fabric Loader 未就绪」，不会留下可被当成已安装的加载器层，也不会把原版启动误报为 Fabric 成功。原版与 Fabric 实例各自拥有存档、模组和配置，删除其中一套不影响另一套。
 
-Fabric 文件来自官方 `meta.fabricmc.net` 与 `maven.fabricmc.net`，BMCLAPI 不改写这些地址。版本浏览器也可选 Quilt Loader、Forge、LiteLoader 与 Legacy Fabric（见后续小节）。Fabric 的真实启动证据见 `docs/spec-status.md`，尚未覆盖其他平台或游戏版本。
+Fabric 文件来自官方 `meta.fabricmc.net` 与 `maven.fabricmc.net`，BMCLAPI 不改写这些地址。下载页也可选 Quilt Loader、Forge、LiteLoader 与 Legacy Fabric（见后续小节）。Fabric 的真实启动证据见 `docs/spec-status.md`，尚未覆盖其他平台或游戏版本。
 
 ## Quilt Loader
 
-版本浏览器的「模组加载器」一行同时列出 Fabric Loader 与 Quilt Loader 的可用构建。选定 Quilt 后，预览通过官方 `meta.quiltmc.org/v3/versions/loader/<游戏版本>` 读取发行版，按版本号从新到旧列出：`x.y.z` 标为稳定版并推荐最新稳定版（2026-12-22 的 1.20.1 为 0.30.2），带 `-beta`/`-pre` 的标为测试版；同时显示加载器声明的 Java 要求、Quilt Loader 依赖库、可复用内容与将写入的层描述。Quilt Meta 未收录所选游戏版本（HTTP 404）或上游没有构建时，界面保留当前游戏版本选择并说明「没有适用于 Minecraft … 的发行版」，不会退回只装原版再当成 Quilt 成功。
+下载页手动安装的「模组加载器」一行同时列出 Fabric Loader 与 Quilt Loader 的可用构建。选定 Quilt 后，预览通过官方 `meta.quiltmc.org/v3/versions/loader/<游戏版本>` 读取发行版，按版本号从新到旧列出：`x.y.z` 标为稳定版并推荐最新稳定版（2026-12-22 的 1.20.1 为 0.30.2），带 `-beta`/`-pre` 的标为测试版；同时显示加载器声明的 Java 要求、Quilt Loader 依赖库、可复用内容与将写入的层描述。Quilt Meta 未收录所选游戏版本（HTTP 404）或上游没有构建时，界面保留当前游戏版本选择并说明「没有适用于 Minecraft … 的发行版」，不会退回只装原版再当成 Quilt 成功。
 
 确认一次后，启动器在原版文件就绪后下载 Quilt Loader 的依赖库并写入 `versions/quilt-loader-<构建>-<游戏版本>/quilt-loader-<构建>-<游戏版本>.json`（`inheritsFrom` 指向原版，主类为 Quilt 的 `KnotClient`）。安装器核对安装配置的 `inheritsFrom`、主类、`org.quiltmc:quilt-loader:<构建>` 与 `org.quiltmc:hashed:<游戏版本>` 坐标；只接受 Quilt 官方 Maven（`maven.quiltmc.org`）与 Fabric 官方 Maven（`maven.fabricmc.net`）。`quilt-loader` 与 `hashed` 的 SHA1 和大小取自 Quilt 官方构建信息，其余依赖取对应 Maven 的 `.sha1` 文件；缺少或无效校验值时在写入任何加载器文件前失败。依赖库全部通过 SHA1 校验后才写入层描述，失败时提示「原版游戏文件已安装，但 Quilt Loader 未就绪」，不会留下可被当成已安装的 Quilt 层；重试只补缺失项，并继续使用玩家选定的 Quilt 构建。
 
@@ -286,7 +380,7 @@ Quilt 标准库（QSL）与 Fabric API 都是模组前置库，不随 Quilt Load
 
 ## LiteLoader（历史版本）
 
-版本浏览器的「模组加载器」一行同时列出 Fabric Loader、Quilt Loader 与 LiteLoader 的可用构建。LiteLoader 只支持到 Minecraft 1.12.2（以及更早的 1.5.2–1.12.1），没有 1.13 及以后版本的发行版；选择这些版本时界面保留当前选择并说明「没有适用于 Minecraft … 的发行版」，原版仍可安装。发布方官网 2026-12-22 列出的代表组合是 **1.12.2 快照（SNAPSHOT）** 与 **1.10.2 稳定版（RELEASE）**；1.7.10 等更早版本保留 5 个历史 release 构建。
+下载页手动安装的「模组加载器」一行同时列出 Fabric Loader、Quilt Loader 与 LiteLoader 的可用构建。LiteLoader 只支持到 Minecraft 1.12.2（以及更早的 1.5.2–1.12.1），没有 1.13 及以后版本的发行版；选择这些版本时界面保留当前选择并说明「没有适用于 Minecraft … 的发行版」，原版仍可安装。发布方官网 2026-12-22 列出的代表组合是 **1.12.2 快照（SNAPSHOT）** 与 **1.10.2 稳定版（RELEASE）**；1.7.10 等更早版本保留 5 个历史 release 构建。
 
 发行清单取自发布方 `versions.json`（`https://dl.liteloader.com/versions/versions.json`）。2026-12-22 实测官方主机在 HTTP 与 HTTPS 下均返回 500；启动器先请求官方 HTTPS 地址一次，失败后改用 BMCLAPI 文档列出的镜像 `https://bmclapi2.bangbang93.com/maven/com/mumfrey/liteloader/versions.json`（返回同一份 22495 字节清单），并在预览、安装结果与说明里注明来源与失败原因。两者都不可用时回落到上次缓存的清单（`cache/liteloader/versions.json`）；仍不可用则说明原因，不悄悄改成别的游戏版本或加载器。
 
@@ -301,11 +395,11 @@ Quilt 标准库（QSL）与 Fabric API 都是模组前置库，不随 Quilt Load
 
 ## Legacy Fabric
 
-版本浏览器的「模组加载器」一行同时读取 Fabric Loader、Quilt Loader 与 Legacy Fabric 的可用构建。Legacy Fabric 只使用发布方官方 Meta `https://meta.legacyfabric.net/v2/versions/loader/<游戏版本>`：2026-12-22 对 1.12.2 返回 76 个条目（只有 0.20.1 标为稳定版），对不受支持的 1.20.1 返回 HTTP 400 与空数组 `[]`。未收录的游戏版本会说明「Legacy Fabric 没有适用于 Minecraft … 的发行版（Legacy Fabric Meta 未收录该游戏版本）」，保留当前游戏版本选择与原版安装能力，**不会回落到现代 Fabric Meta**。列出的构建标明所选历史游戏版本、加载器家族与构建号；缺少稳定版时如实说明而不替玩家改选。
+下载页手动安装的「模组加载器」一行同时读取 Fabric Loader、Quilt Loader 与 Legacy Fabric 的可用构建。Legacy Fabric 只使用发布方官方 Meta `https://meta.legacyfabric.net/v2/versions/loader/<游戏版本>`：2026-12-22 对 1.12.2 返回 76 个条目（只有 0.20.1 标为稳定版），对不受支持的 1.20.1 返回 HTTP 400 与空数组 `[]`。未收录的游戏版本会说明「Legacy Fabric 没有适用于 Minecraft … 的发行版（Legacy Fabric Meta 未收录该游戏版本）」，保留当前游戏版本选择与原版安装能力，**不会回落到现代 Fabric Meta**。列出的构建标明所选历史游戏版本、加载器家族与构建号；缺少稳定版时如实说明而不替玩家改选。
 
 确认一次后，启动器在原版文件就绪后下载 Legacy Fabric 依赖并写入 `versions/fabric-loader-<构建>-<游戏版本>/fabric-loader-<构建>-<游戏版本>.json`（保持官方 `profile/json` 原文，`inheritsFrom` 指向原版，主类为 Fabric 的 `KnotClient`）。官方 profile 的加载器工件仍是 `net.fabricmc:fabric-loader:<构建>`（Legacy Fabric 官方发行如此），但映射必须是 `net.legacyfabric:intermediary:<游戏版本>`：构建信息、profile 或依赖里出现现代 Fabric 的 `net.fabricmc:intermediary`、缺少 Legacy 映射、`inheritsFrom`/主类不符、依赖地址不在 `maven.fabricmc.net` / `maven.legacyfabric.net` 内、或缺少有效 SHA1 时，在写入任何加载器文件前失败。`fabric-loader`、Legacy 映射与 LWJGL 2 兼容库的 SHA1 取自对应官方 Maven 的 `.sha1` 文件（`maven.legacyfabric.net` 由官方 302 跳转到 `repo.legacyfabric.net`）；ASM 与 sponge-mixin 的 SHA1/大小内联在 profile 中。加载器层依赖全部通过 SHA1 校验后才写入层描述，失败时提示「原版游戏文件已安装，但 Legacy Fabric 未就绪」，不会留下可被当成已安装的层；重试只补缺失项并继续使用玩家选定的构建。
 
-Legacy Fabric 的 profile 用 `natives` 映射 + 仓库地址声明 LWJGL 2 兼容原生库（没有 `downloads`）：安装器按目标平台 classifier 取得 `…-natives-linux.jar` / `…-natives-windows.jar` / `…-natives-osx.jar`，启动时只解压到实例 `.launcher/natives/<版本>-<架构>/` 而不放进 classpath。合并 `inheritsFrom` 时加载器层依赖排在前，同族（`group:artifact`）条目替换原版旧条目：1.12.2 原版的 LWJGL 2 `2.9.4-nightly-20150209` 被 Legacy Fabric 的 `2.9.4+legacyfabric.18` 替换，游戏实际加载 Legacy Fabric 的 LWJGL 兼容构建。1.12.2 继续使用旧版启动参数、`minecraftArguments`、旧资源布局与 Java 8（`jre-legacy`），沿用原有旧版启动路径；版本浏览器与命令行都复用同一套加载器安装/预览/启动模块。
+Legacy Fabric 的 profile 用 `natives` 映射 + 仓库地址声明 LWJGL 2 兼容原生库（没有 `downloads`）：安装器按目标平台 classifier 取得 `…-natives-linux.jar` / `…-natives-windows.jar` / `…-natives-osx.jar`，启动时只解压到实例 `.launcher/natives/<版本>-<架构>/` 而不放进 classpath。合并 `inheritsFrom` 时加载器层依赖排在前，同族（`group:artifact`）条目替换原版旧条目：1.12.2 原版的 LWJGL 2 `2.9.4-nightly-20150209` 被 Legacy Fabric 的 `2.9.4+legacyfabric.18` 替换，游戏实际加载 Legacy Fabric 的 LWJGL 兼容构建。1.12.2 继续使用旧版启动参数、`minecraftArguments`、旧资源布局与 Java 8（`jre-legacy`），沿用原有旧版启动路径；下载页与命令行都复用同一套加载器安装/预览/启动模块。
 
 Legacy Fabric API 是许多 Legacy Fabric 模组需要的前置库，不随 Legacy Fabric 安装，需要它的模组在依赖补齐时单独判断（工单 26）。Legacy Fabric 资源只有发布方官方来源提供：2026-12-22 实测 BMCLAPI 的 `/maven/net/legacyfabric/...` 与 `/maven/org/lwjgl/lwjgl/...` 均返回 404；自动模式下 Legacy Fabric 依赖只解析到官方 Maven，实际来源汇总列出官方源下载数（如「官方源 11 个，复用 1329 个」），本地写入的层描述单独说明。锁定来源（工单 09）时这些类别按缺项暂停处理，不改用其他来源；Meta/Maven 元数据经 `policyLoaderFetch` / `downloadMetadata` 取数，锁定 BMCLAPI 时列表、构建信息、profile 与 `.sha1` 在请求官方源前被拦下，只有玩家授权仅为元数据临时换源（`--allow-metadata-source-switch` 或预览里的授权入口）才请求官方；加载器依赖经共享 `LoaderInstallContext` 的 `DownloadSourcePolicy` 与 `DownloadOptions` 下载，锁定时暂停并保留已校验文件，可用本地补件或仅为单个文件临时换源恢复。原版与 Legacy Fabric 实例各自拥有存档、模组和配置，删除其中一套不影响另一套。真实启动证据（Linux AMD64、1.12.2、Fabric Loader 0.20.1 / Legacy 映射 1.12.2）见 [`docs/evidence/25-legacy-fabric.md`](docs/evidence/25-legacy-fabric.md)。
 
@@ -328,7 +422,7 @@ OptiFine 作为独立组件装到已准备好的原版游戏上，不需要另�
 
 ## OptiFine 组合与冲突拦截（工单 28）
 
-版本浏览器的「模组加载器」一行现在同时列出 Fabric、Quilt 与 Forge 构建；选好游戏版本与加载器后，「OptiFine」一行列出官方下载页为这个游戏版本收录的发行版，并在每一项后面标出当前加载器下的结论：`（兼容）`、`（已知冲突）` 或 `（依据不足）`。结论、原因、发布方原文与可操作的替代组合同时显示在预览详情与确认清单里；`src/optifinecompat.*` 是界面与安装共用的唯一判定入口。
+下载页手动安装的「模组加载器」一行现在同时列出 Fabric、Quilt 与 Forge 构建；选好游戏版本与加载器后，「OptiFine」一行列出官方下载页为这个游戏版本收录的发行版，并在每一项后面标出当前加载器下的结论：`（兼容）`、`（已知冲突）` 或 `（依据不足）`。结论、原因、发布方原文与可操作的替代组合同时显示在预览详情与确认清单里；`src/optifinecompat.*` 是界面与安装共用的唯一判定入口。
 
 **兼容依据只取发布方公开的信息**，不靠猜测或社区经验：
 
@@ -356,13 +450,13 @@ OptiFine 作为独立组件装到已准备好的原版游戏上，不需要另�
 - 只向提供对应内容的来源发请求。BMCLAPI 未镜像日志配置（实测 `client-1.12.xml` 返回 404，官方源为 200），安装清单会说明这一点并直接从官方源取得，不会先发一个注定失败的镜像请求。官方源与 BMCLAPI 对未镜像的发布方会解析成同一地址时只请求一次，按实际发布方标记来源，不统计成换源。
 - 换源前要求清单已声明可验证的内容标识（SHA1，或 LiteLoader 发布方清单声明的 MD5）；没有声明校验值的文件无法确认另一来源内容一致，因此只在首选来源重试，不自动换源。
 - 校验失败的内容不会发布成目标文件。已有目标文件会保留到通过校验的新内容替换成功为止，下载或校验失败时原文件保持原样。
-- 安装窗口与命令行显示首选来源、实际来源（官方源与 BMCLAPI 各取得多少个文件）和换源文件。所有可用来源都失败时列出出错文件，并说明已通过校验的文件保留、重新安装只重试失败项。
+- 安装进度对话框与命令行显示首选来源、实际来源（官方源与 BMCLAPI 各取得多少个文件）和换源文件。所有可用来源都失败时列出出错文件，并说明已通过校验的文件保留、重新安装只重试失败项。
 - 下载请求只带 `User-Agent` 与断点续传需要的 `Range`，不携带访问令牌、Cookie 等身份凭据；地址里带用户名或凭据参数时直接拒绝，不发出请求。
 
 锁定来源（工单 09）的规则：
 
-- 首页「下载源」可选自动换源、仅官方源或仅 BMCLAPI。选择保存在应用数据目录的 `source.json`（Linux 上为 `~/.local/share/Local Launcher/source.json`），重启后沿用。锁定后版本清单、版本描述、资源索引、Java 运行时清单与每个文件请求都只发往锁定来源；没有玩家授权时不会向另一来源发出请求。
-- 锁定来源缺少某个文件时，该文件暂停，安装窗口列出暂停项、失败原因与恢复动作，其他独立文件继续下载。已通过校验的文件保留，重试只处理失败项。
+- 设置页「下载源」可选自动换源、仅官方源或仅 BMCLAPI。选择保存在应用数据目录的 `source.json`（Linux 上为 `~/.local/share/Local Launcher/source.json`），重启后沿用。锁定后版本清单、版本描述、资源索引、Java 运行时清单与每个文件请求都只发往锁定来源；没有玩家授权时不会向另一来源发出请求。
+- 锁定来源缺少某个文件时，该文件暂停，安装进度对话框列出暂停项、失败原因与恢复动作，其他独立文件继续下载。已通过校验的文件保留，重试只处理失败项。
 - 恢复方式有三种，并且只作用于玩家选定的文件：重试原锁定来源；提供与清单 SHA1（及声明大小）一致的本地补件；仅为该文件临时改用另一来源。错误的本地文件会被拒绝且不写入目标，可重新选择。临时换源不改变其他文件与之后安装的锁定设置，安装结果逐文件记录实际来源。
 - BMCLAPI 未镜像的内容（例如日志配置）在锁定 BMCLAPI 时不会发出注定失败的请求：该项直接暂停，并说明可以仅为它改用官方源或提供本地补件。
 - 模组前置库使用同一选择：Fabric API 来自 Modrinth 官方 CDN，BMCLAPI 不镜像；锁定「仅 BMCLAPI」时缺少的 Fabric API 直接列为「受下载源限制」，不会静默改用 Modrinth，但实例 mods 目录里已验证的 JAR 可作为本地补件复用。
@@ -374,109 +468,75 @@ OptiFine 作为独立组件装到已准备好的原版游戏上，不需要另�
 
 ## 验证
 
+全量自动化（推荐）：
+
 ```sh
-qmake6 -o build/tests/Makefile tests/readiness.pro
-make -C build/tests -j4
-./build/tests/tst_readiness
-
-qmake6 -o build/gameruntime/Makefile tests/gameruntime.pro
-make -C build/gameruntime -j4
-./build/gameruntime/tst_gameruntime
-
-qmake6 -o build/catalog/Makefile tests/catalog.pro
-make -C build/catalog -j4
-./build/catalog/tst_catalog
-
-qmake6 -o build/launch/Makefile tests/launch.pro
-make -C build/launch -j4
-./build/launch/tst_launch
-
-qmake6 -o build/download/Makefile tests/download.pro
-make -C build/download -j4
-./build/download/tst_download
-
-qmake6 -o build/layers/Makefile tests/layers.pro
-make -C build/layers -j4
-./build/layers/tst_layers
-
-qmake6 -o build/forge/Makefile tests/forge.pro
-make -C build/forge -j4
-./build/forge/tst_forge
-
-qmake6 -o build/java/Makefile tests/java.pro
-make -C build/java -j4
-./build/java/tst_java
-
-qmake6 -o build/install/Makefile tests/install.pro
-make -C build/install -j4
-./build/install/tst_install
-
-qmake6 -o build/zip/Makefile tests/zip.pro
-make -C build/zip -j4
-./build/zip/tst_zip
-
-qmake6 -o build/accounts/Makefile tests/accounts.pro
-make -C build/accounts -j4
-./build/accounts/tst_accounts
-
-qmake6 -o build/auth/Makefile tests/auth.pro
-make -C build/auth -j4
-./build/auth/tst_auth
-
-qmake6 -o build/window/Makefile tests/window.pro
-make -C build/window -j4
-./build/window/tst_window
-
-qmake6 -o build/instances/Makefile tests/instances.pro
-make -C build/instances -j4
-./build/instances/tst_instances
-
-qmake6 -o build/import/Makefile tests/import.pro
-make -C build/import -j4
-QT_QPA_PLATFORM=offscreen ./build/import/tst_import
-
-qmake6 -o build/layers/Makefile tests/layers.pro
-make -C build/layers -j4
-./build/layers/tst_layers
-
-qmake6 -o build/fabric/Makefile tests/fabric.pro
-make -C build/fabric -j4
-./build/fabric/tst_fabric
-
-qmake6 -o build/quilt/Makefile tests/quilt.pro
-make -C build/quilt -j4
-./build/quilt/tst_quilt
-qmake6 -o build/importzip/Makefile tests/importzip.pro
-make -C build/importzip -j4
-QT_QPA_PLATFORM=offscreen ./build/importzip/tst_importzip
-
-qmake6 -o build/legacyfabric/Makefile tests/legacyfabric.pro
-make -C build/legacyfabric -j4
-./build/legacyfabric/tst_legacyfabric
-
-qmake6 -o build/ui/Makefile tests/ui.pro
-make -C build/ui -j4
-QT_QPA_PLATFORM=offscreen ./build/ui/tst_home
-
-qmake6 -o build/mirror_auth/Makefile tests/mirror_auth.pro
-make -C build/mirror_auth -j4
-QT_QPA_PLATFORM=offscreen ./build/mirror_auth/tst_mirror_auth
-
-./build/app/local-launcher --measure-startup
-
-./build/app/local-launcher --measure-restore
+# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 55 个套件
+JOBS=2 ./scripts/check.sh
 ```
 
-二十八套自动化测试都通过与首页相同的应用接口运行，无需真实游戏、账号或网络。`tst_gameruntime` 用注入的平台能力核对原生、兼容库、转译与不可用四条游戏运行架构路径，以及按目标架构选择依赖库与原生库；只覆盖模拟环境，真实 ARM64 未验证。`tst_download` 用注入的取数接缝核对按文件下载、SHA1 与大小校验、已校验文件复用、`.part` 断点续传（含服务端忽略 Range 时从头重下）、并发上限、网络失败与校验失败重试、损坏内容绝不发布、进度回调、官方源/BMCLAPI 地址改写，以及逐文件自动换源：官方源超时转 BMCLAPI、镜像缺包转官方、`429` 退避重试与换源、日志配置只向官方源请求、未镜像发布方的重复地址只请求一次且不统计为换源、未声明 SHA1 时不换源、失败性质与逐文件来源记录、失败时不删除已有目标文件；凭证检查覆盖真实请求构造与带凭据地址的拒绝。工单 09 新增：锁定来源缺项时暂停项记录恢复选择、独立文件继续且不向未授权来源请求；校验通过的本地补件补齐目标、错误补件被拒绝；仅为选中文件临时换源且后续任务保持锁定；来源模式的解析、名称、持久化与损坏回落。工单 10 新增：中断时只落盘实际收到的内容、`.part` 与标识持久化后从断点续传、来源忽略 Range 或标识变化（200/206 两种响应）时只重下该文件、没有可验证标识时重下、生效前崩溃后 `.part` 续用与 `.old` 回滚、生效失败保留原目标与已校验内容、无关文件不受影响。`tst_java` 覆盖平台键映射（含官方未提供的 Linux ARM64）、版本名到主版本的解析、按组件与主版本选择运行时、原始文件下载与符号链接/可执行位、复用已准备运行时、清单 SHA1 校验失败与系统 Java 识别；并覆盖锁定来源的运行时清单与文件缺项暂停、授权后仅元数据临时换源而运行时文件仍来自锁定来源；还覆盖版本目录的 Java 要求读取（含显式游戏运行架构）、手动运行时的版本与架构核对（缺失、版本不符、架构不符）、从 ELF/PE/Mach-O 可执行文件头识别架构（含官方缺 `OS_ARCH` 的 Java 17）以及兼容运行时筛选。`tst_install` 用自造版本描述与资源索引核对安装清单（客户端、依赖库、原生库、资源索引、资源对象、日志配置）、可复用内容与预计下载量、版本描述与资源索引落盘、第二次安装零下载、损坏文件只重下该文件、失败不被标成成功、Java 复用/下载/不可用三条路径；并覆盖首选镜像与首选官方两个方向的换源、`429` 退避、校验失败隔离、缺包时说明出错文件与恢复办法、已有目标文件保护，以及用可控的超时/缺包/校验失败响应从安装清单走到就绪可启动实例并核对下载请求不含身份凭据。工单 09 新增：两种锁定下的缺文件暂停与独立文件继续、BMCLAPI 未镜像日志配置不发请求、锁定的元数据缺项形成不猜测的暂停计划、本地补件与单文件临时换源都能补成可启动实例并记录逐文件实际来源、后续安装不继承临时授权。工单 10 新增：中断安装后已校验文件复用、客户端只请求剩余区间且最终 SHA1 与清单一致；安装失败时恢复操作可展示，原有实例记录与存档逐字节不变，旧版本检查仍通过。`tst_home` 另外覆盖首页「安装」入口的完整界面流程：确认框、进度与来源显示、安装到启动器管理的目录、首页自动接续检查并准备实例；首选 BMCLAPI 而由官方源补齐时，安装窗口同时显示首选来源、实际来源与换源文件。下载源选择保存并在重启后沿用、锁定官方源时清单失败不静默改用镜像、安装窗口列出暂停文件与恢复按钮、锁定来源缺版本描述时预览提供「仅为版本描述改用其他来源」；安装失败时安装窗口与首页提示显示原因与恢复操作，失败文件不落成目标文件也不留下 `.part`。`tst_readiness` 覆盖就绪判定、缺件、错误元数据与原件保护，其中一项用例使用从 1.20.1 官方清单摘录的库名、路径与大小；release 缺 `OS_ARCH` 时从可执行文件头识别架构，仍识别不出时记录「架构未核验」而不是猜一个架构。`tst_catalog` 用 2026 年 12 月 21 日抓取的官方清单与版本描述夹具（`tests/fixtures/catalog/`）逐条比对全部版本标识，覆盖特殊命名、缺少 Java 声明、可复用与预计下载、请求失败后重试以及缓存回落。并覆盖锁定来源时清单与版本描述只请求锁定地址、缺项说明恢复动作、授权后才为元数据换源。`tst_launch` 用假 Java 可执行文件核对启动参数、离线 UUID、原生库解压、启动信号与提前退出，并核对日志与界面片段的脱敏以及交出运行中的游戏进程后它仍在运行；另覆盖 `prepareLaunch` 值结果、取消令牌、真实 32 MiB 原生库解压与解压中转取消、现代 atlas 与旧版 SoundSystem 后置标记、旧版资源准备与失败保留。原生库解压失败时保留上一次的原生库与存档并说明恢复操作。`tst_import` 用两套临时游戏目录（单个版本文件夹与含两个版本的游戏目录）核对预览识别出的版本、资源索引、存档、模组和配置，只复制勾选的子集、未选项不复制、原件与已有实例不变，取消与复制中断（无权限文件）后不留临时产物与半成品实例，来源不可读、缺资源、缺 Java 时给出原因并拒绝导入；同时驱动真实导入窗口重复上述成功、取消和失败路径。`tst_layers` 用自造的加载器层核对 `inheritsFrom` 合并：主类与 `--version` 取外层、依赖库与参数按原版在前加载器在后合并、客户端 jar 仍取原版目录、缺失父版本、继承循环与空/越界版本标识被拒绝；同时核对就绪检查列出加载器证据、加载器依赖库缺失时启动失败而不是按原版启动。`tst_fabric` 用 2026 年 12 月 22 日抓取的 Fabric Meta/Maven 夹具核对加载器发行版取数、缓存回落、无适用版本与取数失败的原因、清单区分 Fabric Loader 与 Fabric API、真实 profile 的依赖库与未声明大小、安装后原版文件复用与第二次安装零下载、加载器文件下载失败不被标成成功、就绪检查与启动主类/类路径、原版与 Fabric 实例隔离；界面测试另外驱动加载器下拉框、预览与确认清单，取消确认不写入文件。`tst_importzip` 用自造的实验版包（只含版本描述、完整包与声明继承父版本的包）核对真实版本标识、待补内容、按声明地址准备文件（录制的取数与下载响应，不联网）、托管隔离目录里的最终文件、重复导入失败/取消后原实例与已准备内容不变、取消与校验失败后原件与其他实例不变、损坏压缩包与越界路径被拒绝，并驱动真实导入窗口；另有 1 项真实材料用例只在提供官方实验版包、真实 Java 与网络时运行（`LAUNCHER_REAL_*` 环境变量），默认跳过。 `tst_optifine` 通过公开的清单/安装入口覆盖：官方下载页目录解析与缓存回落；按真实安装包布局生成的合成 JAR 的元数据检查与损坏/非 OptiFine/错版本拒绝；清单的游戏、OptiFine 版本、Java 与待下载量；默认无法自动取得时的官网指引；登记许可来源后的自动下载、缓存复用与垃圾内容/错构建/校验不符拦截；手动本地包接续；损坏/错构建/错游戏文件重选；安装器失败、缺产物、错版本产物与发布回滚；以及启动前完整性检查。 `tst_quilt` 用 2026 年 12 月 22 日抓取的 Quilt Meta/Maven 夹具核对发行版排序与推荐 0.30.2、预发布与 Java 要求、404/空列表原因与缓存回落，真实 profile 的 14 个依赖与 Quilt 官方构建信息/Maven `.sha1` 校验值、未声明大小、可复用统计、显式 0.24.0 与默认 0.30.2、错误父版本/主类/未知坐标/非官方 Maven/缺 `.sha1` 被拒、层继承与 Quilt 识别、安装与第二次零下载、加载器文件下载失败不被标成成功且重试仍用 0.24.0、实际来源含官方 Maven 下载、就绪证据与缺库失败、启动主类/类路径/`--version`、预览与实例隔离，以及首选 BMCLAPI 时 Quilt 文件只解析到官方发布方；界面测试另外驱动 Quilt 下拉项、预览、确认/取消，以及无适用发行版或配置不可用时保留选择并说明原因。`tst_legacyfabric` 用 2026 年 12 月 22 日抓取的 Legacy Fabric Meta/Maven 夹具（1.12.2 的 76 个发行版、0.20.1 构建信息与 profile、5 个官方 `.sha1`）核对：推荐 0.20.1 与 Java 8、404/HTTP 400 不支持原因与空列表、缓存回落、真实 profile 的 11 个依赖/来源/校验值、LWJGL 2 classifier 选择、可复用统计、默认与显式构建、错误父版本/主类/加载器/映射/非官方 Maven/缺 `.sha1` 被拒、现代 Fabric 映射被拒、同族 LWJGL 替换与 Legacy Fabric 识别（现代 Fabric 控制组仍识别为 Fabric Loader）、BMCLAPI 只解析到官方发布方、安装与第二次零下载、加载器下载失败保留原版且不报告成功/重试仍用 0.20.1、就绪证据与缺库失败、旧版启动主类/参数/类路径/natives/点击前的启动命令行、预览与实例隔离；`tst_home` 另外驱动 Legacy Fabric 下拉项、预览、确认/取消，以及无适用发行版/配置不可用时保留选择并禁用安装。 `tst_compat`（工单 31）用合成小批次与官方冻结缓存（存在时）核对只读六平台方案检查器与证据台账：清单与六目标、旧式/现代条件参数按目标平台求值、依赖库与原生库规则（含工单 33 后 macOS-only `lwjgl-vulkan` 不再算 Linux/Windows 缺项、剩余 macOS 歧义覆盖仍为待验证）、资源索引/下载项声明的缺件与损坏、Java 声明与 2013 年兜底/转译与官方运行时缺口分离、证据只按精确组合附着、台账回填的冲突拒绝与覆盖隔离、只读确定性，以及实际 936×6 扫描的 5,616 条结果（待验证 4,737 / 已知限制 870 / 已实测 9；歧义原因 121；台账 19 条精确匹配）。`tst_zip` 用自造的压缩包核对存储与 deflate 两种方式的解压、`META-INF` 跳过、越界本地头偏移、反斜杠与 `..` 路径、累计解压预算、条目数上限与压缩包大小上限。`tst_accounts` 覆盖离线账号的保存、切换、重启恢复、过期选择与损坏条目，并把 HOME 与 `XDG_DATA_HOME` 指向临时目录以隔离数据；该测试工程不链接 Qt Network，账户路径不可能依赖网络。`tst_auth` 用可控官方响应与虚构凭据验证微软登录：授权码 + PKCE 与设备码轮询、取消（含后台线程开始前就取消）、网络失败后重试、资格与档案未确认、缺少接入配置（不发出请求）、请求只发往官方地址、跨主机重定向不跟随、设备码验证地址必须是微软 HTTPS 入口，以及失败说明的脱敏；该测试工程不链接 Qt Network、不联网。`tst_mirror_auth`（工单 35）是登录与镜像切换的应用接缝联合回归：用可控官方响应、虚构凭据与可控双源取数/下载，从首页验证登录成功、资格未确认与网络失败后重试、手动改选离线账号；首选 BMCLAPI 时损坏客户端与缺包的镜像响应只为对应文件换到官方源，依赖库来自镜像，损坏内容不发布；锁定「仅官方源」时损坏的官方文件只暂停，未授权前零 BMCLAPI 请求，仅为该文件临时换源后镜像请求恰好一次且锁定不变；在线身份启动参数、日志文件、可复制诊断、详情窗口、窗口提示与标准输出/错误均扫描虚构凭据，认证请求只发往官方服务，下载/元数据地址不含凭据。该测试工程不链接 Qt Network、不联网；正式接入资格下的真实登录联测仍需项目自己的接入资格与账号持有人授权的测试账号，见 `docs/evidence/35-microsoft-mirror-validation.md`。`tst_window` 检查三种窗口偏好的意图序列与偏好文件回读：只有取得游戏已开始运行信号后才隐藏或退出，启动成功前失败时三种偏好都保留窗口。`tst_instances` 用隔离的应用数据目录创建同一版本的两个可命名实例，核对各自的存档、模组和配置互不影响，共享的游戏目录与 Java 不被复制，重启后两个实例都能选择和启动，删除一个后另一个仍能启动且共享内容仍在；另外把实例级 Java 指定写入 `instances.json`，核对只影响目标实例、重启后沿用、取消指定、缺文件失败不改写元数据，以及旧格式（schema 1）读入后升级；该测试工程不链接 Qt Network，断网时同样可用。`tst_home` 驱动真实窗口控件，覆盖空闲状态、缺件提示、补齐后就绪、修改选择后重置、检查途中关闭窗口、两个离线账号切换后启动时使用的玩家身份、微软登录成功后以在线身份启动、失败后保持原选择并可重试、取消与关闭窗口时安全退出、窗口偏好在重启后恢复、隐藏与退出模式的意图时点、启动失败时保留窗口并显示脱敏诊断，以及版本清单取数期间首页仍可操作、切换版本丢弃旧预览、失败后重试、退出浏览不改动游戏文件；另外覆盖在首页选择不同实例启动时 `--gameDir` 指向各自目录、重启后恢复上次选择的实例，以及从首页新建可命名实例、删除实例后保留实例与共享文件不受影响；还覆盖手动选择 Java 后指定给单个实例、首页显示实际生效的版本与架构、重启后沿用指定、另一实例仍用跟随检查的 Java 启动，指定运行时缺失/版本不符/架构不符时启动前阻止并列出兼容选择，指定阶段的不兼容原因与兼容选择，以及架构无法识别时显示「架构未核验」。`tst_liteloader`（工单 24）用发布方与 BMCLAPI 录制清单核对 LiteLoader 发行列表、MD5 校验与镜像回退、锁定来源时不向未授权镜像请求、安装与第二次零下载、失败不报成功与重试、启动主类/参数/类路径/原生库，以及预览/取消与实例隔离。`tst_neoforge`（工单 23）用官方 Maven/BMCLAPI 录制响应核对 NeoForge 构建解析与版本配对、官方 `.sha1` 不可达时官方 GnuPG 签名核对与镜像回退边界、锁源时零官方/零不可达请求、与 Forge 共用暂存与安装但 Maven 主机/地址信任/Java 要求各自核对（含伪造构建与不配对版本拒绝）、安装失败/重试与就绪检查，以及首页预览/取消/不可用保留选择。`tst_moddeps`（工单 26）用 Modrinth 夹具与合成的 Fabric API/AppleSkin 模组核对前置库解析（版本范围、加载器与游戏版本匹配、传递依赖与冲突）、预览只读元数据不取 JAR、确认时只取选定候选并复核 SHA1/大小/内部约束、坏声明/损坏包保留旧实例、取消与冲突不改动模组目录、锁定来源与本地补件/临时换源、缓存复用，以及 CLI 与首页共用入口。`tst_optifinecombo`（工单 28）用发布方样张与合成安装器/安装包覆盖精确配套判定（47.2.18+I6、47.0.35+I5；47.4.32+I6、47.2.18+I5 判依据不足；1.20.2 I7 pre1、1.20 I5_pre3 等官方 `not compatible with Forge` 已知冲突）、写入前拦截、Forge+OptiFine 组合复用已就绪 Forge 并把补丁库放进实例 `mods/`（安装器 jar 不进入）、NeoForge 47.1.56 + I6 的兼容判定与组合安装/失败保留、独立安装与失败回滚、09/10 恢复接线，以及 CLI 的 `--optifine`。`tst_isolation`（工单 29）在可控首页上驱动 Forge/Fabric 两实例的安装入口、各自 `--gameDir`/存档隔离、删除任一实例不影响另一实例、Forge 空 logging 不覆盖原版日志配置、断网仍可启动，以及安装前 Java 准备与恢复。`tst_home` 另外覆盖：各类加载器（Fabric/Quilt/Forge/NeoForge/LiteLoader/Legacy Fabric）的首页安装入口预览、确认与取消；模组依赖窗口预览/确认/冲突/取消；OptiFine 独立与组合选择、冲突拦截与重选；安装期列表保持可滚动/可预览且不重叠安装、进度保持；启动准备移出界面线程后的阻塞/失败保留/关闭取消/改选过期/陈旧结果丢弃/重复点击不重复启动；Forge+Fabric 两实例首页入口；窗口关闭与析构安全（共 75 项）。
+逐套件构建（与 `scripts/check.sh` 相同的命令行；适用于受单次命令时长限制、或只想跑部分套件时）：
 
-`scripts/check.sh` 会构建应用与命令行工具，并依次运行全部二十八套测试（当前全套 **28 套件 610 通过 + 1 按设计跳过、0 失败**；本机存在冻结缓存时 `compat` 含实际 5,616 扫描，`importzip` 的 1 项真实材料用例默认跳过）。最后一条命令打开实际窗口，输出从进入主程序到首页首次绘制后下一轮事件处理的耗时，然后退出。结果不包含游戏启动耗时。窗口隐藏、恢复与退出后的进程存续仍需在实际桌面上验收。Linux KDE 桌面未指定平台主题时，此应用使用 Qt 通用主题以避免等待桌面服务。显式设置的 `QT_QPA_PLATFORMTHEME` 优先。
+```sh
+mkdir -p build/readiness
+qmake6 -o build/readiness/Makefile tests/readiness.pro
+make -C build/readiness -j4
+QT_QPA_PLATFORM=offscreen ./build/readiness/tst_readiness -silent
+# 其余套件名、工程文件与 offscreen 环境见 scripts/check.sh（55 个 run_suite）
+```
+
+界面测量（真实 KDE Wayland 会话；脚本用临时 HOME，不改真实配置；口径见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5.2）：
+
+```sh
+python3 scripts/measure-ui-rewrite.py attach  --bin build/app/laoqijun-minecraft-launcher --runs 7
+python3 scripts/measure-ui-rewrite.py startup --bin build/app/laoqijun-minecraft-launcher --runs 7
+python3 scripts/measure-ui-rewrite.py idle    --bin build/app/laoqijun-minecraft-launcher --runs 3
+python3 scripts/measure-ui-rewrite.py idle    --bin build/app/laoqijun-minecraft-launcher --render software --runs 3
+# 可选：下载页空闲 RSS
+python3 scripts/measure-ui-rewrite.py idle    --bin build/app/laoqijun-minecraft-launcher --page download --render hardware --runs 2
+# 说明：上面的最终数据取自 build-clean/app（与 build/app 同一 HEAD 构建）；把 --bin 换成实际构建产物即可复测。
+```
+
+真实会话验证入口（仅验证用，正常启动不读取；完整用法见 `src/main.cpp` 注释与 `docs/evidence/qml-rewrite-validation.md` §5.2/§5.4）：
+
+```sh
+./build/app/laoqijun-minecraft-launcher --measure-startup     # QML 首帧（frameSwapped）后打印并退出
+./build/app/laoqijun-minecraft-launcher --quit-after 1000     # 到点走确认退出并打印耗时
+./build/app/laoqijun-minecraft-launcher --start-page download # 启动后直接进入指定页（home/download/instances/mods/accounts/settings）
+./build/app/laoqijun-minecraft-launcher --screenshot /tmp/launcher-home.png --start-page home
+./build/app/laoqijun-minecraft-launcher --verify-download 3000 --verify-download-version 1.20.1
+./build/app/laoqijun-minecraft-launcher --verify-install 5000 --verify-download-version 1.20.1
+```
+
+`LAUNCHER_VERIFY_SIGNIN=1`（可配 `LAUNCHER_VERIFY_AUTH_NO_BROWSER=1`）可在启动时发起一次引导登录，配合 `--quit-after` 验证登录等待中的取消/退出。`--screenshot` 约 3.5 s 后抓取主窗口 1040×720 PNG 并走确认退出；`--verify-install <ms>` 在预览就绪后开始真实安装、到点取消并打印进度/断点/状态。
+
+
+**2026-12-26 全量结果（当时 45 个套件；现 `scripts/check.sh` 为 55 个套件，见上）**：`scripts/check.sh` 的 45 个套件（含新增/迁移的 `quit` 16、`downloadengine` 18、`versionmodel` 13、`downloadcontroller` 20、`instancescontroller` 13、`importcontroller` 12、`instancesqml` 4、`accountscontroller` 21、`settingscontroller` 16、`modscontroller` 13、`qmlpages` 7、`qmlshell` 10 等）合计 **747 passed / 0 failed / 2 skipped**；2 项按设计跳过为 `importzip` 的真实实验包用例（需真实实验版包与 `LAUNCHER_REAL_*` 环境变量）与 `compat` 的冻结缓存用例。按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量，未在一次 `./scripts/check.sh` 调用内完成）。`qmllint`（`/usr/lib/qt6/bin/qmllint`）对 17 个 QML 文件 0 errors、147 warnings（`unqualified access`、`var` 提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。测试迁移与覆盖映射见 [docs/evidence/widgets-removal-test-migration.md](docs/evidence/widgets-removal-test-migration.md) 与 [docs/spec-status.md](docs/spec-status.md)。
+
+自动化测试通过控制器、模型与 QML 测试驱动，不依赖真实游戏、账号或外网（仅 `tst_download` 的流式错误正文用例与 `tst_downloadengine` 的连接复用用例使用本机回环 HTTP 服务）。真实 KDE Wayland 会话的 6 页启动/截图、下载页 936 版本、1.20.1 预览与安装 5 s 取消/断点保留、空闲退出无残留，以及低占用/首帧/包体对照，见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5；下载基准见 [docs/evidence/download-engine-benchmark.md](docs/evidence/download-engine-benchmark.md)；关闭与退出验证见 [docs/evidence/quit-validation.md](docs/evidence/quit-validation.md)；界面方案历史实测（工单 30）见 [docs/evidence/ticket-30-qt-ui.md](docs/evidence/ticket-30-qt-ui.md)。Linux KDE 桌面不再强制 `QT_QPA_PLATFORMTHEME=generic` 回退，而是跟随桌面平台主题（Breeze 配色、图标与字体）；显式设置的 `QT_QPA_PLATFORMTHEME` 优先；未显式设置 `QT_QUICK_CONTROLS_STYLE` 且系统安装 `org.kde.desktop` 时采用 KDE 桌面风格。窗口隐藏、恢复与退出后的进程存续见 `quit-validation.md` 与 `tst_quit`。
+
+## 已知限制与未达标项（2026-12-26）
+
+- **低占用**：低占用模式（软件渲染）空闲 RSS 108,940 KiB，达成 ≤179,157 KiB 目标线（较基线证据页 223,946 KiB −51.4%；较同口径重测基线 208,548 KiB −47.8%）；硬件默认渲染 230,384 KiB，较同口径重测基线 208,548 KiB **+10.5%**，**未达**「硬件不劣于基线」；空闲 10 s CPU 0.00%；线程数硬件 25 / 低占用 15（基线 22–23）。
+- **包体**：二进制 4,088,616 → 4,724,816 B（**+15.6%**，均 not stripped），**未达**「包体不增加」；当时未用相同配方重打基线包。后续[本机打包结果](#arch--cachyos-本机打包x86_64)不能代替该基线对照。依赖：`ldd` 无 `libQt6Widgets`，Qt6 库 12 个（另加 keychain）；`depends` 新增建议项 `qqc2-desktop-style`（缺失时回退 Qt 默认，不阻断）。
+- **真实会话**：6 页启动/截图、下载页 936 版本、1.20.1 预览与安装 5 s 取消/断点保留、空闲退出无残留已验证；**未做** 1.20.1 真实 UI 全量安装到完成 → 启动进入主菜单、游戏运行中关闭的真实会话复测、首次引导 → 实例 → 导入 → 账号 → 模组 → 设置 → 诊断的全流程点击。
+- **下载**：1.12.2 全新安装基准约 2.5×（187.5 → 75.1 s）；**无 HMCL 同机对比**（环境中未安装）；1.20.1 未作基准；1.20.1 真实 UI 只验证启动安装 + 5 s 取消 + 断点保留。
+- **交叉编译**：本轮环境无 llvm-mingw / Qt 目标包，**未执行** Windows/macOS 交叉编译；沿用 2026-12-22 约定（非本机只编译验证、不运行）；`scripts/cross-build-windows.sh --fetch` 可在具备工具链时执行。2026-12-22 的交叉编译记录属于 Widgets 时代树，不替代 QML-only 树的新验证。
+- **登录/凭据**：真实微软登录、设备码与 KWallet 路径未联测（由可控响应测试覆盖）；账号页「登录失败可复制诊断」未提供（登录失败显示原因与恢复建议；启动/就绪失败的脱敏诊断可复制）。
+- **功能范围**。整合包支持本机文件、目录与 HTTPS 直链。暂无在线整合包市场。模组页用于补齐 Fabric API 等前置库。
+- **验证方式（2026-12-26 当时 45 套件；现为 55 套件）**：按 `scripts/check.sh` 同一命令行逐套件执行，未在一次 `./scripts/check.sh` 调用内完成；`qmllint` 0 errors / 147 warnings（非阻断）；`--measure-startup` 旧 144.20 ms 为 Widgets Home 首个 Paint，不可与新 QML 首帧直接比较；6 页最终截图以 `*-final.png` 为准，`settings-light-final.png` 记录下方外观覆盖限制。
+- **外观覆盖**：设置页/引导里的「浅色/深色」覆盖只作用于 Qt 调色板与 `styleHints`；KDE 会话下 QML/Kirigami 配色仍跟随系统配色（`settings-light-final.png` 实测仍为暗色）。默认「跟随系统」正常；如需强制浅色/深色，需后续在 QML 层覆盖 `Kirigami.Theme` 语义色或改用 KDE 系统设置。
 
 ## 开发记录与证据
 
-- [docs/spec-status.md](docs/spec-status.md)：35 张工单的实施状态、真实验证范围与未完成项。
+- [0.1.0-10 内存和文件夹可读性验证](docs/evidence/launcher-memory-0.1.0-10.md) 记录 Prism 同机对照、RSS 与 PSS 的区别和本机复测方法。
+
+- [docs/spec-status.md](docs/spec-status.md)：历史 35 张工单与 QML 重写 01–09 的实施状态、真实验证范围与未完成项。
 - [docs/requirements.md](docs/requirements.md)、[GLOSSARY.md](GLOSSARY.md)、[docs/adr/](docs/adr/)：需求、领域术语与架构决策。
 - [docs/guides/microsoft-login-setup.md](docs/guides/microsoft-login-setup.md)：微软应用注册与 Mojang 白名单申请教程。
 - [docs/evidence/](docs/evidence/) 与 [.scratch/qt-minecraft-launcher/](.scratch/qt-minecraft-launcher/)：实机测试记录、原始数据与开发工单/规格。
+- [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md)：QML 重写最终测量（首帧、RSS、依赖/包体、真实会话、测试与未达标项）；[.scratch/qml-rewrite/](.scratch/qml-rewrite/) 与 [docs/adr/0006-qml-only-ui-and-hmcl-style-download.md](docs/adr/0006-qml-only-ui-and-hmcl-style-download.md) 为本轮规格、架构、工单 01–09 与决策记录。
+- [docs/evidence/widgets-removal.md](docs/evidence/widgets-removal.md)、[docs/evidence/widgets-removal-test-migration.md](docs/evidence/widgets-removal-test-migration.md)、[docs/evidence/download-engine-benchmark.md](docs/evidence/download-engine-benchmark.md)、[docs/evidence/quit-validation.md](docs/evidence/quit-validation.md)：Widgets 删除、测试迁移、下载基准与关闭/退出验证。
 
 > 历史说明：这些证据与工单记录了原开发过程，其中提到的提交 SHA、临时工作树（`build/worktrees/...`）与被忽略的 `build/` 路径属于当时的本地环境；公开仓库以单个初始提交发布，这些历史 SHA 与临时路径不对应本仓库中的提交。启动器截图中显示的本机路径已隐藏。`docs/evidence` 中部分截图含 Minecraft 游戏画面，仅作为本项目测试证据，相关商标与内容归 Mojang/Microsoft 所有。
 

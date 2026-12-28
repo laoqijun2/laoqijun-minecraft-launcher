@@ -13,3 +13,5 @@ SOURCES += tst_catalog.cpp ../src/catalog.cpp ../src/versionmeta.cpp \
 HEADERS += ../src/catalog.h ../src/versionmeta.h ../src/legacy.h \
            ../src/loader.h ../src/download.h ../src/java.h ../src/forgemeta.h \
            ../src/forgeinstall.h ../src/neoforgemeta.h ../src/neoforgeinstall.h ../src/optifinemeta.h ../src/optifineinstall.h ../src/optifinecompat.h ../src/optifineprocess.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

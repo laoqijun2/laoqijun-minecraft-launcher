@@ -1,0 +1,10 @@
+QT = core testlib
+CONFIG += console testcase c++17
+CONFIG -= app_bundle
+TARGET = tst_packformat
+unix: LIBS += -larchive
+win32-g++|win32-clang-g++: LIBS += -larchive
+win32-msvc: LIBS += archive.lib
+INCLUDEPATH += ../src
+SOURCES += tst_packformat.cpp ../src/packformat.cpp ../src/packarchive.cpp
+HEADERS += ../src/packtypes.h ../src/packarchive.h

@@ -2,17 +2,26 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QHash>
 #include <QElapsedTimer>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
+#include <QScopeGuard>
+#include <QtConcurrentRun>
 #include <QtTest>
 
 namespace {
@@ -249,6 +258,84 @@ DownloadOptions quickOptions(int retries = 1)
     options.sourceSwitchDelayMs = 0;
     return options;
 }
+
+// 本机回环 HTTP 服务：按脚本顺序返回响应，用于在真实 httpDownloadFetch() 下
+// 复现 429 错误正文与 206 续传，验证流式写入不会把错误页拼进 .part。
+class ScriptedHttpServer : public QObject {
+    Q_OBJECT
+public:
+    struct Reply {
+        QByteArray statusLine;
+        QByteArray headers;
+        QByteArray body;
+    };
+
+    ScriptedHttpServer()
+    {
+        connect(&server, &QTcpServer::newConnection, this, [this] {
+            while (auto *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+                    buffers[socket] += socket->readAll();
+                    const int end = buffers[socket].indexOf("\r\n\r\n");
+                    if (end < 0) return;
+                    const QByteArray head = buffers[socket].left(end);
+                    buffers.remove(socket);
+                    Reply reply;
+                    {
+                        QMutexLocker lock(&mutex);
+                        requests.append(head);
+                        const int index = requests.size() - 1;
+                        reply = index < script.size()
+                            ? script.at(index)
+                            : Reply{"HTTP/1.1 500 Internal Server Error\r\n",
+                                    "Content-Length: 0\r\nConnection: close\r\n", {}};
+                    }
+                    socket->write(reply.statusLine + reply.headers + "\r\n" + reply.body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+    }
+
+    ~ScriptedHttpServer() override
+    {
+        for (auto *socket : buffers.keys()) socket->deleteLater();
+    }
+
+    bool listen() { return server.listen(QHostAddress::LocalHost, 0); }
+
+    QUrl url(const QString &path) const
+    {
+        return QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(server.serverPort()).arg(path));
+    }
+
+    int count() const
+    {
+        QMutexLocker lock(&mutex);
+        return requests.size();
+    }
+
+    QByteArray requestAt(int index) const
+    {
+        QMutexLocker lock(&mutex);
+        return index >= 0 && index < requests.size() ? requests.at(index) : QByteArray();
+    }
+
+    QByteArray lastRequest() const
+    {
+        QMutexLocker lock(&mutex);
+        return requests.isEmpty() ? QByteArray() : requests.last();
+    }
+
+    QVector<Reply> script;
+
+private:
+    mutable QMutex mutex;
+    QTcpServer server;
+    QHash<QTcpSocket *, QByteArray> buffers;
+    QVector<QByteArray> requests;
+};
 
 } // namespace
 
@@ -1462,6 +1549,72 @@ private slots:
         writeFile(file, "not json");
         SourcePreferenceStore broken(file);
         QCOMPARE(broken.mode(), DownloadSourceMode::Auto);
+    }
+
+    void streamingErrorBodyDoesNotCorruptPartResume()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString previousXdg = qEnvironmentVariable("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", temp.filePath("xdg").toUtf8());
+        const auto restoreXdg = qScopeGuard([&] {
+            if (!previousXdg.isEmpty())
+                qputenv("XDG_CONFIG_HOME", previousXdg.toUtf8());
+            else
+                qunsetenv("XDG_CONFIG_HOME");
+        });
+
+        QByteArray content;
+        for (int i = 0; i < 4096; ++i) content.append(char('a' + (i % 26)));
+        const qint64 prefix = 512;
+        const QByteArray errorBody =
+            QByteArray("429 Too Many Requests: rate limit exceeded\n").repeated(6);
+        ScriptedHttpServer server;
+        QVERIFY(server.listen());
+        server.script = {
+            {"HTTP/1.1 429 Too Many Requests\r\n",
+             "Content-Type: text/plain\r\nContent-Length: "
+                 + QByteArray::number(errorBody.size()) + "\r\nConnection: close\r\n",
+             errorBody},
+            {"HTTP/1.1 206 Partial Content\r\n",
+             "Content-Range: bytes " + QByteArray::number(prefix) + "-"
+                 + QByteArray::number(content.size() - 1) + "/"
+                 + QByteArray::number(content.size()) + "\r\nETag: \"v1\"\r\nContent-Length: "
+                 + QByteArray::number(content.size() - prefix) + "\r\nConnection: close\r\n",
+             content.mid(static_cast<int>(prefix))},
+        };
+        DownloadItem item = itemFor("resume.bin", content, "日志配置");
+        item.url = server.url("/resume.bin");
+        const QString partPath = temp.filePath(item.relativePath + ".part");
+        writeFile(partPath, content.left(static_cast<int>(prefix)));
+        writeResumeMeta(temp.filePath(item.relativePath), "\"v1\"", content.size());
+
+        DownloadOptions options = quickOptions(1);
+        options.chunked = false;
+        QFuture<DownloadResult> future = QtConcurrent::run([&] {
+            return downloadFiles({item}, temp.path(), httpDownloadFetch(),
+                                 DownloadSource::Official, {}, options);
+        });
+        QFutureWatcher<DownloadResult> watcher;
+        QEventLoop loop;
+        QObject::connect(&watcher, &QFutureWatcher<DownloadResult>::finished, &loop,
+                         &QEventLoop::quit);
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timeout.start(20000);
+        watcher.setFuture(future);
+        loop.exec();
+        QVERIFY(watcher.isFinished());
+        const auto result = future.result();
+        QVERIFY2(result.ok(), qPrintable(result.failures.join('\n')));
+        QCOMPARE(server.count(), 2);
+        // 429 的错误正文不能写入 .part，也不能推进 .part.meta 的断点。
+        QVERIFY(server.lastRequest().contains(
+            "Range: bytes=" + QByteArray::number(prefix) + "-"));
+        QCOMPARE(readFile(temp.filePath(item.relativePath)), content);
+        QVERIFY(!QFileInfo::exists(partPath));
+        QVERIFY(!QFileInfo::exists(temp.filePath(item.relativePath + ".part.meta")));
     }
 };
 

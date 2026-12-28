@@ -62,7 +62,8 @@ int javaMajor(const QString &reported)
     return parts.first().toInt();
 }
 
-void checkJava(const QString &path, int required, const GameRuntimePlan &plan, Readiness &result)
+void checkJava(const QString &path, int required, const GameRuntimePlan &plan, Readiness &result,
+               bool verifyJava)
 {
     QFileInfo executable(path);
 #ifdef Q_OS_WIN
@@ -101,8 +102,14 @@ void checkJava(const QString &path, int required, const GameRuntimePlan &plan, R
     const int major = javaMajor(result.javaVersion);
     // Java 8 games need Java 8 itself; Java 16+ games also run on newer runtimes.
     const bool matches = required == 8 ? major == 8 : major >= required;
-    if (required > 0 && !matches)
-        result.issues << QStringLiteral("游戏需要 Java %1，当前为 %2").arg(required).arg(result.javaVersion);
+    if (required > 0 && !matches) {
+        if (verifyJava)
+            result.issues << QStringLiteral("游戏需要 Java %1，当前为 %2").arg(required).arg(result.javaVersion);
+        else
+            result.notes << QStringLiteral("已按设置跳过 Java 版本兼容性校验：游戏要求 Java %1，"
+                                           "当前为 %2。")
+                                .arg(required).arg(result.javaVersion);
+    }
     // release 没有 OS_ARCH 时已从可执行文件头补足（见上）；无法识别时不算已核验。
     if (!plan.usable()) return;
     const auto target = plan.gameArchitecture;
@@ -125,7 +132,8 @@ void checkJava(const QString &path, int required, const GameRuntimePlan &plan, R
 
 class FileCheck {
 public:
-    FileCheck(Readiness &report, QPromise<Readiness> &promise) : result(report), job(promise) {}
+    FileCheck(Readiness &report, QPromise<Readiness> &promise, bool verifyGame)
+        : result(report), job(promise), verifyGame(verifyGame) {}
 
     bool verify(const QString &path, const QJsonObject &meta, const QString &name)
     {
@@ -134,6 +142,8 @@ public:
             result.issues << QStringLiteral("缺少或无法读取 %1").arg(name);
             return false;
         }
+        // 关闭游戏完整性校验：只保留最低启动条件（文件存在且可读），不读内容、不核对大小与校验值。
+        if (!verifyGame) return true;
         const qint64 expectedSize = meta.value("size").toInteger(-1);
         // 未声明大小（例如从兼容库表补齐的文件）时只要求文件非空。
         if (expectedSize >= 0 ? input.size() != expectedSize : input.size() == 0) {
@@ -219,18 +229,31 @@ public:
 private:
     Readiness &result;
     QPromise<Readiness> &job;
+    bool verifyGame = true;
 };
 }
 
 QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath)
 {
-    return checkLocalGame(gamePath, javaPath, RuntimeEnvironment::detected());
+    return checkLocalGame(gamePath, javaPath, RuntimeEnvironment::detected(), ReadinessOptions{});
+}
+
+QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath, const ReadinessOptions &options)
+{
+    return checkLocalGame(gamePath, javaPath, RuntimeEnvironment::detected(), options);
 }
 
 QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath,
                                   const RuntimeEnvironment &environment)
 {
-    return QtConcurrent::run([gamePath, javaPath, environment](QPromise<Readiness> &job) {
+    return checkLocalGame(gamePath, javaPath, environment, ReadinessOptions{});
+}
+
+QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath,
+                                  const RuntimeEnvironment &environment,
+                                  const ReadinessOptions &options)
+{
+    return QtConcurrent::run([gamePath, javaPath, environment, options](QPromise<Readiness> &job) {
         Readiness result;
         const auto selected = selectVersion(gamePath, result);
         if (selected.isEmpty()) {
@@ -296,8 +319,10 @@ QFuture<Readiness> checkLocalGame(QString gamePath, QString javaPath,
             job.addResult(result);
             return;
         }
-        checkJava(javaPath, required, plan, result);
-        FileCheck files(result, job);
+        checkJava(javaPath, required, plan, result, options.verifyJava);
+        if (!options.verifyGame)
+            result.notes << QStringLiteral("已按设置跳过游戏文件完整性校验：只核对文件存在且可读。");
+        FileCheck files(result, job, options.verifyGame);
         const auto baseJarName = QFileInfo(layered.baseDirectory).fileName();
         files.verify(layered.baseDirectory + '/' + baseJarName + ".jar", client,
                      baseJarName + ".jar");

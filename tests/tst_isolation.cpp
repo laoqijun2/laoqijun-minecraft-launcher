@@ -1,26 +1,23 @@
 // 工单 29：同一台电脑上两套 1.20.1 实例（Forge / Fabric）互不影响的回归场景。
 // 走与界面相同的应用接口：installVersion 安装两套加载器、InstanceStore 管理实例、
-// Home 选择与启动、checkLocalGame 核对本地文件。测试不联网，Forge 安装器由
+// InstancesController 选择与启动、checkLocalGame 核对本地文件。测试不联网，Forge 安装器由
 // 受控的实现写出与官方安装器相同结构的产物；所有文件都在临时目录中。
-#include "home.h"
+#include "instancescontroller.h"
 #include "instances.h"
 #include "install.h"
 #include "readiness.h"
 #include "versionmeta.h"
 
-#include <QApplication>
-#include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLabel>
 #include <QMutex>
-#include <QPushButton>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -125,12 +122,6 @@ QString argValue(const QStringList &args, const QString &option)
     return index < 0 || index + 1 >= args.size() ? QString() : args.at(index + 1);
 }
 
-QString labelText(QWidget &window, const char *name)
-{
-    auto *label = window.findChild<QLabel *>(name);
-    return label ? label->text() : QString();
-}
-
 QTemporaryDir userHome;
 
 } // namespace
@@ -168,6 +159,8 @@ private:
                       "printf '%s\\n' \"$@\" >> '" + captureDir.toUtf8() + "/args.txt'\n"
                       "printf '%s\\n' '---' >> '" + captureDir.toUtf8() + "/args.txt'\n"
                       "printf 'Setting user: Steve\\n'\n"
+                      "printf 'Reloading ResourceManager: vanilla\\n'\n"
+                      "printf 'Created: 1024x512x4 minecraft:textures/atlas/blocks.png-atlas\\n'\n"
                       "sleep 1\n");
             QFile::setPermissions(fakeJava, QFileDevice::ReadOwner | QFileDevice::WriteOwner
                                                   | QFileDevice::ExeOwner);
@@ -612,62 +605,66 @@ private slots:
         QCOMPARE(snapshot(world.gameRoot), sharedWithCopies);
     }
 
-    // 真实首页选择与本地启动路径：首页恢复上次实例、切换两套实例，各自以正确加载器
-    // 与实例目录启动；删除副本后，保留的实例仍能在没有网络请求的情况下从首页启动。
-    void homeSelectsAndLaunchesEachInstanceWithItsOwnLoader()
+    // 控制器层选择与本地启动路径：刷新后恢复上次实例、切换两套实例，各自以正确加载器
+    // 与实例目录启动；删除副本后，保留的实例仍能在没有网络请求的情况下启动。
+    void controllerSelectsAndLaunchesEachInstanceWithItsOwnLoader()
     {
         clearInstances();
         World world;
-        QVERIFY2(world.install(LoaderKind::Fabric, QStringLiteral("0.20.1")).ok, "Fabric 安装失败");
-        QVERIFY2(world.install(LoaderKind::Forge, QStringLiteral("47.4.32")).ok, "Forge 安装失败");
+        QVERIFY2(world.install(LoaderKind::Fabric, QString("0.20.1")).ok, "Fabric 安装失败");
+        QVERIFY2(world.install(LoaderKind::Forge, QString("47.4.32")).ok, "Forge 安装失败");
         InstanceStore store;
         const auto pair = createPair(store, world);
 
-        auto launchFromHome = [&](Home &home, const QString &instanceName,
-                                  const QString &expectedLoader, const QString &expectedVersion,
-                                  const QString &expectedMainClass, const QString &expectedDir,
-                                  const QString &expectedGameDir) {
-            auto *combo = home.findChild<QComboBox *>("instance");
-            QVERIFY(combo);
-            int index = -1;
-            for (int i = 0; i < combo->count(); ++i) {
-                if (combo->itemText(i).contains(instanceName)) {
-                    index = i;
-                    break;
-                }
+        auto optionsFor = [&world, &store]() {
+            InstancesControllerOptions options;
+            options.instancesFile = store.filePath();
+            options.instancesRoot = store.instancesRoot();
+            options.windowSettingsFile = world.temp.filePath("window.json");
+            options.javaPath = world.fakeJava;
+            options.readOnboardingJava = false;
+            options.autoCheckOnRestore = true;
+            return options;
+        };
+        auto selectByName = [](InstancesController &controller, const QString &name) {
+            const auto &rows = controller.model()->rows();
+            for (int row = 0; row < rows.size(); ++row) {
+                if (rows.at(row).instance.name == name)
+                    return controller.selectInstance(controller.instanceIdAt(row));
             }
-            QVERIFY2(index >= 0, qPrintable(instanceName + " 不在首页实例列表中"));
-            combo->setCurrentIndex(index);
-            QTRY_COMPARE_WITH_TIMEOUT(labelText(home, "badge"), QStringLiteral("文件检查通过"),
-                                      10000);
-            QTRY_VERIFY_WITH_TIMEOUT(
-                labelText(home, "description").contains(expectedLoader), 5000);
-            auto *launch = home.findChild<QPushButton *>("launch");
-            QVERIFY(launch);
-            QTRY_VERIFY_WITH_TIMEOUT(launch->isEnabled(), 5000);
+            return false;
+        };
+        auto launchFromController = [&](InstancesController &controller, const QString &instanceName,
+                                        const QString &expectedLoader, const QString &expectedVersion,
+                                        const QString &expectedMainClass, const QString &expectedDir,
+                                        const QString &expectedGameDir) {
+            QVERIFY2(selectByName(controller, instanceName),
+                     qPrintable(instanceName + " 不在实例列表中"));
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 10000);
+            QVERIFY2(controller.currentInstanceLoaderText().contains(expectedLoader),
+                     qPrintable(controller.currentInstanceLoaderText()));
             const int before = readArgsBlocks(world.captureDir).size();
-            QTest::mouseClick(launch, Qt::LeftButton);
+            QVERIFY(controller.launch());
             QTRY_VERIFY_WITH_TIMEOUT(readArgsBlocks(world.captureDir).size() > before, 10000);
-            QTRY_VERIFY_WITH_TIMEOUT(launch->isEnabled(), 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.launchState() == QString("idle"), 10000);
             const auto args = readArgsBlocks(world.captureDir).last().split('\n', Qt::SkipEmptyParts);
-            QCOMPARE(argValue(args, QStringLiteral("--gameDir")), expectedGameDir);
-            QCOMPARE(argValue(args, QStringLiteral("--version")), expectedVersion);
+            QCOMPARE(argValue(args, QString("--gameDir")), expectedGameDir);
+            QCOMPARE(argValue(args, QString("--version")), expectedVersion);
             QVERIFY2(args.contains(expectedMainClass), qPrintable(args.join(' ')));
-            const auto classpath = argValue(args, QStringLiteral("-cp"));
+            const auto classpath = argValue(args, QString("-cp"));
             QVERIFY2(!classpath.isEmpty(), qPrintable(args.join(' ')));
             const auto entries = classpath.split(QDir::listSeparator());
             if (expectedDir == forgeProfileId) {
                 // Forge 的 patched 客户端由 BootstrapLauncher 读取；原版 jar 不进 classpath。
-                QVERIFY(args.contains(QStringLiteral("cpw.mods.bootstraplauncher.BootstrapLauncher")));
+                QVERIFY(args.contains(QString("cpw.mods.bootstraplauncher.BootstrapLauncher")));
                 QVERIFY2(entries.contains(expectedGameDir + "/" + forgeProfileId + ".jar")
                              || args.join(' ').contains("fmlloader-1.20.1-47.4.32.jar"),
                          qPrintable(classpath));
                 QVERIFY2(!entries.contains(world.gameRoot + "/versions/1.20.1/1.20.1.jar"),
                          qPrintable(classpath));
-                QCOMPARE(argValue(args, QStringLiteral("--launchTarget")),
-                         QStringLiteral("forgeclient"));
+                QCOMPARE(argValue(args, QString("--launchTarget")), QString("forgeclient"));
             } else {
-                QVERIFY(args.contains(QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient")));
+                QVERIFY(args.contains(QString("net.fabricmc.loader.impl.launch.knot.KnotClient")));
                 QVERIFY2(entries.contains(world.gameRoot + "/versions/1.20.1/1.20.1.jar"),
                          qPrintable(classpath));
                 QVERIFY2(entries.contains(world.gameRoot + "/libraries/net/fabricmc/fabric-loader/"
@@ -676,33 +673,25 @@ private slots:
             }
         };
 
-        // 首次首页：恢复上次选择的 Fabric 实例，核对加载器、实例与 Java。
+        // 首次打开控制器：恢复上次选择的 Fabric 实例，核对加载器、实例与 Java。
         {
-            Home home;
-            home.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&home));
-            home.setCatalogSetup({CatalogFetch{}, CatalogCache{world.cache}, {}});
-            home.setInstallSetup({CatalogFetch{}, DownloadFetch{}, DownloadSource::Official,
-                                  world.gameRoot, world.javaRoot, world.fakeJava});
-            QTRY_COMPARE_WITH_TIMEOUT(labelText(home, "badge"), QStringLiteral("文件检查通过"),
-                                      10000);
-            QVERIFY2(labelText(home, "description").contains(QStringLiteral("Fabric Loader 0.20.1")),
-                     qPrintable(labelText(home, "description")));
-            auto *combo = home.findChild<QComboBox *>("instance");
-            QVERIFY(combo);
-            QCOMPARE(combo->count(), 2);
-            QVERIFY(combo->currentText().contains(QStringLiteral("Fabric 生存")));
+            InstancesController controller(optionsFor());
+            controller.refresh();
+            QTRY_COMPARE_WITH_TIMEOUT(controller.badgeText(), QString("文件检查通过"), 10000);
+            QVERIFY2(controller.currentInstanceLoaderText().contains(QString("Fabric Loader 0.20.1")),
+                     qPrintable(controller.currentInstanceLoaderText()));
+            QCOMPARE(controller.instanceCount(), 2);
+            QCOMPARE(controller.currentInstanceName(), QString("Fabric 生存"));
 
-            // 切换回 Forge 实例：首页检查应识别 Forge 47.4.32 并启动 Forge 主类。
-            launchFromHome(home, QStringLiteral("Forge 创造"), QStringLiteral("Forge 47.4.32"),
-                           forgeProfileId,
-                           QStringLiteral("cpw.mods.bootstraplauncher.BootstrapLauncher"),
-                           forgeProfileId, pair.forge.directory);
+            // 切换回 Forge 实例：检查应识别 Forge 47.4.32 并启动 Forge 主类。
+            launchFromController(controller, QString("Forge 创造"), QString("Forge 47.4.32"),
+                                 forgeProfileId, QString("cpw.mods.bootstraplauncher.BootstrapLauncher"),
+                                 forgeProfileId, pair.forge.directory);
             // Fabric 实例在 Forge 之后启动，使用自己的版本目录与实例目录。
-            launchFromHome(home, QStringLiteral("Fabric 生存"),
-                           QStringLiteral("Fabric Loader 0.20.1"), fabricProfileId,
-                           QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient"),
-                           fabricProfileId, pair.fabric.directory);
+            launchFromController(controller, QString("Fabric 生存"),
+                                 QString("Fabric Loader 0.20.1"), fabricProfileId,
+                                 QString("net.fabricmc.loader.impl.launch.knot.KnotClient"),
+                                 fabricProfileId, pair.fabric.directory);
         }
 
         // 修改 Forge 一套后重新打开 Fabric：另一套的存档、模组、配置与启动不受影响。
@@ -712,25 +701,21 @@ private slots:
         const auto fabricBefore = snapshot(pair.fabric.directory);
         const auto sharedBefore = snapshot(world.gameRoot);
         {
-            Home home;
-            home.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&home));
-            home.setCatalogSetup({CatalogFetch{}, CatalogCache{world.cache}, {}});
-            home.setInstallSetup({CatalogFetch{}, DownloadFetch{}, DownloadSource::Official,
-                                  world.gameRoot, world.javaRoot, world.fakeJava});
-            launchFromHome(home, QStringLiteral("Fabric 生存"),
-                           QStringLiteral("Fabric Loader 0.20.1"), fabricProfileId,
-                           QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient"),
-                           fabricProfileId, pair.fabric.directory);
+            InstancesController controller(optionsFor());
+            controller.refresh();
+            launchFromController(controller, QString("Fabric 生存"),
+                                 QString("Fabric Loader 0.20.1"), fabricProfileId,
+                                 QString("net.fabricmc.loader.impl.launch.knot.KnotClient"),
+                                 fabricProfileId, pair.fabric.directory);
         }
         QCOMPARE(snapshot(pair.fabric.directory), fabricBefore);
         QCOMPARE(snapshot(world.gameRoot), sharedBefore);
 
-        // 可丢弃副本；删除 Forge 副本后，保留的 Fabric 实例在无网络请求的首页路径启动。
+        // 可丢弃副本；删除 Forge 副本后，保留的 Fabric 实例在无网络请求的控制器路径启动。
         const auto forgeCopy = store.create({pair.forge.versionDirectory,
-                                             QStringLiteral("Forge 副本"), world.fakeJava});
+                                             QString("Forge 副本"), world.fakeJava});
         const auto fabricCopy = store.create({pair.fabric.versionDirectory,
-                                              QStringLiteral("Fabric 副本"), world.fakeJava});
+                                              QString("Fabric 副本"), world.fakeJava});
         copyTree(pair.forge.directory, forgeCopy.directory);
         copyTree(pair.fabric.directory, fabricCopy.directory);
         QVERIFY(store.select(pair.fabric.id));
@@ -740,44 +725,31 @@ private slots:
         const auto fetchBefore = world.fetchCalls.size();
         const auto downloadBefore = world.downloadCalls.size();
         {
-            Home home;
-            home.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&home));
-            // 没有取数/下载实现：首页仍能恢复实例、核对本地文件并启动，证明不依赖网络。
-            home.setCatalogSetup({CatalogFetch{}, CatalogCache{world.cache}, {}});
-            home.setInstallSetup({CatalogFetch{}, DownloadFetch{}, DownloadSource::Official,
-                                  world.gameRoot, world.javaRoot, world.fakeJava});
-            QTRY_COMPARE_WITH_TIMEOUT(labelText(home, "badge"), QStringLiteral("文件检查通过"),
-                                      10000);
-            QVERIFY(labelText(home, "description").contains(
-                QStringLiteral("Fabric Loader 0.20.1")));
-            launchFromHome(home, QStringLiteral("Fabric 生存"),
-                           QStringLiteral("Fabric Loader 0.20.1"), fabricProfileId,
-                           QStringLiteral("net.fabricmc.loader.impl.launch.knot.KnotClient"),
-                           fabricProfileId, pair.fabric.directory);
+            InstancesController controller(optionsFor());
+            controller.refresh();
+            QTRY_COMPARE_WITH_TIMEOUT(controller.badgeText(), QString("文件检查通过"), 10000);
+            QVERIFY(controller.currentInstanceLoaderText().contains(QString("Fabric Loader 0.20.1")));
+            launchFromController(controller, QString("Fabric 生存"),
+                                 QString("Fabric Loader 0.20.1"), fabricProfileId,
+                                 QString("net.fabricmc.loader.impl.launch.knot.KnotClient"),
+                                 fabricProfileId, pair.fabric.directory);
         }
         QCOMPARE(world.fetchCalls.size(), fetchBefore);
         QCOMPARE(world.downloadCalls.size(), downloadBefore);
         QCOMPARE(snapshot(world.gameRoot), sharedAfterDelete);
 
-        // 删除 Fabric 副本后，保留的 Forge 实例仍从首页启动（反向验证）。
+        // 删除 Fabric 副本后，保留的 Forge 实例仍从控制器启动（反向验证）。
         QVERIFY2(store.remove(fabricCopy.id, &error), qPrintable(error));
         QVERIFY(store.select(pair.forge.id));
         QVERIFY(QFileInfo::exists(pair.fabric.directory));
         {
-            Home home;
-            home.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&home));
-            home.setCatalogSetup({CatalogFetch{}, CatalogCache{world.cache}, {}});
-            home.setInstallSetup({CatalogFetch{}, DownloadFetch{}, DownloadSource::Official,
-                                  world.gameRoot, world.javaRoot, world.fakeJava});
-            QTRY_COMPARE_WITH_TIMEOUT(labelText(home, "badge"), QStringLiteral("文件检查通过"),
-                                      10000);
-            QVERIFY(labelText(home, "description").contains(QStringLiteral("Forge 47.4.32")));
-            launchFromHome(home, QStringLiteral("Forge 创造"), QStringLiteral("Forge 47.4.32"),
-                           forgeProfileId,
-                           QStringLiteral("cpw.mods.bootstraplauncher.BootstrapLauncher"),
-                           forgeProfileId, pair.forge.directory);
+            InstancesController controller(optionsFor());
+            controller.refresh();
+            QTRY_COMPARE_WITH_TIMEOUT(controller.badgeText(), QString("文件检查通过"), 10000);
+            QVERIFY(controller.currentInstanceLoaderText().contains(QString("Forge 47.4.32")));
+            launchFromController(controller, QString("Forge 创造"), QString("Forge 47.4.32"),
+                                 forgeProfileId, QString("cpw.mods.bootstraplauncher.BootstrapLauncher"),
+                                 forgeProfileId, pair.forge.directory);
         }
         QCOMPARE(world.fetchCalls.size(), fetchBefore);
         QCOMPARE(world.downloadCalls.size(), downloadBefore);
@@ -796,7 +768,7 @@ int main(int argc, char **argv)
     qputenv("XDG_CONFIG_HOME", (userHome.path() + "/config").toUtf8());
     qputenv("XDG_CACHE_HOME", (userHome.path() + "/cache").toUtf8());
     qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     IsolationTests tests;
     return QTest::qExec(&tests, argc, argv);
 }

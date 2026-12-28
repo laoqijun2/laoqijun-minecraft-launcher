@@ -4,17 +4,10 @@
 #include "download.h"
 #include "instances.h"
 
-#include <QDialog>
 #include <QList>
 #include <QString>
 #include <QStringList>
 #include <functional>
-
-class QComboBox;
-class QLabel;
-class QLineEdit;
-class QPushButton;
-class QTreeWidget;
 
 // 本地导入的来源：单个版本文件夹、已有 Minecraft 游戏目录，或清单外实验版的压缩包。
 enum class ImportKind { VersionFolder, GameDirectory, ZipArchive };
@@ -152,60 +145,4 @@ private:
     Result importArchive(const ImportPreview &preview, const QString &name,
                          const QString &javaExecutable, const Progress &progress) const;
     InstanceStore *store;
-};
-
-// 导入窗口：真实控件，供首页和自动化测试共用；成功时以 Accepted 关闭并交出实例。
-class ImportDialog : public QDialog {
-    Q_OBJECT
-
-public:
-    ImportDialog(InstanceStore *store, const QString &javaExecutable,
-                 const ImportSetup &setup = {}, QWidget *parent = nullptr);
-
-    // 预览一个来源，返回是否识别成功。
-    bool setSource(const QString &source);
-    QString source() const;
-    ImportPreview preview() const { return current; }
-    QString targetName() const;
-    bool wasImported() const { return imported; }
-    GameInstance importedInstance() const { return created; }
-    // 玩家勾选、会复制进实例的可写项（相对实例目录）。
-    QStringList selectedItems() const;
-
-    // 导入进行中只记录取消意图，导入返回后再关闭窗口，避免在复制途中销毁控件。
-    void reject() override;
-
-private:
-    void refreshPreview();
-    void chooseVersion(int index);
-    void browse();
-    void browseArchive();
-    void startImport();
-    void cancelImport();
-    void buildItems();
-    void showProblems();
-    void setStatus(const QString &text, bool bad);
-
-    ImportApp app;
-    QString javaExecutable;
-    ImportSetup setup;  // 按声明地址准备缺失文件时用的取数与下载接缝
-    ImportPreview current;
-    GameInstance created;
-    bool imported = false;
-    bool importing = false;
-    bool cancelRequested = false;
-    bool canceled = false;
-
-    QLineEdit *sourceField;
-    QPushButton *browseButton;
-    QPushButton *browseZipButton;
-    QPushButton *previewButton;
-    QComboBox *versionBox;
-    QTreeWidget *items;
-    QLineEdit *nameField;
-    QLabel *summary;
-    QLabel *problems;
-    QLabel *status;
-    QPushButton *startButton;
-    QPushButton *cancelButton;
 };

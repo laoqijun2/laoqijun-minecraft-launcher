@@ -58,8 +58,9 @@ struct MicrosoftAppConfig {
     QStringList scopes{QStringLiteral("XboxLive.signin"), QStringLiteral("offline_access")};
 
     bool configured() const { return !clientId.trimmed().isEmpty(); }
-    // 环境变量：LAUNCHER_MS_CLIENT_ID、LAUNCHER_MS_TENANT。未设置时 clientId 为空，
-    // 启动器会说明缺少接入配置而不是尝试登录。启动器不内置任何第三方 Client ID。
+    // 本机未跟踪文件 src/auth_local.h 提供项目自己的 Client ID（见
+    // scripts/setup-local-client-id.sh），LAUNCHER_MS_CLIENT_ID 与 LAUNCHER_MS_TENANT
+    // 可覆盖；两者都缺失时 clientId 为空，启动器说明缺少接入配置而不发请求。
     static MicrosoftAppConfig fromEnvironment();
 };
 
@@ -80,6 +81,7 @@ struct MicrosoftIdentity {
     QString uuid;
     QString accessToken;
     QString xuid;
+    QString refreshToken;  // 敏感凭据：只在内存与加密持久化载荷中出现，绝不写入日志或界面
 
     bool isValid() const
     {
@@ -148,6 +150,10 @@ AuthHttp authHttpFetch();
 AuthBrowser authSystemBrowser();
 AuthCallbackFactory authLoopbackCallback();
 
+// 真实网络取数在等待响应期间可读取当前线程正在进行的微软登录的取消标志：置位时中止
+// 在途请求，使取消/退出不必等网络超时。测试注入的取数实现可忽略；无线程内登录时为空。
+const std::atomic_bool *currentAuthCancelFlag();
+
 // 微软登录的应用接口：界面在后台线程调用 signIn()，界面测试和自动化测试直接调用它。
 class MicrosoftAuth {
 public:
@@ -172,6 +178,10 @@ public:
 
     // 同步执行一次完整登录。失败时 identity 为空，reason 与 suggestion 可直接展示。
     MicrosoftAuthResult signIn(MicrosoftAuthMode mode = MicrosoftAuthMode::Auto);
+
+    // 用保存的刷新令牌静默换取新的在线身份（刷新令牌可能轮换）。
+    // 失败时保留原账号并要求重新登录，绝不自动改用离线身份。
+    MicrosoftAuthResult refresh(const QString &refreshToken);
 
     // 清除上一次的取消状态。界面在启动新的后台登录前调用，
     // 这样在后台线程真正开始之前点击「取消登录」也不会被忽略。
@@ -217,4 +227,17 @@ private:
     QString failureReason;
     QString failureSuggestion;
     bool callbackUnavailable = false;
+    QString pendingRefreshToken;
+};
+
+// 微软登录接缝：界面测试注入可控官方响应、虚构浏览器与本地回调，不联网；
+// 真实启动器在 main.cpp 注入 authfetch.cpp 的实现。未配置 clientId 时不会发出请求。
+// 原先随 Widgets Home 界面定义；Widgets 界面删除后迁到这里，供 AccountsController 与自动化测试共用。
+struct MicrosoftAuthSetup {
+    MicrosoftAppConfig config;
+    AuthHttp http;
+    AuthBrowser browser;
+    AuthCallbackFactory callback;
+    // 真实启动器启用；自动化测试默认关闭，避免读取或写入开发者的真实凭据库。
+    bool enableCredentialPersistence = false;
 };

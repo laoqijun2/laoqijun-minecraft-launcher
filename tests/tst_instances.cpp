@@ -524,6 +524,285 @@ private slots:
         QVERIFY(!QFileInfo::exists(fixture.game + "/1.20.1-tampered"));
     }
 
+    void migrateLegacyThenMoveManagedResources()
+    {
+        Fixture f;
+        const auto old = f.temp.filePath("数据/instances");
+        const auto game = f.temp.filePath("数据/game");
+        QVERIFY(QDir().mkpath(old));
+        InstanceStore store(f.storeFile);
+        QVERIFY(store.needsMigration());
+        QCOMPARE(store.instancesRoot(), old);
+        QCOMPARE(store.managedGameRoot(), game);
+        const auto external = store.create(f.request());
+        const auto imported = old + "/.games/other/versions/other";
+        putFile(imported + "/other.jar", "mod");
+        const auto local = store.create({imported, "local", f.java});
+        QVERIFY(local.isValid() && external.isValid());
+        putFile(local.savesDirectory() + "/world", "one");
+        putFile(external.savesDirectory() + "/world", "two");
+        QVERIFY(store.load());
+        QVERIFY(store.needsMigration());
+        QString error;
+        QVERIFY2(store.relocate(game, &error), qPrintable(error));
+        QVERIFY(!InstanceStore(f.storeFile).needsMigration());
+        const auto version = game + "/versions/v";
+        putFile(version + "/v.jar", "game");
+        putFile(game + "/assets/indexes/a", "index");
+        putFile(game + "/libraries/lib", "lib");
+        putFile(game + "/unrelated/file", "skip");
+        const auto managed = store.create({version, "managed", f.java});
+        QVERIFY(managed.isValid());
+        InstanceStore worker(f.storeFile);
+        const auto target = f.temp.filePath("新游戏");
+        QVERIFY2(worker.relocate(target, &error), qPrintable(error));
+        QVERIFY(store.load());
+        QCOMPARE(store.managedGameRoot(), target);
+        QCOMPARE(InstanceStore(f.storeFile).instancesRoot(), target + "/instances");
+        QCOMPARE(store.selected().versionDirectory, target + "/versions/v");
+        QCOMPARE(store.selected().gameRoot, target);
+        QCOMPARE(store.selected().javaExecutable, f.java);
+        QCOMPARE(store.instance(external.id).versionDirectory, f.version);
+        const auto moved = store.instance(local.id);
+        QCOMPARE(moved.gameRoot, target + "/instances/.games/other");
+        QCOMPARE(fileContents(moved.versionDirectory + "/other.jar"), "mod");
+        QCOMPARE(fileContents(moved.savesDirectory() + "/world"), "one");
+        QCOMPARE(fileContents(store.instance(external.id).savesDirectory() + "/world"), "two");
+        QCOMPARE(fileContents(local.savesDirectory() + "/world"), "one");
+        QCOMPARE(fileContents(target + "/assets/indexes/a"), "index");
+        QCOMPARE(fileContents(target + "/libraries/lib"), "lib");
+        QVERIFY(!QFileInfo::exists(target + "/unrelated"));
+        QVERIFY(store.create(f.request()).directory.startsWith(target + "/instances/"));
+    }
+
+    void freshStoreRejectsExistingResourcesAndRestoresCustomRoot()
+    {
+        Fixture f;
+        const auto target = f.temp.filePath("custom");
+        InstanceStore store(f.storeFile);
+        QVERIFY(!store.needsMigration());
+        putFile(target + "/versions/v/file", "original");
+        QVERIFY(!store.relocate(target));
+        QVERIFY(!QFileInfo::exists(f.storeFile));
+        const auto clean = f.temp.filePath("empty");
+        QVERIFY(store.relocate(clean));
+        QCOMPARE(InstanceStore(f.storeFile).managedGameRoot(), clean);
+        QCOMPARE(fileContents(target + "/versions/v/file"), "original");
+        putFile(f.storeFile, "{broken");
+        QVERIFY(!store.load());
+        QCOMPARE(store.managedGameRoot(), clean);
+        QVERIFY(!store.relocate(f.temp.filePath("another")));
+    }
+
+    void legacyRedirectsNeverPointBackAtBackup()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("旧版 Windows 游戏使用真实目录");
+#else
+        Fixture f;
+        InstanceStore store(f.storeFile);
+        const auto game = store.managedGameRoot();
+        const auto version = game + "/versions/v";
+        putFile(version + "/v.jar", "game");
+        const auto item = store.create({version, "legacy", f.java});
+        QVERIFY(item.isValid());
+        const auto redirect = item.directory + "/.launcher/legacy-home/.minecraft";
+        QVERIFY(QDir().mkpath(QFileInfo(redirect).absolutePath()));
+        QVERIFY(QFile::link(item.directory, redirect));
+        const auto object = game + "/assets/objects/ab/abc";
+        putFile(object, "sound");
+        QVERIFY(QDir().mkpath(item.directory + "/resources"));
+        QVERIFY(QFile::link(object, item.directory + "/resources/sound"));
+        const auto target = f.temp.filePath("moved");
+        QString error;
+        QVERIFY2(store.relocate(target, &error), qPrintable(error));
+        const auto moved = store.selected().directory;
+        QCOMPARE(QFileInfo(moved + "/.launcher/legacy-home/.minecraft").symLinkTarget(), moved);
+        QCOMPARE(QFileInfo(moved + "/resources/sound").symLinkTarget(), target + "/assets/objects/ab/abc");
+        QCOMPARE(fileContents(moved + "/resources/sound"), "sound");
+        QCOMPARE(QFileInfo(redirect).symLinkTarget(), item.directory);
+#endif
+    }
+
+    void unavailableCustomRootIsNotRecreated()
+    {
+        Fixture f;
+        InstanceStore store(f.storeFile);
+        const auto root = f.temp.filePath("external");
+        QVERIFY(store.relocate(root));
+        const auto index = fileContents(f.storeFile);
+        QVERIFY(QDir().rename(root, root + "-offline"));
+        QString error;
+        QVERIFY(!store.create(f.request(), &error).isValid());
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!QFileInfo::exists(root));
+        QVERIFY(!store.relocate(f.temp.filePath("other")));
+        QCOMPARE(fileContents(f.storeFile), index);
+    }
+
+    void unsafeMovesPreserveIndexAndOriginals()
+    {
+        Fixture f;
+        InstanceStore store(f.storeFile);
+        const auto item = store.create(f.request());
+        QVERIFY(item.isValid());
+        const auto index = fileContents(f.storeFile);
+        const auto target = f.temp.filePath("new");
+        const auto game = store.managedGameRoot();
+        QVERIFY(!store.relocate(game));
+        QVERIFY(!store.relocate(game + "/child"));
+        QVERIFY(!store.relocate(f.temp.path()));
+        putFile(target + "/instances/keep", "keep");
+        QVERIFY(!store.relocate(target));
+        QCOMPARE(fileContents(target + "/instances/keep"), "keep");
+        QVERIFY(QFile::link(f.java, item.directory + "/link"));
+        QVERIFY(!store.relocate(target + "2"));
+        QCOMPARE(fileContents(f.storeFile), index);
+        QVERIFY(QFile::remove(item.directory + "/link"));
+        putFile(f.storeFile, "{broken");
+        QVERIFY(!store.load());
+        QVERIFY(!store.relocate(target + "3"));
+        QCOMPARE(fileContents(f.storeFile), "{broken");
+        QCOMPARE(store.managedGameRoot(), game);
+    }
+
+    // schema 3：分组、图标、备注与检查开关可局部更新并持久化；旧索引按默认值兼容读取。
+    void groupIconNotesAndCheckSwitchesRoundTrip()
+    {
+        Fixture fixture;
+        InstanceStore store(fixture.storeFile);
+        InstanceRequest request = fixture.request(QStringLiteral("模组"));
+        request.group = QStringLiteral("冒险");
+        request.icon = QStringLiteral("grass");
+        const auto created = store.create(request);
+        QVERIFY(created.isValid());
+        QCOMPARE(created.group, QStringLiteral("冒险"));
+        QCOMPARE(created.icon, QStringLiteral("grass"));
+        QCOMPARE(created.notes, QString());
+        QVERIFY(created.useGlobalChecks);
+        QVERIFY(created.verifyGame);
+        QVERIFY(created.verifyJava);
+
+        const auto java = QFileInfo(fixture.java).absoluteFilePath();
+        GameInstance values = created;
+        values.name = QStringLiteral("模组生存");
+        values.group = QStringLiteral(" 冒险 ");
+        values.icon = QStringLiteral("pickaxe");
+        values.notes = QStringLiteral("第一行\n第二行");
+        values.useGlobalChecks = false;
+        values.verifyGame = false;
+        values.verifyJava = true;
+        values.javaChoice = java;
+        QString error;
+        QVERIFY2(store.update(created.id, values, &error), qPrintable(error));
+        InstanceStore reloaded(fixture.storeFile);
+        reloaded.load();
+        const auto saved = reloaded.instance(created.id);
+        QCOMPARE(saved.name, QStringLiteral("模组生存"));
+        QCOMPARE(saved.group, QStringLiteral("冒险")); // 去除首尾空白
+        QCOMPARE(saved.icon, QStringLiteral("pickaxe"));
+        QCOMPARE(saved.notes, QStringLiteral("第一行\n第二行"));
+        QVERIFY(!saved.useGlobalChecks);
+        QVERIFY(!saved.verifyGame);
+        QVERIFY(saved.verifyJava);
+        QCOMPARE(saved.javaChoice, java);
+        QCOMPARE(saved.javaExecutable, java);
+        const auto json = QJsonDocument::fromJson(fileContents(fixture.storeFile)).object();
+        QCOMPARE(json.value("schema").toInt(), 3);
+        const auto entry = json.value("instances").toArray().first().toObject();
+        QCOMPARE(entry.value("group").toString(), QStringLiteral("冒险"));
+        QCOMPARE(entry.value("icon").toString(), QStringLiteral("pickaxe"));
+        QCOMPARE(entry.value("notes").toString(), QStringLiteral("第一行\n第二行"));
+        QCOMPARE(entry.value("useGlobalChecks").toBool(true), false);
+        QCOMPARE(entry.value("verifyGame").toBool(true), false);
+        QCOMPARE(entry.value("verifyJava").toBool(false), true);
+
+        // 空串取消 Java 指定：保留最后生效的运行时记录。
+        values.javaChoice.clear();
+        QVERIFY(store.update(created.id, values, &error));
+        reloaded.load();
+        QVERIFY(reloaded.instance(created.id).javaChoice.isEmpty());
+        QCOMPARE(reloaded.instance(created.id).javaExecutable, java);
+
+        // 图标也支持绝对图片路径（实例窗口按图片显示）。
+        auto withImage = reloaded.instance(created.id);
+        withImage.icon = QStringLiteral("/tmp/custom-icon.png");
+        QVERIFY2(store.update(created.id, withImage, &error), qPrintable(error));
+        reloaded.load();
+        QCOMPARE(reloaded.instance(created.id).icon, QStringLiteral("/tmp/custom-icon.png"));
+
+        // 非法值被拒绝且不改动已有记录。
+        auto bad = reloaded.instance(created.id);
+        bad.name = QStringLiteral("  ");
+        QVERIFY(!store.update(created.id, bad, &error));
+        QVERIFY(error.contains(QStringLiteral("实例名")));
+        bad = reloaded.instance(created.id);
+        bad.icon = QStringLiteral("a/b");
+        QVERIFY(!store.update(created.id, bad, &error));
+        bad = reloaded.instance(created.id);
+        bad.notes = QString(10001, 'x');
+        QVERIFY(!store.update(created.id, bad, &error));
+        bad = reloaded.instance(created.id);
+        bad.javaChoice = fixture.temp.filePath("nope/java");
+        QVERIFY(!store.update(created.id, bad, &error));
+        QVERIFY(!store.update(QStringLiteral("missing"), bad, &error));
+        reloaded.load();
+        QCOMPARE(reloaded.instance(created.id).name, QStringLiteral("模组生存"));
+        QCOMPARE(reloaded.instance(created.id).notes, QStringLiteral("第一行\n第二行"));
+        QCOMPARE(reloaded.instance(created.id).javaExecutable, java);
+    }
+
+    void olderIndexesLoadWithDefaultCheckSwitches()
+    {
+        Fixture fixture;
+        const auto gameRoot = QDir(fixture.game).absolutePath();
+        // 旧 schema 2 与 1 没有分组/图标/备注/检查开关：读取时用安全默认值，不丢实例。
+        for (const int schema : {2, 1}) {
+            const QJsonObject entry{{QStringLiteral("id"), QStringLiteral("old-one")},
+                                    {QStringLiteral("name"), QStringLiteral("旧实例")},
+                                    {QStringLiteral("version"), QStringLiteral("1.20.1")},
+                                    {QStringLiteral("versionDirectory"), gameRoot + "/versions/1.20.1"},
+                                    {QStringLiteral("gameRoot"), gameRoot},
+                                    {QStringLiteral("javaExecutable"), fixture.java},
+                                    {QStringLiteral("javaChoice"), QString()}};
+            const QJsonObject envelope{{QStringLiteral("schema"), schema},
+                                       {QStringLiteral("selected"), QStringLiteral("old-one")},
+                                       {QStringLiteral("instances"), QJsonArray{entry}}};
+            putFile(fixture.storeFile, QJsonDocument(envelope).toJson());
+            InstanceStore store(fixture.storeFile);
+            const auto loaded = store.instance(QStringLiteral("old-one"));
+            QVERIFY(loaded.isValid());
+            QCOMPARE(loaded.name, QStringLiteral("旧实例"));
+            QCOMPARE(loaded.group, QString());
+            QCOMPARE(loaded.icon, QString());
+            QCOMPARE(loaded.notes, QString());
+            QVERIFY(loaded.useGlobalChecks);
+            QVERIFY(loaded.verifyGame);
+            QVERIFY(loaded.verifyJava);
+            QCOMPARE(store.selected().id, QStringLiteral("old-one"));
+        }
+        // 非法/超长的新字段在读取时宽容回落，不因此丢掉整个实例。
+        const QJsonObject entry{{QStringLiteral("id"), QStringLiteral("dirty")},
+                                {QStringLiteral("name"), QStringLiteral("脏数据")},
+                                {QStringLiteral("version"), QStringLiteral("1.20.1")},
+                                {QStringLiteral("versionDirectory"), gameRoot + "/versions/1.20.1"},
+                                {QStringLiteral("gameRoot"), gameRoot},
+                                {QStringLiteral("javaExecutable"), fixture.java},
+                                {QStringLiteral("icon"), QStringLiteral("bad/icon")},
+                                {QStringLiteral("notes"), QString(12000, 'n')},
+                                {QStringLiteral("useGlobalChecks"), QStringLiteral("not-a-bool")}};
+        const QJsonObject envelope{{QStringLiteral("schema"), 3},
+                                   {QStringLiteral("selected"), QStringLiteral("dirty")},
+                                   {QStringLiteral("instances"), QJsonArray{entry}}};
+        putFile(fixture.storeFile, QJsonDocument(envelope).toJson());
+        InstanceStore dirty(fixture.storeFile);
+        const auto quirky = dirty.instance(QStringLiteral("dirty"));
+        QVERIFY(quirky.isValid());
+        QCOMPARE(quirky.icon, QString());
+        QCOMPARE(quirky.notes.size(), 10000);
+        QVERIFY(quirky.useGlobalChecks);
+    }
+
     void defaultStoreUsesTheApplicationDataDirectory()
     {
         const auto appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -534,11 +813,11 @@ private slots:
         Fixture fixture;
         InstanceStore store;
         QCOMPARE(store.filePath(), appData + "/instances.json");
-        QCOMPARE(store.instancesRoot(), appData + "/instances");
+        QCOMPARE(store.instancesRoot(), appData + "/game/instances");
         const auto created = store.create(fixture.request(QStringLiteral("隔离样例")));
         QVERIFY(created.isValid());
         QCOMPARE(store.instances().size(), 1);
-        QVERIFY(created.directory.startsWith(appData + "/instances/"));
+        QVERIFY(created.directory.startsWith(appData + "/game/instances/"));
         QVERIFY(QFileInfo(appData + "/instances.json").isFile());
     }
 };

@@ -8,3 +8,5 @@ win32-g++: LIBS += -lz
 INCLUDEPATH += ../src
 SOURCES += tst_moddeps.cpp ../src/moddeps.cpp ../src/zip.cpp ../src/versionmeta.cpp ../src/download.cpp
 HEADERS += ../src/moddeps.h ../src/zip.h ../src/versionmeta.h ../src/catalog.h ../src/download.h
+SOURCES += ../src/downloadsupport.cpp
+QT += network

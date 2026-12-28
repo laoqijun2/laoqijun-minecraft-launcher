@@ -2,7 +2,7 @@
 #include "instances.h"
 #include "launch.h"
 
-#include <QComboBox>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -11,15 +11,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLabel>
-#include <QLineEdit>
 #include <QMap>
 #include <QMutex>
 #include <QProcess>
-#include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
-#include <QTreeWidget>
 #include <QtTest>
 #include <zlib.h>
 
@@ -393,13 +389,6 @@ struct Fixture {
     QByteArray captured(const char *name) const { return fileContents(capture + '/' + name); }
 };
 
-void clickWidget(QWidget *parent, const char *name)
-{
-    auto *button = parent->findChild<QPushButton *>(name);
-    QVERIFY2(button, name);
-    QTest::mouseClick(button, Qt::LeftButton);
-}
-
 LaunchPhase waitForPhase(QSignalSpy &spy, LaunchPhase wanted, int timeout = 8000)
 {
     QElapsedTimer timer;
@@ -754,79 +743,6 @@ private slots:
         QCOMPARE(fileContents(archive), archiveBefore);
     }
 
-    void dialogImportsExperimentalZipAndShowsPendingContent()
-    {
-        Fixture fixture;
-        InstanceStore store(fixture.storeFile);
-        const auto id = QStringLiteral("1.20.1-exp-dialog");
-        const auto archive = fixture.completeZip(id);
-
-        ImportDialog dialog(&store, fixture.java);
-        dialog.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&dialog));
-        auto *sourceField = dialog.findChild<QLineEdit *>("importSource");
-        auto *problems = dialog.findChild<QLabel *>("importProblems");
-        auto *summary = dialog.findChild<QLabel *>("importSummary");
-        auto *start = dialog.findChild<QPushButton *>("importStart");
-        QVERIFY(sourceField);
-        QVERIFY(problems);
-        QVERIFY(summary);
-        QVERIFY(start);
-        // 压缩包来源有独立的「选择压缩包」入口。
-        QVERIFY(dialog.findChild<QPushButton *>("importBrowseZip"));
-
-        sourceField->setText(archive);
-        clickWidget(&dialog, "importPreview");
-        QCOMPARE(dialog.preview().kind, ImportKind::ZipArchive);
-        QCOMPARE(dialog.preview().version, id);
-        QVERIFY2(summary->text().contains(id), qPrintable(summary->text()));
-        QVERIFY2(problems->text().contains("可启动") || problems->text().contains("齐备"),
-                 qPrintable(problems->text()));
-        QVERIFY(start->isEnabled());
-        clickWidget(&dialog, "importStart");
-        QCOMPARE(dialog.result(), int(QDialog::Accepted));
-        QVERIFY(dialog.wasImported());
-        const auto created = dialog.importedInstance();
-        QVERIFY(created.isValid());
-        QCOMPARE(created.gameVersion, id);
-        QVERIFY(QFileInfo(created.versionDirectory + '/' + id + ".jar").isFile());
-
-        // 只提供描述的包：窗口列出待补内容，仍允许导入。
-        Fixture second;
-        InstanceStore secondStore(second.storeFile);
-        const auto secondId = QStringLiteral("1.20.1-exp-pending-dialog");
-        const auto secondArchive = second.descriptorOnlyZip(secondId, "只有描述.zip");
-        ImportDialog pendingDialog(&secondStore, second.java);
-        pendingDialog.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&pendingDialog));
-        pendingDialog.findChild<QLineEdit *>("importSource")->setText(secondArchive);
-        clickWidget(&pendingDialog, "importPreview");
-        auto *pendingProblems = pendingDialog.findChild<QLabel *>("importProblems");
-        QVERIFY(pendingProblems);
-        QVERIFY2(pendingProblems->text().contains("待补"),
-                 qPrintable(pendingProblems->text()));
-        QVERIFY(pendingDialog.findChild<QPushButton *>("importStart")->isEnabled());
-        clickWidget(&pendingDialog, "importStart");
-        QCOMPARE(pendingDialog.result(), int(QDialog::Accepted));
-        QCOMPARE(pendingDialog.importedInstance().gameVersion, secondId);
-
-        // 损坏的压缩包：窗口说明原因，导入按钮不可用。
-        ImportDialog badDialog(&secondStore, second.java);
-        badDialog.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&badDialog));
-        const auto corrupt = second.downloads + "/坏.zip";
-        putFile(corrupt, "这不是压缩包");
-        badDialog.findChild<QLineEdit *>("importSource")->setText(corrupt);
-        clickWidget(&badDialog, "importPreview");
-        auto *badProblems = badDialog.findChild<QLabel *>("importProblems");
-        QVERIFY(badProblems);
-        QVERIFY2(badProblems->text().contains("zip"), qPrintable(badProblems->text()));
-        QVERIFY(!badDialog.findChild<QPushButton *>("importStart")->isEnabled());
-        clickWidget(&badDialog, "importCancel");
-        QCOMPARE(badDialog.result(), int(QDialog::Rejected));
-        QCOMPARE(secondStore.instances().size(), 1);
-    }
-
     void zipWithoutOfficialCatalogEntryIsStillImportable()
     {
         Fixture fixture;
@@ -964,44 +880,6 @@ private slots:
         QCOMPARE(store.selected().id, kept.id);
         QVERIFY(!QFileInfo::exists(preview.managedRoot));
         QCOMPARE(fileContents(archive), archiveBefore);
-    }
-
-    // 导入窗口在有下载实现时说明将要准备的内容，并按同一路径完成导入。
-    void dialogPreparesDescriptorOnlyZip()
-    {
-        Fixture fixture;
-        InstanceStore store(fixture.storeFile);
-        const auto id = QStringLiteral("1.20.1-exp-dialog-prepared");
-        const auto archive = fixture.downloads + "/窗口准备.zip";
-        putFile(archive, buildZip({{(id + '/' + id + ".json").toUtf8(),
-                                    sourcedExperimentalJson(id), true}}));
-        FakeSources sources;
-        sources.metadata.insert(indexUrl, indexJson);
-        sources.files.insert(clientUrl, "abc");
-        sources.files.insert(libraryUrl, "lib");
-        sources.files.insert(logUrl, "cfg");
-        sources.files.insert(assetUrl, "abc");
-
-        ImportDialog dialog(&store, fixture.java, sources.setup());
-        dialog.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&dialog));
-        dialog.findChild<QLineEdit *>("importSource")->setText(archive);
-        clickWidget(&dialog, "importPreview");
-        QCOMPARE(dialog.preview().kind, ImportKind::ZipArchive);
-        QCOMPARE(dialog.preview().version, id);
-        QVERIFY(dialog.preview().canPrepare);
-        auto *problems = dialog.findChild<QLabel *>("importProblems");
-        QVERIFY(problems);
-        QVERIFY2(problems->text().contains("准备"), qPrintable(problems->text()));
-        auto *start = dialog.findChild<QPushButton *>("importStart");
-        QVERIFY(start->isEnabled());
-        clickWidget(&dialog, "importStart");
-        QCOMPARE(dialog.result(), int(QDialog::Accepted));
-        const auto created = dialog.importedInstance();
-        QVERIFY(created.isValid());
-        QCOMPARE(created.gameVersion, id);
-        QVERIFY(QFileInfo(created.versionDirectory + '/' + id + ".jar").isFile());
-        QCOMPARE(store.instances().size(), 1);
     }
 
     // 再次导入只含描述的包（这次没有下载实现）时，先前准备的文件不能被删掉。
@@ -1260,8 +1138,7 @@ int main(int argc, char **argv)
     // 假 Java 通过环境变量找到捕获目录。
     qputenv("HOME", userHome.path().toUtf8());
     qputenv("XDG_DATA_HOME", (userHome.path() + "/share").toUtf8());
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    QCoreApplication app(argc, argv);
     ImportZipTests tests;
     return QTest::qExec(&tests, argc, argv);
 }

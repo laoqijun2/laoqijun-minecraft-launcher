@@ -1,15 +1,22 @@
 #include "download.h"
+#include "downloadsupport.h"
 
+#include <QElapsedTimer>
 #include <QEventLoop>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
 
 namespace {
 constexpr qint64 kMaxBodyBytes = 1024LL * 1024 * 1024;
 constexpr int kMaxRedirects = 6;
+constexpr int kTransferTimeoutMs = 15000;
 
 // 官方发布方返回稳定可用的 Last-Modified；镜像经过签名跳转后日期会随响应变化，
 // 不能用来证明内容未变，因此只在那里用标准 ETag。
@@ -74,6 +81,7 @@ bool urlCarriesCredentials(const QUrl &url)
     }
     return false;
 }
+
 } // namespace
 
 DownloadRequestPlan downloadRequestFor(const QUrl &url, qint64 offset)
@@ -88,13 +96,20 @@ DownloadRequestPlan downloadRequestFor(const QUrl &url, qint64 offset)
 // 真实启动器使用的下载实现：一次 HTTP(S) GET，offset > 0 时带 Range 请求头。
 // 有可用的 ETag/Last-Modified 时同时带 If-Range：内容被替换的服务端会改为返回
 // 完整内容（200），引擎据此只重新取得受影响文件，不把新旧内容拼接起来。
+// resume.partPath 非空时响应直接流式写入 .part（普通续传从断点追加，分块模式写到
+// rangeStart 偏移），避免把几百 MB 的文件整个累积在内存中。
 // 重定向手动跟随，保证 Range/If-Range 在跳转后仍然生效（BMCLAPI 会先返回签名地址）。
-// 连接对象在工作线程内创建，请求结束即释放，调用线程不需要事件循环。
+// 连接对象是线程局部的共享 QNAM：keep-alive 与 HTTP/2 在文件、分块、重定向与后续
+// 请求间复用，不再每个请求新建；BMCLAPI 签名跳转后复用到 CDN 主机的连接。
+// 取消：resume.cancel 置位时中止在途 QNetworkReply 并返回「已取消」，已写入的
+// .part 字节保留为断点。慢源：resume.onProgress 返回 true 时中止并返回「来源过慢」，
+// 引擎据此切换到另一来源；本次已写入的字节同样保留供续传。
 // 自动化测试注入自己的 DownloadFetch，不链接本文件，因此测试套件不联网。
 DownloadFetch httpDownloadFetch()
 {
-    return [](const QUrl &url, const DownloadResume &resume, DownloadResponse *response,
-              QString *error) {
+    const auto proxy = effectiveProxyConfig();
+    return [proxy](const QUrl &url, const DownloadResume &resume, DownloadResponse *response,
+                   QString *error) {
         if (!response) {
             *error = QStringLiteral("下载实现没有提供响应对象");
             return false;
@@ -107,49 +122,242 @@ DownloadFetch httpDownloadFetch()
             *error = QStringLiteral("下载地址包含登录凭据，已拒绝发送");
             return false;
         }
+        const auto userCancelled = [&resume]() {
+            return resume.cancel && resume.cancel->isCancelled();
+        };
+        if (userCancelled()) {
+            response->cancelled = true;
+            *error = QStringLiteral("已取消");
+            return false;
+        }
         const qint64 offset = qMax<qint64>(0, resume.offset);
+        const bool chunkMode = resume.rangeStart >= 0 && resume.rangeEnd > resume.rangeStart;
         const auto plan = downloadRequestFor(url, offset);
-        QNetworkAccessManager network;
+        const auto range = chunkMode
+            ? QByteArray("bytes=" + QByteArray::number(resume.rangeStart) + '-'
+                         + QByteArray::number(resume.rangeEnd - 1))
+            : plan.range;
+        // 同一线程内共享 QNAM：重定向、后续文件、分块与元数据取数复用连接池。
+        QNetworkAccessManager *network = sharedNetworkManager(proxy);
         QUrl target = url;
         for (int hop = 0; hop <= kMaxRedirects; ++hop) {
             if (!httpScheme(target) || urlCarriesCredentials(target)) {
                 *error = QStringLiteral("下载地址跳转到不允许的地址，已拒绝发送");
                 return false;
             }
+            if (userCancelled()) {
+                response->cancelled = true;
+                *error = QStringLiteral("已取消");
+                return false;
+            }
             QNetworkRequest request(target);
             request.setHeader(QNetworkRequest::UserAgentHeader, plan.userAgent);
+            request.setTransferTimeout(kTransferTimeoutMs);
             // 手动跟随重定向：自动跟随不保证把 Range/If-Range 带到跳转后的地址。
             request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                                  QNetworkRequest::ManualRedirectPolicy);
-            if (!plan.range.isEmpty()) request.setRawHeader("Range", plan.range);
+            request.setAttribute(QNetworkRequest::Http2AllowedAttribute, true);
+            if (!range.isEmpty()) request.setRawHeader("Range", range);
             if (!resume.validator.isEmpty()) request.setRawHeader("If-Range", resume.validator);
-            auto *reply = network.get(request);
-            // 一边接收一边累积：连接在正文中途断开时，已收到的内容仍能作为断点保留。
+            auto *reply = network->get(request);
+
+            // 一边接收一边落盘：连接在正文中途断开时，已写入的 .part 仍是有效断点。
+            // 只有 2xx 响应正文才属于文件内容；429/5xx 的错误页绝不写入 .part，
+            // 否则下一次重试会把错误正文当成断点拼进文件。
             QByteArray received;
-            QObject::connect(reply, &QNetworkReply::readyRead, reply, [&received, reply]() {
-                received += reply->readAll();
+            QFile sink;
+            bool sinkOpened = false;
+            bool discardBody = false;
+            bool writeFailed = false;
+            bool oversize = false;
+            bool slowAborted = false;
+            qint64 written = 0;
+            qint64 sinkStart = 0;
+            QElapsedTimer transferTimer;
+            transferTimer.start();
+            const int rateKBps = qMax(0, resume.rateLimitKBps);
+            const auto bodyReceived = [&]() -> qint64 {
+                return sink.isOpen() ? written : received.size();
+            };
+            // 通知引擎已收字节数：返回 true 表示请求方要求中止（慢源）。
+            const auto notify = [&]() -> bool {
+                if (!resume.onProgress) return false;
+                if (resume.onProgress(bodyReceived())) {
+                    slowAborted = true;
+                    return true;
+                }
+                return false;
+            };
+            // 单连接限速（KB/s，0=不限）：按已收字节数与耗时把读取节奏压到目标速率，
+            // 期间检查取消令牌，避免取消被限速等待拖住。
+            const auto throttle = [&]() {
+                if (rateKBps <= 0) return;
+                const qint64 targetMs = bodyReceived() * 1000 / (qint64(rateKBps) * 1024);
+                qint64 elapsed = transferTimer.elapsed();
+                while (elapsed < targetMs) {
+                    if (userCancelled() || slowAborted) return;
+                    const qint64 step = qMin<qint64>(20, targetMs - elapsed);
+                    QThread::msleep(static_cast<unsigned long>(step));
+                    elapsed = transferTimer.elapsed();
+                }
+            };
+            const auto ensureSink = [&](QNetworkReply *r) -> bool {
+                if (sinkOpened || discardBody) return !discardBody;
+                const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (status < 200 || status >= 300) {
+                    discardBody = true;
+                    return false;
+                }
+                if (chunkMode && status != 206) {
+                    // 服务端无视 Range 返回了完整内容：这一块不能写入分块偏移，
+                    // 丢弃响应并让下载引擎降级为单连接从头开始。
+                    discardBody = true;
+                    return false;
+                }
+                if (resume.partPath.isEmpty()) {
+                    sinkOpened = true;  // 测试接缝：继续累积到 response.body
+                    return true;
+                }
+                QDir().mkpath(QFileInfo(resume.partPath).absolutePath());
+                sink.setFileName(resume.partPath);
+                const bool partialResponse = status == 206;
+                const qint64 start = chunkMode ? resume.rangeStart
+                                               : (partialResponse ? offset : 0);
+                const auto openMode = start == 0
+                    ? (QIODevice::ReadWrite | QIODevice::Truncate)
+                    : QIODevice::ReadWrite;
+                if (!sink.open(openMode) || !sink.seek(start)) {
+                    *error = QStringLiteral("无法写入 %1：%2")
+                                 .arg(resume.partPath, sink.errorString());
+                    writeFailed = true;
+                    discardBody = true;
+                    return false;
+                }
+                sinkStart = start;
+                sinkOpened = true;
+                return true;
+            };
+            const auto consume = [&](const QByteArray &chunk) {
+                if (chunk.isEmpty()) return;
+                const qint64 bodyBytes = sink.isOpen() ? written + chunk.size()
+                                                       : received.size() + chunk.size();
+                if (bodyBytes > kMaxBodyBytes) {
+                    oversize = true;
+                    discardBody = true;
+                    reply->abort();
+                    return;
+                }
+                if (sink.isOpen()) {
+                    if (sink.write(chunk) != chunk.size()) {
+                        *error = QStringLiteral("写入 %1 中断：%2")
+                                     .arg(resume.partPath, sink.errorString());
+                        writeFailed = true;
+                        reply->abort();
+                        return;
+                    }
+                    written += chunk.size();
+                } else {
+                    received += chunk;
+                }
+                if (notify()) reply->abort();
+            };
+            QObject::connect(reply, &QNetworkReply::readyRead, reply, [&]() {
+                if (userCancelled()) {
+                    reply->abort();
+                    return;
+                }
+                if (!ensureSink(reply)) return;
+                consume(reply->readAll());
+                throttle();
             });
             QEventLoop loop;
             QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
             QTimer guard;
             guard.setSingleShot(true);
             QObject::connect(&guard, &QTimer::timeout, reply, &QNetworkReply::abort);
+            // 心跳：即使没有新数据也推进慢源观测，并让引擎能在窗口结束时中止慢源。
+            QTimer heartbeat;
+            heartbeat.setInterval(100);
+            QObject::connect(&heartbeat, &QTimer::timeout, reply, [&]() {
+                if (userCancelled()) {
+                    reply->abort();
+                    return;
+                }
+                if (notify()) reply->abort();
+            });
+            // 取消令牌置位时中止在途 QNetworkReply，不等待服务器或超时。
+            QTimer cancelWatch;
+            cancelWatch.setInterval(40);
+            QObject::connect(&cancelWatch, &QTimer::timeout, reply, [&]() {
+                if (userCancelled()) reply->abort();
+            });
+            cancelWatch.start();
+            heartbeat.start();
             // 客户端与运行时文件可达上百 MB，首次下载给足时间。
             guard.start(180000);
             if (!reply->isFinished()) loop.exec();
+            cancelWatch.stop();
+            heartbeat.stop();
+            guard.stop();
 
-            received += reply->readAll();
+            // 没有触发 readyRead 的响应（例如空 body 或仅头部）也要确保状态判定一致。
+            if (!discardBody && !sinkOpened) ensureSink(reply);
+            if (sink.isOpen()) {
+                if (!discardBody && !oversize && !writeFailed)
+                    consume(reply->readAll());
+                sink.flush();
+                sink.close();
+            } else if (!discardBody) {
+                consume(reply->readAll());
+            }
+            const bool cancelledNow = userCancelled();
+            const bool abortedSlow = slowAborted && !cancelledNow;
             const auto failure = reply->error();
             const auto status =
                 reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const auto message = reply->errorString();
             const auto redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute);
             const auto replyUrl = reply->url();
-            response->body = received;
-            response->validator = validatorOf(reply, target.host());
-            response->partial = offset > 0 && status == 206;
-            response->totalSize = totalSizeOf(reply, status, received.size());
+            const bool badStatus = status < 200 || status >= 300 || (chunkMode && status != 206);
+            if (badStatus || oversize || writeFailed) {
+                // 回滚本响应已写入的字节：普通续传保留之前的有效断点，
+                // 从 0 开始（或分块模式）则直接删除损坏的 .part。
+                // 取消/慢源中止不在此列：已写入的字节是有效前缀，保留为断点。
+                if (sinkOpened && !resume.partPath.isEmpty()) {
+                    QFile rollback(resume.partPath);
+                    if (rollback.open(QIODevice::ReadWrite)) {
+                        if (sinkStart == 0) {
+                            rollback.resize(0);
+                            QFile::remove(resume.partPath);
+                        } else {
+                            rollback.resize(sinkStart);
+                        }
+                    }
+                }
+            }
+            const bool keepBytes = sinkOpened && !resume.partPath.isEmpty()
+                && !badStatus && !oversize && !writeFailed;
+            const qint64 bodySize = keepBytes ? written : received.size();
+            response->body = keepBytes ? QByteArray() : received;
+            response->streamed = keepBytes;
+            response->streamedBytes = keepBytes ? written : 0;
+            response->validator = badStatus || oversize ? QByteArray()
+                                                        : validatorOf(reply, target.host());
+            // 206 表示服务端执行了 Range 请求；200 表示返回了完整内容，断点续传不适用。
+            // 分块模式第一块从 0 开始（offset == 0），但请求同样带 Range 头，
+            // 因此以「是否发送了 Range」而不是「offset > 0」判定 partial。
+            response->partial = !badStatus && !range.isEmpty() && status == 206;
+            response->totalSize = badStatus || oversize ? -1 : totalSizeOf(reply, status, bodySize);
+            response->cancelled = cancelledNow;
             reply->deleteLater();
+            if (cancelledNow) {
+                *error = QStringLiteral("已取消");
+                return false;
+            }
+            if (abortedSlow) {
+                *error = QStringLiteral("来源过慢，已中止");
+                return false;
+            }
             if (status >= 300 && status < 400) {
                 const auto location = redirect.toUrl();
                 if (!location.isValid()) {
@@ -158,8 +366,11 @@ DownloadFetch httpDownloadFetch()
                 }
                 target = replyUrl.resolved(location);
                 response->body.clear();
+                response->streamed = false;
+                response->streamedBytes = 0;
                 continue;
             }
+            if (writeFailed) return false;
             if (failure != QNetworkReply::NoError) {
                 *error = status > 0 ? QStringLiteral("HTTP %1：%2").arg(status).arg(message)
                                     : message;
@@ -169,12 +380,13 @@ DownloadFetch httpDownloadFetch()
                 *error = QStringLiteral("HTTP %1").arg(status);
                 return false;
             }
-            if (received.size() > kMaxBodyBytes) {
+            if (oversize || bodySize > kMaxBodyBytes) {
                 *error = QStringLiteral("响应过大，无法安全落盘");
                 response->body.clear();
+                response->streamed = false;
+                response->streamedBytes = 0;
                 return false;
             }
-            // 206 表示服务端执行了 Range 请求；200 表示返回了完整内容，断点续传不适用。
             return true;
         }
         *error = QStringLiteral("下载地址重定向次数过多");

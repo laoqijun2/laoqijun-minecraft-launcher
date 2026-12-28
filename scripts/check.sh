@@ -31,13 +31,22 @@ run_suite gameruntime tests/gameruntime.pro tst_gameruntime
 run_suite catalog tests/catalog.pro tst_catalog
 run_suite launch tests/launch.pro tst_launch
 run_suite download tests/download.pro tst_download
+run_suite downloadsupport tests/downloadsupport.pro tst_downloadsupport
+run_suite metaprefetch tests/metaprefetch.pro tst_metaprefetch
+run_suite chunked tests/chunked.pro tst_chunked
+run_suite downloadengine tests/downloadengine.pro tst_downloadengine
+run_suite credentials tests/credentials.pro tst_credentials
 run_suite java tests/java.pro tst_java
 run_suite install tests/install.pro tst_install
 run_suite zip tests/zip.pro tst_zip
 run_suite accounts tests/accounts.pro tst_accounts
 run_suite auth tests/auth.pro tst_auth
+run_suite authloopback tests/authloopback.pro tst_authloopback
+run_suite diagnostics tests/diagnostics.pro tst_diagnostics
 run_suite window tests/window.pro tst_window
 run_suite instances tests/instances.pro tst_instances
+run_suite gamedirectory tests/gamedirectory.pro tst_gamedirectory
+run_suite folderpicker tests/folderpicker.pro tst_folderpicker QT_QPA_PLATFORM=offscreen
 run_suite import tests/import.pro tst_import QT_QPA_PLATFORM=offscreen
 run_suite importzip tests/importzip.pro tst_importzip QT_QPA_PLATFORM=offscreen
 run_suite layers tests/layers.pro tst_layers
@@ -51,6 +60,24 @@ run_suite optifine tests/optifine.pro tst_optifine
 run_suite compat tests/compat.pro tst_compat
 run_suite moddeps tests/moddeps.pro tst_moddeps
 run_suite optifinecombo tests/optifinecombo.pro tst_optifinecombo
-run_suite ui tests/ui.pro tst_home QT_QPA_PLATFORM=offscreen
+run_suite versionmodel tests/versionmodel.pro tst_versionmodel
+run_suite downloadcontroller tests/downloadcontroller.pro tst_downloadcontroller
+run_suite quit tests/quit.pro tst_quit QT_QPA_PLATFORM=offscreen
+run_suite accountscontroller tests/accountscontroller.pro tst_accountscontroller QT_QPA_PLATFORM=offscreen
+run_suite settingscontroller tests/settingscontroller.pro tst_settingscontroller QT_QPA_PLATFORM=offscreen
+run_suite modscontroller tests/modscontroller.pro tst_modscontroller QT_QPA_PLATFORM=offscreen
+run_suite qmlpages tests/qmlpages.pro tst_qmlpages QT_QPA_PLATFORM=offscreen
+run_suite qmlshell tests/qmlshell.pro tst_qmlshell QT_QPA_PLATFORM=offscreen
+run_suite instancescontroller tests/instancescontroller.pro tst_instancescontroller QT_QPA_PLATFORM=offscreen
+run_suite importcontroller tests/importcontroller.pro tst_importcontroller QT_QPA_PLATFORM=offscreen
+run_suite instancesqml tests/instancesqml.pro tst_instancesqml QT_QPA_PLATFORM=offscreen
 run_suite mirror_auth tests/mirror_auth.pro tst_mirror_auth QT_QPA_PLATFORM=offscreen
 run_suite isolation tests/isolation.pro tst_isolation QT_QPA_PLATFORM=offscreen
+run_suite packformat tests/packformat.pro tst_packformat
+run_suite packworkflow tests/packworkflow.pro tst_packworkflow
+run_suite packarchive tests/packarchive.pro tst_packarchive
+run_suite packnetwork tests/packnetwork.pro tst_packnetwork
+run_suite packui tests/packui.pro tst_packui QT_QPA_PLATFORM=offscreen
+run_suite instancefiles tests/instancefiles.pro tst_instancefiles QT_QPA_PLATFORM=offscreen
+run_suite instancewindows tests/instancewindows.pro tst_instancewindows QT_QPA_PLATFORM=offscreen
+run_suite packrecovery tests/packrecovery.pro tst_packrecovery QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software

@@ -36,5 +36,12 @@
 - **用户目标**：像 BakaXL 一样，普通玩家只用自己的微软账号登录，不需要每个人自己注册应用或配置 Client ID；项目负责注册自己的微软应用并申请白名单。完成资格前先停止实现，先写工单和教程。
 - **已确定**：先完成启动器端改造，真实联测等资格；应用 Client ID 默认内置/项目公开配置（不再要求终端用户填写）；支持多个微软账号与离线账号并存；记住上次选择；持久化登录并**加密保存**凭据（优先系统凭据库，不可用时回退仅当前用户可读的本地加密文件）；令牌过期自动静默刷新，失败要求重新登录且不自动切离线；提供注册和白名单申请指引。
 - **重要限制（已向用户说明）**：微软已不允许第三方应用直接收集 Microsoft 账号password做登录；桌面应用必须使用公共客户端的授权码 + PKCE，由微软官方页面完成认证。「像 BakaXL 那样用自己的账号密码登录」通过**项目自有 Client ID + 微软官方登录页**实现，微软账号password只输入给微软，启动器不读取、不保存、不代填。
-- **事实核查**：见 `build/spec-evidence/auth-research/findings.md`（官方 Microsoft Learn 与 Mojang 帮助中心引用，2026-12-22）。关键点：新的 Minecraft 游戏服务接入应用必须由 Mojang 人工加入 allow list（`aka.ms/mce-reviewappid`）；官方未公布审核时长与个人自用豁免；`http://localhost` 环回端口在匹配时忽略且不能带查询参数；当前实现 `src/authfetch.cpp` 用 `127.0.0.1:port/callback`，需在实施时对齐；未获批时 Minecraft 登录可能返回 403，需与「没有 Java 版」区分；刷新令牌公共客户端默认约 90 天并会轮换。
+- **事实核查**：见 `build/spec-evidence/auth-research/findings.md`（官方 Microsoft Learn 与 Mojang 帮助中心引用，2026-12-22）。关键点：新的 Minecraft 游戏服务接入应用必须由 Mojang 人工加入 allow list（`aka.ms/mce-reviewappid`）；官方未公布审核时长与个人自用豁免；`http://localhost` 环回端口在匹配时忽略且不能带查询参数；`src/authfetch.cpp` 曾使用 `127.0.0.1:port/callback` 导致 `invalid_request: redirect_uri`，已改为 `http://localhost:<随机端口>/` 与登记的 `http://localhost` 对齐（见 `tests/tst_authloopback.cpp`）；未获批时 Minecraft 登录可能返回 403，需与「没有 Java 版」区分；刷新令牌公共客户端默认约 90 天并会轮换。
 - **下一步**：账号持有人按 [注册教程](../../../docs/guides/microsoft-login-setup.md) 完成应用注册与白名单申请后，把 Client ID 交给开发侧；届时确认是否使用系统浏览器（官方推荐，现有实现）或应用内嵌官方登录页，将本工单转为可实施并完成真实联测。
+
+### 2026-12-24 grill-with-docs 讨论结论
+
+- 账号持有人已提供本机项目自有 Microsoft Entra Client ID（写入被忽略的 `src/auth_local.h`，不随公开仓库分发）；**真实设备码登录、Minecraft 应用白名单是否获批与真实账号联测尚未实测生效**，因此本工单保持 `needs-info`，等待白名单结果与账号持有人授权的测试账号后再做真实联测。
+- 与 12-22 结论的差异：用户要求该 Client ID **写死在本机代码里但同步到 GitHub 时不上传**。因此改为 `scripts/setup-local-client-id.sh` 生成本机未跟踪 `src/auth_local.h`（`.gitignore` 排除），`auth.cpp` 优先使用它并保留 `LAUNCHER_MS_CLIENT_ID` 覆盖；公开仓库不含该 ID。后续在公开分发前若改为内置，需要另行决策。
+- 凭据持久化、自动刷新与多账号实现见 [kde-onboarding/03](../../kde-onboarding/issues/03-local-client-id-and-credentials.md)。
+- 公开分发与 ADR-0003「普通玩家无需配置 Client ID」的冲突及后果见 [ADR-0005](../../../docs/adr/0005-local-client-id-conflict.md)。

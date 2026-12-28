@@ -34,10 +34,10 @@
 2. 选择 **移动和桌面应用程序（Mobile and desktop applications）**。
 3. 添加自定义重定向 URI：`http://localhost`（只填 scheme、主机；不要带端口、路径或 `?` 查询参数）。**只使用这一个平台即可**：授权码 + PKCE 的环回回调与设备码回退都不需要 Web 平台或客户端密钥。
 4. 如门户不接受自定义的 `http://localhost`，请按官方 [Redirect URI 规则](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url) 的说明，在应用清单中设置 `replyUrlsWithType` 的 loopback 项（`http://localhost`），不要改成 `https://` 或外网地址。
-5. 在同页面的 **高级设置（Advanced settings）** 中，将 **允许公共客户端流（Allow public client flows）** 设为 **是（Yes）**。这样当本机无法监听环回回调时，启动器可以改用微软的设备码流程（[设备码流程文档](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code)）。
+5. 在同页面的 **高级设置（Advanced settings）** 中，将 **允许公共客户端流（Allow public client flows）** 设为 **是（Yes）**。启动器提供显式的「设备码登录」按钮，并在浏览器本机回调不可用时自动回退设备码流程（[设备码流程文档](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code)）。
 6. 保存。应用不需要预先在门户里添加 API 权限或 scope；启动器会在登录请求中带上 `XboxLive.signin` 与 `offline_access`。
 
-> 说明：当前已合入的启动器代码仍用 `http://127.0.0.1:<端口>/callback` 作为回调。实施工单 36 时会改成与这里登记的 `http://localhost` 一致（端口忽略、无查询参数），所以**请按 `http://localhost` 登记**。登录方式基于公共客户端授权码 + PKCE（[官方流程](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)），刷新令牌用于跨重启保持登录（[刷新令牌说明](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)）。
+> 说明：启动器已使用 `http://localhost:<随机端口>/` 作为本机回调，与这里登记的 `http://localhost` 一致（Microsoft Entra 对 localhost 回调忽略端口，路径需匹配，`http://localhost` 会归一化为 `/`）。若改为登记带路径的 URI（如 `http://localhost/callback`），需同步修改 `src/authfetch.cpp`。登录方式基于公共客户端授权码 + PKCE（[官方流程](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)），刷新令牌用于跨重启保持登录（[刷新令牌说明](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)）。
 
 ## 第 3 步：向 Mojang 申请 Minecraft 应用白名单
 
