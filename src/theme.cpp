@@ -39,7 +39,8 @@ QString readKdeString(QSettings &settings, const QString &group, const QString &
 
 QColor readKdeColor(QSettings &settings, const QString &group, const QString &key)
 {
-    const QString value = readKdeString(settings, group, key);
+    // QSettings 将未加引号的逗号分隔 RGB 解析为 QStringList。
+    const QString value = settings.value(group + '/' + key).toStringList().join(',');
     if (value.isEmpty())
         return {};
     const QStringList parts = value.split(',');
@@ -56,6 +57,38 @@ QColor readKdeColor(QSettings &settings, const QString &group, const QString &ke
     if (!ok)
         return {};
     return QColor(qBound(0, r, 255), qBound(0, g, 255), qBound(0, b, 255));
+}
+
+QPalette kdePalette(QSettings &config, QPalette fallback)
+{
+    const auto color = [&](const QString &group, const QString &key, QColor defaultColor) {
+        const auto value = readKdeColor(config, "Colors:" + group, key);
+        return value.isValid() ? value : defaultColor;
+    };
+    const auto bg = color("Window", "BackgroundNormal", {});
+    const auto fg = color("Window", "ForegroundNormal", {});
+    if (!bg.isValid() || !fg.isValid())
+        return fallback;
+
+    QPalette palette(color("Button", "BackgroundNormal", bg), bg);
+    const auto pair = [&](const QString &group, QPalette::ColorRole background,
+                          QPalette::ColorRole foreground) {
+        palette.setColor(background, color(group, "BackgroundNormal", bg));
+        palette.setColor(foreground, color(group, "ForegroundNormal", fg));
+        palette.setColor(QPalette::Disabled, foreground,
+                         color(group, "ForegroundInactive", fg));
+    };
+    pair("Window", QPalette::Window, QPalette::WindowText);
+    pair("View", QPalette::Base, QPalette::Text);
+    pair("Button", QPalette::Button, QPalette::ButtonText);
+    pair("Selection", QPalette::Highlight, QPalette::HighlightedText);
+    pair("Tooltip", QPalette::ToolTipBase, QPalette::ToolTipText);
+    palette.setColor(QPalette::AlternateBase, color("View", "BackgroundAlternate", bg));
+    palette.setColor(QPalette::PlaceholderText, color("View", "ForegroundInactive", fg));
+    palette.setColor(QPalette::Link, color("View", "ForegroundLink", fg));
+    palette.setColor(QPalette::LinkVisited, color("View", "ForegroundVisited", fg));
+    palette.setColor(QPalette::Accent, palette.highlight().color());
+    return palette;
 }
 
 QString iconThemeFromGlobals(QSettings &settings)
@@ -92,37 +125,7 @@ void kde_theme::applyDesktopIntegration(QGuiApplication *app)
     }
 
     // 调色板：kdeglobals 提供 KDE 当前生效的颜色；缺失时保留平台主题给出的调色板。
-    const QColor windowBg = readKdeColor(*settings, QStringLiteral("Colors:Window"),
-                                         QStringLiteral("BackgroundNormal"));
-    const QColor windowFg = readKdeColor(*settings, QStringLiteral("Colors:Window"),
-                                         QStringLiteral("ForegroundNormal"));
-    if (windowBg.isValid() && windowFg.isValid()) {
-        QPalette palette = QGuiApplication::palette();
-        const QColor viewBg = readKdeColor(*settings, QStringLiteral("Colors:View"),
-                                           QStringLiteral("BackgroundNormal"));
-        const QColor buttonBg = readKdeColor(*settings, QStringLiteral("Colors:Button"),
-                                             QStringLiteral("BackgroundNormal"));
-        const QColor selectionBg = readKdeColor(*settings, QStringLiteral("Colors:Selection"),
-                                                QStringLiteral("BackgroundNormal"));
-        const QColor selectionFg = readKdeColor(*settings, QStringLiteral("Colors:Selection"),
-                                                QStringLiteral("ForegroundNormal"));
-        const QColor linkFg = readKdeColor(*settings, QStringLiteral("Colors:Window"),
-                                           QStringLiteral("ForegroundLink"));
-        palette.setColor(QPalette::Window, windowBg);
-        palette.setColor(QPalette::WindowText, windowFg);
-        palette.setColor(QPalette::Base, viewBg.isValid() ? viewBg : windowBg);
-        palette.setColor(QPalette::AlternateBase, windowBg);
-        palette.setColor(QPalette::Text, windowFg);
-        palette.setColor(QPalette::Button, buttonBg.isValid() ? buttonBg : windowBg);
-        palette.setColor(QPalette::ButtonText, windowFg);
-        if (selectionBg.isValid())
-            palette.setColor(QPalette::Highlight, selectionBg);
-        if (selectionFg.isValid())
-            palette.setColor(QPalette::HighlightedText, selectionFg);
-        if (linkFg.isValid())
-            palette.setColor(QPalette::Link, linkFg);
-        QGuiApplication::setPalette(palette);
-    }
+    QGuiApplication::setPalette(kdePalette(*settings, QGuiApplication::palette()));
 
     // 字体：kdeglobals [General] font 采用 KConfig 逗号格式
     // "<family>,<pointSize>,<pixelSize>,<style>,<weight>,..."。
@@ -155,39 +158,44 @@ QString kde_theme::effectiveIconTheme()
 
 void kde_theme::applyAppearanceOverride(const QString &appearance)
 {
-    g_appearanceOverride = (appearance == QStringLiteral("dark")
-                            || appearance == QStringLiteral("light"))
-        ? appearance : QString();
-    auto *hints = QGuiApplication::styleHints();
-    if (!hints) return;
-    if (g_appearanceOverride == QStringLiteral("dark")) {
-        hints->setColorScheme(Qt::ColorScheme::Dark);
-        // KDE 平台主题会固定 styleHints()->colorScheme()，因此显式覆盖时
-        // 同步调整调色板，保证 Widgets 与内联 QSS 真正切换深色/浅色。
-        QPalette palette = QGuiApplication::palette();
-        palette.setColor(QPalette::Window, QColor(0x20, 0x23, 0x26));
-        palette.setColor(QPalette::WindowText, QColor(0xfc, 0xfc, 0xfc));
-        palette.setColor(QPalette::Base, QColor(0x14, 0x16, 0x18));
-        palette.setColor(QPalette::Text, QColor(0xfc, 0xfc, 0xfc));
-        palette.setColor(QPalette::Button, QColor(0x29, 0x2c, 0x30));
-        palette.setColor(QPalette::ButtonText, QColor(0xfc, 0xfc, 0xfc));
-        palette.setColor(QPalette::Highlight, QColor(0x3d, 0xae, 0xe9));
-        palette.setColor(QPalette::HighlightedText, QColor(0xfc, 0xfc, 0xfc));
-        QGuiApplication::setPalette(palette);
-    } else if (g_appearanceOverride == QStringLiteral("light")) {
-        hints->setColorScheme(Qt::ColorScheme::Light);
-        QPalette palette = QGuiApplication::palette();
-        palette.setColor(QPalette::Window, QColor(0xef, 0xef, 0xef));
-        palette.setColor(QPalette::WindowText, QColor(0x00, 0x00, 0x00));
-        palette.setColor(QPalette::Base, QColor(0xff, 0xff, 0xff));
-        palette.setColor(QPalette::Text, QColor(0x00, 0x00, 0x00));
-        palette.setColor(QPalette::Button, QColor(0xef, 0xef, 0xef));
-        palette.setColor(QPalette::ButtonText, QColor(0x00, 0x00, 0x00));
-        palette.setColor(QPalette::Highlight, QColor(0x30, 0x8c, 0xc6));
-        palette.setColor(QPalette::HighlightedText, QColor(0xff, 0xff, 0xff));
-        QGuiApplication::setPalette(palette);
+    const bool wasSystem = g_appearanceOverride.isEmpty();
+    g_appearanceOverride = (appearance == "dark" || appearance == "light") ? appearance : QString();
+    auto *app = qGuiApp;
+    if (!app || (wasSystem && g_appearanceOverride.isEmpty()))
+        return;
+
+    // Kirigami 的 KDE 插件从此应用属性加载 KColorScheme；先设置路径，再由
+    // Qt 调色板变更通知已有控件。仅 setPalette 不会切换 Kirigami 语义色。
+    constexpr auto key = "KDE_COLOR_SCHEME_PATH";
+    static QPalette systemPalette;
+    static QVariant systemPath;
+    if (wasSystem) {
+        systemPalette = app->palette();
+        systemPath = app->property(key);
     }
-    // system：保留 KDE 平台主题给出的配色方案，不覆盖。
+    if (g_appearanceOverride.isEmpty()) {
+        app->setProperty(key, systemPath);
+        app->styleHints()->unsetColorScheme();
+        // 覆盖期间桌面也可能更换配色，优先读取当前的 kdeglobals。
+        app->setPalette(kdePalette(*kdeGlobals(), systemPalette));
+        return;
+    }
+
+    const bool dark = appearance == "dark";
+    const auto path = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
+        dark ? "color-schemes/BreezeDark.colors" : "color-schemes/BreezeLight.colors");
+    if (path.isEmpty()) {
+        // 未安装 Breeze 时释放旧的显式调色板，让 Qt 平台主题响应明暗请求。
+        app->setProperty(key, systemPath);
+        app->setPalette(QPalette());
+    } else {
+        app->setProperty(key, path);
+    }
+    app->styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+    if (!path.isEmpty()) {
+        QSettings scheme(path, QSettings::IniFormat);
+        app->setPalette(kdePalette(scheme, systemPalette));
+    }
 }
 
 QString kde_theme::colorSchemeName()

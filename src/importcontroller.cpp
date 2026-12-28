@@ -417,6 +417,11 @@ void ImportController::startImport()
     // 导入进行中或本次已成功导入：不重复发起（清空/再次导入需先 reset 并重新预览）。
     if (m_importing || m_imported) return;
     m_error.clear();
+    m_store.load();
+    if (!m_store.storageAvailable(&m_error)) {
+        emit resultChanged();
+        return;
+    }
     m_resultText.clear();
     m_canceled = false;
     if (!m_preview.valid()) {

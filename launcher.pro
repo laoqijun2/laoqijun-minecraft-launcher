@@ -67,3 +67,9 @@ INSTALLS += target desktop icon
 SOURCES += src/downloadsupportnet.cpp
 SOURCES += src/diagnostics.cpp
 HEADERS += src/diagnostics.h
+HEADERS += src/checksettings.h
+include(src/packs.pri)
+SOURCES += src/instancefiles.cpp
+HEADERS += src/instancefiles.h
+SOURCES += src/gamedirectorycontroller.cpp
+HEADERS += src/gamedirectorycontroller.h

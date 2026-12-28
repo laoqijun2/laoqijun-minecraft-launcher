@@ -442,6 +442,81 @@ private slots:
         QCOMPARE(header.value(QStringLiteral("expanded")).toBool(), true);
     }
 
+    void typeFilterLimitsPartitionsAndSearchCoversAllTypes()
+    {
+        VersionListModel model;
+        model.setVersions(sampleVersions(), QStringLiteral("1.20.6"), QStringLiteral("24w14a"));
+        // 缺省无过滤：与下载页原有行为一致，五个分区头都在，仅正式版默认展开。
+        QVERIFY(!model.filterActive());
+        QVERIFY(model.typeFilter().isEmpty());
+        QCOMPARE(headerKeys(model), QStringList({"release", "snapshot", "old", "aprilfools", "other"}));
+        QCOMPARE(visibleIds(model), QStringList({"1.20.1", "1.20.6"}));
+
+        // 按正式版过滤：只剩正式版分区，且自动展开；快照/远古/愚人节/实验都不显示。
+        model.setTypeFilter({QStringLiteral("release")});
+        QVERIFY(model.filterActive());
+        QCOMPARE(model.typeFilter(), QStringList({QStringLiteral("release")}));
+        QCOMPARE(headerKeys(model), QStringList({QStringLiteral("release")}));
+        QCOMPARE(visibleIds(model), QStringList({"1.20.1", "1.20.6"}));
+        QCOMPARE(model.visibleVersionCount(), 2);
+        QCOMPARE(model.versionCount(), 10);
+
+        // 快照只包含快照/预发布/候选（愚人节 26w14a 已剥离）。
+        model.setTypeFilter({QStringLiteral("snapshot")});
+        QCOMPARE(headerKeys(model), QStringList({QStringLiteral("snapshot")}));
+        QVERIFY(model.expandedPartitions().contains(QStringLiteral("snapshot")));
+        QCOMPARE(visibleIds(model), QStringList({"1.20-pre1", "1.20-rc1", "24w14a"}));
+
+        // Beta 与 Alpha 分开过滤；old 命中整个远古分区。
+        model.setTypeFilter({QStringLiteral("beta")});
+        QCOMPARE(headerKeys(model), QStringList({QStringLiteral("old")}));
+        QCOMPARE(visibleIds(model), QStringList({"b1.7.3"}));
+        model.setTypeFilter({QStringLiteral("alpha")});
+        QCOMPARE(visibleIds(model), QStringList({"a1.2.6"}));
+        model.setTypeFilter({QStringLiteral("old")});
+        QCOMPARE(visibleIds(model), QStringList({"b1.7.3", "a1.2.6"}));
+
+        // 愚人节与实验（未知类型）分区。
+        model.setTypeFilter({QStringLiteral("aprilfools")});
+        QCOMPARE(headerKeys(model), QStringList({QStringLiteral("aprilfools")}));
+        QCOMPARE(visibleIds(model), QStringList({"26w14a", "15w14a"}));
+        model.setTypeFilter({QStringLiteral("experimental")});
+        QCOMPARE(headerKeys(model), QStringList({QStringLiteral("other")}));
+        QCOMPARE(visibleIds(model), QStringList({"weird-type"}));
+
+        // 多选合并：正式版 + Beta，两个分区都显示且自动展开。
+        model.setTypeFilter({QStringLiteral("release"), QStringLiteral("beta")});
+        QCOMPARE(headerKeys(model), QStringList({QStringLiteral("release"), QStringLiteral("old")}));
+        QCOMPARE(visibleIds(model), QStringList({"1.20.1", "1.20.6", "b1.7.3"}));
+
+        // 过滤期间折叠只影响本次，不改写用户折叠记忆；清空过滤后回到默认（仅正式版展开）。
+        model.toggleSection(QStringLiteral("release"));
+        QCOMPARE(visibleIds(model), QStringList({"b1.7.3"}));
+        model.setTypeFilter({QStringLiteral("all")});
+        QVERIFY(!model.filterActive());
+        QCOMPARE(headerKeys(model), QStringList({"release", "snapshot", "old", "aprilfools", "other"}));
+        QCOMPARE(visibleIds(model), QStringList({"1.20.1", "1.20.6"}));
+
+        // 搜索覆盖全部类型：正式版过滤下搜索 24w14a 仍命中快照；清空搜索恢复正式版过滤。
+        model.setTypeFilter({QStringLiteral("release")});
+        model.setSearch(QStringLiteral("24w14a"));
+        QCOMPARE(visibleIds(model), QStringList({"24w14a"}));
+        QVERIFY(!model.filterActive());
+        model.setSearch(QString());
+        QVERIFY(model.filterActive());
+        QCOMPARE(visibleIds(model), QStringList({"1.20.1", "1.20.6"}));
+
+        // 未知键忽略、重复键去重；刷新清单保留过滤；clear() 回到全部。
+        model.setTypeFilter({QStringLiteral("release"), QStringLiteral("release"), QStringLiteral("bogus")});
+        QCOMPARE(model.typeFilter(), QStringList({QStringLiteral("release")}));
+        model.setVersions(sampleVersions(), QStringLiteral("1.20.6"), QStringLiteral("24w14a"));
+        QCOMPARE(model.typeFilter(), QStringList({QStringLiteral("release")}));
+        QCOMPARE(visibleIds(model), QStringList({"1.20.1", "1.20.6"}));
+        model.clear();
+        QVERIFY(!model.filterActive());
+        QVERIFY(model.typeFilter().isEmpty());
+    }
+
     void setCatalogUsesManifestLatestAndClearResets()
     {
         Catalog catalog;

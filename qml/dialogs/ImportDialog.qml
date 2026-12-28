@@ -90,7 +90,7 @@ QQC2.Dialog {
                 text: "选择目录"
                 icon.name: "folder-open"
                 enabled: root.controller ? !root.controller.importing : false
-                onClicked: folderDialog.open()
+                onClicked: root.openFolderPicker()
             }
             QQC2.Button {
                 objectName: "importBrowseZipButton"
@@ -294,15 +294,36 @@ QQC2.Dialog {
         }
     }
 
-    // 目录/压缩包选择：使用 QtQuick.Dialogs（不用 Qt.labs.platform）。
-    FolderDialog {
-        id: folderDialog
-        title: "选择版本文件夹或游戏目录"
-        onAccepted: {
-            if (!root.controller)
-                return
-            root.controller.sourcePath = decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))
-            root.controller.preview()
+    // 目录选择器按需加载：点「选择目录」才创建，关闭即卸载（释放 FolderListModel 等）；
+    // 确认后先回填来源再预览，取消不改来源、不触发预览。压缩包仍用系统文件选择器（FileDialog）。
+    function openFolderPicker() {
+        if (folderPickerLoader.item && folderPickerLoader.item.opened)
+            return
+        folderPickerLoader.active = true
+    }
+    Loader {
+        id: folderPickerLoader
+        objectName: "importFolderPickerLoader"
+        active: false
+        source: "../FolderPicker.qml"
+        onLoaded: {
+            var start = sourceField.text.trim()
+            if (start.length === 0 && root.controller)
+                start = root.controller.sourcePath ? root.controller.sourcePath : ""
+            item.title = "选择版本文件夹或游戏目录"
+            item.initialPath = start ? start : ""
+            item.directoryChosen.connect(function(path) {
+                if (!root.controller)
+                    return
+                root.controller.sourcePath = path
+                root.controller.preview()
+            })
+            item.open()
+        }
+        Connections {
+            target: folderPickerLoader.item
+            enabled: folderPickerLoader.item !== null
+            function onClosed() { folderPickerLoader.active = false }
         }
     }
     FileDialog {

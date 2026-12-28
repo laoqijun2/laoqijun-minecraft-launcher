@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -149,6 +150,7 @@ public:
     // 注入配置。真实启动器传入 httpFetch()/httpDownloadFetch() 与默认目录；测试注入假取数。
     void setCatalogSetup(const CatalogSetup &setup);
     void setInstallSetup(const InstallSetup &setup);
+    void setDirectoryCheck(const std::function<QString()> &check) { m_directoryCheck = check; }
     CatalogSetup catalogSetup() const { return m_catalogSetup; }
     InstallSetup installSetup() const { return m_installSetup; }
     void setFetch(const CatalogFetch &fetch);
@@ -333,7 +335,7 @@ private:
 
     // 安装流程。
     InstallRequest buildInstallRequest() const;
-    void startInstall(const InstallRequest &request);
+    bool startInstall(const InstallRequest &request);
     void onInstallFinished(const InstallResult &result);
     void failInstall(const QString &reason);
     void applyProgressSnapshot(const DownloadProgress &snapshot, const QString &phase);
@@ -347,6 +349,7 @@ private:
 
     CatalogSetup m_catalogSetup;
     InstallSetup m_installSetup;
+    std::function<QString()> m_directoryCheck;
     DownloadOptions m_downloadOptions;
     VersionListModel *m_model = nullptr;
     Catalog m_catalog;

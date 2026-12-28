@@ -21,4 +21,6 @@ HEADERS += ../src/appcontroller.h ../src/windowpolicy.h ../src/onboarding.h ../s
            ../src/forgemeta.h ../src/forgeinstall.h ../src/neoforgemeta.h ../src/neoforgeinstall.h ../src/legacy.h ../src/instances.h \
            ../src/gameruntime.h ../src/versionmeta.h ../src/readiness.h ../src/zip.h
 RESOURCES += ../qml/qml.qrc
+SOURCES += ../src/gamedirectorycontroller.cpp
+HEADERS += ../src/gamedirectorycontroller.h
 DEFINES += LAUNCHER_NO_KEYCHAIN

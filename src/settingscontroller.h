@@ -1,5 +1,6 @@
 #pragma once
 
+#include "checksettings.h"
 #include "download.h"
 #include "downloadsupport.h"
 #include "onboarding.h"
@@ -11,7 +12,7 @@
 
 class AppController;
 
-// 「低占用模式」（软件渲染）的持久化：应用数据目录 render.json 的 lowFootprint 键，默认 false。
+// 「低占用模式」（软件渲染）的持久化：应用数据目录 render.json 的 lowFootprint 键，默认 true。
 // main.cpp 在创建 QML 引擎/窗口前调用 loadLowFootprintRender()，为 true 时把 Qt Quick 后端切到
 // 软件渲染（重启生效）。
 QString lowFootprintRenderPath();
@@ -55,6 +56,9 @@ class SettingsController : public QObject {
     Q_PROPERTY(QString javaPath READ javaPath NOTIFY javaPathChanged)
     Q_PROPERTY(bool autoDetectJava READ autoDetectJava WRITE setAutoDetectJava NOTIFY javaPathChanged)
     Q_PROPERTY(bool autoDownloadJava READ autoDownloadJava WRITE setAutoDownloadJava NOTIFY javaPathChanged)
+    // 启动前检查的全局总开关（checks.json，默认两项开启）；与自动检测/下载 Java 独立。
+    Q_PROPERTY(bool verifyGame READ verifyGame WRITE setVerifyGame NOTIFY checkSettingsChanged)
+    Q_PROPERTY(bool verifyJava READ verifyJava WRITE setVerifyJava NOTIFY checkSettingsChanged)
     Q_PROPERTY(bool lowFootprintRender READ lowFootprintRender WRITE setLowFootprintRender NOTIFY lowFootprintChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY statusChanged)
@@ -95,6 +99,8 @@ public:
     QString javaPath() const { return m_javaPath; }
     bool autoDetectJava() const { return m_autoDetectJava; }
     bool autoDownloadJava() const { return m_autoDownloadJava; }
+    bool verifyGame() const { return m_verifyGame; }
+    bool verifyJava() const { return m_verifyJava; }
     bool lowFootprintRender() const { return m_lowFootprint; }
     QString statusText() const { return m_statusText; }
     QString errorText() const { return m_errorText; }
@@ -123,6 +129,9 @@ public:
     Q_INVOKABLE bool saveJavaPath(const QString &path);
     Q_INVOKABLE void setAutoDetectJava(bool enabled);
     Q_INVOKABLE void setAutoDownloadJava(bool enabled);
+    // 启动前检查全局开关：写入 checks.json，下次启动/检查与正在等待启动的实例立即按新值执行。
+    Q_INVOKABLE void setVerifyGame(bool enabled);
+    Q_INVOKABLE void setVerifyJava(bool enabled);
     // 低占用模式（软件渲染，重启生效），写 render.json。
     Q_INVOKABLE void setLowFootprintRender(bool enabled);
     // 重新运行首次运行引导：只发信号，由 main.cpp/Main.qml 重载并显示向导。
@@ -142,6 +151,7 @@ signals:
     void windowPreferenceChanged();
     void confirmOnCloseChanged();
     void javaPathChanged();
+    void checkSettingsChanged();
     void lowFootprintChanged();
     void onboardingRequested();
     void statusChanged();
@@ -170,7 +180,9 @@ private:
     QString m_javaPath;
     bool m_autoDetectJava = true;
     bool m_autoDownloadJava = true;
-    bool m_lowFootprint = false;
+    bool m_verifyGame = true;
+    bool m_verifyJava = true;
+    bool m_lowFootprint = true;
 
     QString m_statusText;
     QString m_errorText;

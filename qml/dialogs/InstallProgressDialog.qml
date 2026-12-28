@@ -26,8 +26,9 @@ QQC2.Dialog {
                  : (QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside)
     width: Math.min(Kirigami.Units.gridUnit * 36,
                     parent ? parent.width - Kirigami.Units.gridUnit * 4 : Kirigami.Units.gridUnit * 36)
-    height: Math.min(Kirigami.Units.gridUnit * 38,
-                     parent ? parent.height - Kirigami.Units.gridUnit * 4 : Kirigami.Units.gridUnit * 38)
+    header: null
+    height: Math.min(implicitHeight,
+                                      parent ? parent.height - Kirigami.Units.gridUnit * 3 : implicitHeight)
     padding: Kirigami.Units.largeSpacing
 
     signal launchRequested()
@@ -78,18 +79,22 @@ QQC2.Dialog {
     }
 
     contentItem: ColumnLayout {
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.largeSpacing
 
         Kirigami.Heading {
             objectName: "installProgressTitle"
             Layout.fillWidth: true
             level: 2
             text: root.title
+            wrapMode: Text.Wrap
             color: Kirigami.Theme.textColor
         }
 
         QQC2.ScrollView {
             id: progressScroll
+            objectName: "progressScroll"
+            implicitHeight: body.implicitHeight
+            rightPadding: QQC2.ScrollBar.vertical.implicitWidth + Kirigami.Units.smallSpacing
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -97,8 +102,9 @@ QQC2.Dialog {
             QQC2.ScrollBar.vertical.policy: QQC2.ScrollBar.AsNeeded
 
             ColumnLayout {
+                id: body
                 width: progressScroll.availableWidth
-                spacing: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.largeSpacing
 
                 // ---- 进行中：阶段 / 进度条 / 字节与文件计数 / 当前文件 / 来源统计 ----
                 ColumnLayout {
@@ -109,7 +115,7 @@ QQC2.Dialog {
                     QQC2.Label {
                         objectName: "progressPhaseLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.progressPhase : ""
                     }
@@ -123,37 +129,37 @@ QQC2.Dialog {
                     QQC2.Label {
                         objectName: "progressTextLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.progressText : ""
                     }
                     QQC2.Label {
                         objectName: "progressCurrentFileLabel"
                         Layout.fillWidth: true
-                        elide: Text.ElideMiddle
+                        wrapMode: Text.Wrap
                         visible: root.controller !== null && root.controller.progressCurrentFile !== ""
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.progressCurrentFile : ""
                     }
                     QQC2.Label {
                         objectName: "progressSourceSummaryLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         visible: root.controller !== null && root.controller.progressSourceSummary !== ""
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.progressSourceSummary : ""
                     }
                     QQC2.Label {
                         objectName: "installStatusTextLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: Kirigami.Theme.neutralTextColor
+                        wrapMode: Text.Wrap
+                        color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.installStatusText : ""
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: Kirigami.Theme.neutralTextColor
+                        wrapMode: Text.Wrap
+                        color: Kirigami.Theme.textColor
                         text: "可以关闭这个对话框让安装继续在后台进行；关闭不会取消安装。"
                     }
                 }
@@ -166,14 +172,14 @@ QQC2.Dialog {
                     QQC2.Label {
                         objectName: "progressCancelledMessage"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         font.bold: true
                         color: Kirigami.Theme.positiveTextColor
                         text: "已取消，已下载内容已保留，下次可续传"
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.installStatusText : ""
                     }
@@ -188,16 +194,16 @@ QQC2.Dialog {
                     QQC2.Label {
                         objectName: "installErrorLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Kirigami.Theme.negativeTextColor
                         text: root.controller ? root.controller.installError : ""
                     }
                     QQC2.Label {
                         objectName: "installRecoveryActionsLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         visible: root.controller !== null && root.controller.installRecoveryActions.length > 0
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.installRecoveryActions.join("\n") : ""
                     }
                     QQC2.Button {
@@ -213,7 +219,7 @@ QQC2.Dialog {
                     // 锁定来源缺项而暂停的文件：逐文件提供本地补件或仅该文件临时换源。
                     QQC2.Label {
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         visible: root.controller !== null && root.controller.pausedFiles.length > 0
                         font.bold: true
                         color: Kirigami.Theme.textColor
@@ -237,30 +243,29 @@ QQC2.Dialog {
                                 spacing: Kirigami.Units.smallSpacing / 2
                                 QQC2.Label {
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     color: Kirigami.Theme.textColor
                                     font.bold: true
                                     text: pausedCard.modelData.label || pausedCard.modelData.relativePath || ""
                                 }
                                 QQC2.Label {
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     color: Kirigami.Theme.negativeTextColor
                                     text: pausedCard.modelData.failure || ""
                                 }
                                 QQC2.Label {
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     visible: (pausedCard.modelData.recoveryHint || "") !== ""
-                                    color: Kirigami.Theme.neutralTextColor
+                                    color: Kirigami.Theme.textColor
                                     text: pausedCard.modelData.recoveryHint || ""
                                 }
                                 QQC2.Label {
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     visible: pausedCard.modelData.hasLocalFile === true
-                                    color: Kirigami.Theme.neutralTextColor
-                                    elide: Text.ElideMiddle
+                                    color: Kirigami.Theme.textColor
                                     text: "已选本地补件：" + (pausedCard.modelData.localFile || "")
                                 }
                                 RowLayout {
@@ -297,7 +302,7 @@ QQC2.Dialog {
                     QQC2.Label {
                         objectName: "installSuccessLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         font.bold: true
                         color: Kirigami.Theme.positiveTextColor
                         text: "安装完成"
@@ -305,15 +310,15 @@ QQC2.Dialog {
                     QQC2.Label {
                         objectName: "installSummaryTextLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.installSummaryText : ""
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         visible: root.controller !== null && root.controller.installNotes.length > 0
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.textColor
                         text: root.controller ? root.controller.installNotes.join("\n") : ""
                     }
                 }
@@ -322,15 +327,15 @@ QQC2.Dialog {
                 QQC2.Label {
                     visible: !root.running && root.state === "idle"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.neutralTextColor
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.textColor
                     text: root.controller ? root.controller.installStatusText : "尚未开始安装"
                 }
 
                 QQC2.Label {
                     objectName: "progressErrorLabel"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     visible: root.errorText !== ""
                     color: Kirigami.Theme.negativeTextColor
                     text: root.errorText

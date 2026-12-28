@@ -1,6 +1,9 @@
 <RCC>
     <qresource prefix="/">
         <file>Main.qml</file>
+        <file>GameDirectoryBar.qml</file>
+        <file>GameDirectoryDialog.qml</file>
+        <file>FolderPicker.qml</file>
         <file>OnboardingWizard.qml</file>
         <file>QuitConfirmDialog.qml</file>
         <file>onboarding/JavaPage.qml</file>
@@ -14,8 +17,23 @@
         <file>pages/HomePage.qml</file>
         <file>pages/InstancesPage.qml</file>
         <file>dialogs/ImportDialog.qml</file>
+        <file>dialogs/ImportDialogLoader.qml</file>
         <file>pages/AccountsPage.qml</file>
         <file>pages/SettingsPage.qml</file>
         <file>pages/ModsPage.qml</file>
+        <file>dialogs/InstanceWindow.qml</file>
+        <file>dialogs/NewInstanceWindow.qml</file>
+        <file>dialogs/NewInstanceVersionPanel.qml</file>
+        <file>dialogs/PackImportPane.qml</file>
+        <file>dialogs/PackExportWindow.qml</file>
+        <file>dialogs/InstancePane.qml</file>
+        <file>dialogs/InstanceFilesPane.qml</file>
+        <file>dialogs/InstanceLogPane.qml</file>
+        <file>dialogs/InstanceNotesPane.qml</file>
+        <file>dialogs/InstanceVersionPane.qml</file>
+        <file>dialogs/InstanceWorldsPane.qml</file>
+        <file>dialogs/InstanceServersPane.qml</file>
+        <file>dialogs/InstanceScreenshotsPane.qml</file>
+        <file>dialogs/InstanceSettingsPane.qml</file>
     </qresource>
 </RCC>

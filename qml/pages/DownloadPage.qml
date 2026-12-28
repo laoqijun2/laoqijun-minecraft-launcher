@@ -4,18 +4,28 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
-import "../dialogs"
+import ".." as Shared
 
 // 下载页（HMCL 式）：顶部搜索与下载源状态 → 自动安装 → 手动安装（版本分区列表 + 详情：
 // 加载器/OptiFine/安装清单）→ 其他下载占位。状态全部来自 DownloadController（上下文属性
 // downloads）；QML 只绑定属性与调用 Q_INVOKABLE，不推断业务、不轮询。
-Item {
+QQC2.ScrollView {
     id: page
     objectName: "page-download"
+    implicitWidth: 0
+    implicitHeight: 0
+    clip: true
+    padding: Kirigami.Units.largeSpacing
+    rightPadding: padding + QQC2.ScrollBar.vertical.implicitWidth
+    contentWidth: availableWidth
+    contentHeight: pageColumn.height
+    readonly property bool compact: availableWidth < Kirigami.Units.gridUnit * 50
 
     // 上下文属性 downloads（DownloadController）；独立测试可注入假对象。
     property var ctrl: (typeof downloads !== "undefined" ? downloads : null)
     property var appController: (typeof app !== "undefined" ? app : null)
+    // 整合包导入入口由主窗口的添加实例窗口承接；独立加载/测试时发出信号。
+    signal packImportRequested()
 
     // ---- 派生只读状态（便于绑定与测试） ----
     readonly property string selectedId: page.ctrl ? (page.ctrl.selectedVersionId || "") : ""
@@ -85,6 +95,16 @@ Item {
         return text
     }
 
+    // 整合包导入：打开添加实例窗口的「导入整合包」页签（由主窗口统一管理窗口生命周期）。
+    function openPackImport() {
+        var host = Window.window
+        if (host && typeof host.openNewInstanceWindow === "function") {
+            host.openNewInstanceWindow("pack")
+            return
+        }
+        page.packImportRequested()
+    }
+
     // ---- 版本列表交互（行点击/键盘激活、分区折叠） ----
     function activateRow(row) {
         if (!page.ctrl || !row)
@@ -115,7 +135,9 @@ Item {
 
     // ---- 自动安装下拉框的当前项 ----
     function autoVersionIndex() {
-        return page.ctrl && page.ctrl.autoVersion === "latestSnapshot" ? 1 : 0
+        if (!page.ctrl || !page.ctrl.autoVersion)
+            return -1
+        return page.ctrl.autoVersion === "latestSnapshot" ? 1 : 0
     }
     function autoVersionInfo() {
         if (!page.ctrl)
@@ -265,8 +287,9 @@ Item {
     }
 
     ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Kirigami.Units.largeSpacing
+        id: pageColumn
+        width: page.availableWidth
+        height: Math.max(page.availableHeight, implicitHeight)
         spacing: Kirigami.Units.largeSpacing
 
         // ================= 顶部：标题 + 搜索 + 下载源状态 + 进度入口 =================
@@ -285,7 +308,9 @@ Item {
             QQC2.TextField {
                 id: searchField
                 objectName: "searchField"
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 16
+                Layout.fillWidth: true
+                Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 16
                 placeholderText: "搜索版本号"
                 selectByMouse: true
                 onTextChanged: page.applySearch(text)
@@ -308,6 +333,7 @@ Item {
             Rectangle {
                 id: sourcePill
                 objectName: "sourceStatusPill"
+                Layout.maximumWidth: page.availableWidth * 0.3
                 radius: Kirigami.Units.cornerRadius
                 color: Kirigami.Theme.alternateBackgroundColor
                 border.width: 1
@@ -318,6 +344,8 @@ Item {
                     id: sourceLabel
                     objectName: "sourceStatusLabel"
                     anchors.centerIn: parent
+                    width: parent.width - Kirigami.Units.largeSpacing
+                    wrapMode: Text.Wrap
                     text: page.sourceStatus
                     color: Kirigami.Theme.textColor
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
@@ -325,6 +353,7 @@ Item {
             }
         }
 
+        Shared.GameDirectoryBar { Layout.fillWidth: true }
         // ================= 自动安装 =================
         Kirigami.AbstractCard {
             objectName: "autoInstallCard"
@@ -342,8 +371,9 @@ Item {
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
-                        text: "一键安装推荐版本"
-                        color: Kirigami.Theme.neutralTextColor
+                        text: page.ctrl && !page.ctrl.autoVersion && page.ctrl.selectedVersionId
+                              ? "安装手动选择的游戏版本" : "一键安装推荐版本"
+                        color: Kirigami.Theme.textColor
                         elide: Text.ElideRight
                     }
                 }
@@ -361,6 +391,7 @@ Item {
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 10
                         model: ["最新正式版", "最新快照"]
                         currentIndex: page.autoVersionIndex()
+                        displayText: currentIndex < 0 ? page.autoVersionInfo() : currentText
                         enabled: page.ctrl !== null
                         onActivated: {
                             if (page.ctrl)
@@ -369,9 +400,10 @@ Item {
                     }
                     QQC2.Label {
                         objectName: "autoVersionInfoLabel"
+                        visible: autoVersionCombo.currentIndex >= 0
                         Layout.fillWidth: true
                         text: page.autoVersionInfo()
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.textColor
                         elide: Text.ElideRight
                     }
                 }
@@ -402,8 +434,8 @@ Item {
                         Layout.fillWidth: true
                         text: page.loaderStatusText
                         color: page.loaderHasError ? Kirigami.Theme.negativeTextColor
-                                                   : Kirigami.Theme.neutralTextColor
-                        elide: Text.ElideRight
+                                                   : Kirigami.Theme.textColor
+                        wrapMode: Text.Wrap
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                     }
                     QQC2.Button {
@@ -418,14 +450,14 @@ Item {
                 QQC2.Label {
                     objectName: "autoSummaryLabel"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
                     text: page.autoSummaryText()
                 }
                 QQC2.Label {
                     objectName: "autoBlockedLabel"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     visible: page.ctrl !== null && page.ctrl.installReady !== true
                              && (page.ctrl.installBlockedReason || "") !== ""
                     color: Kirigami.Theme.negativeTextColor
@@ -435,18 +467,22 @@ Item {
             }
         }
 
-        // ================= 手动安装：左版本列表 + 右详情 =================
-        RowLayout {
+        // 手动安装：窄窗口中版本列表和详情上下排列。
+        GridLayout {
+            columns: page.compact ? 1 : 2
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.largeSpacing
+            columnSpacing: Kirigami.Units.largeSpacing
 
             // ---- 左栏：版本分区列表 ----
             ColumnLayout {
                 Layout.fillHeight: true
-                Layout.preferredWidth: 310
-                Layout.minimumWidth: 280
-                Layout.maximumWidth: 330
+                Layout.fillWidth: page.compact
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 17
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 15
+                Layout.minimumHeight: Kirigami.Units.gridUnit * 13
+                Layout.maximumWidth: page.compact ? Infinity : Kirigami.Units.gridUnit * 19
                 spacing: Kirigami.Units.smallSpacing
 
                 RowLayout {
@@ -462,7 +498,7 @@ Item {
                         objectName: "versionCountLabel"
                         text: page.ctrl && page.ctrl.versionModel
                               ? ("共 " + page.ctrl.versionModel.versionCount + " 个版本") : ""
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.textColor
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                     }
                 }
@@ -476,7 +512,7 @@ Item {
                     QQC2.Label {
                         objectName: "catalogErrorLabel"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Kirigami.Theme.negativeTextColor
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                         text: "无法读取版本清单：" + page.catalogError
@@ -513,7 +549,7 @@ Item {
                         QQC2.Label {
                             Layout.alignment: Qt.AlignHCenter
                             text: "正在读取官方版本清单…"
-                            color: Kirigami.Theme.neutralTextColor
+                            color: Kirigami.Theme.textColor
                         }
                     }
 
@@ -542,10 +578,10 @@ Item {
                         QQC2.Label {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.WordWrap
+                            wrapMode: Text.Wrap
                             visible: !page.catalogEmpty
                             text: "换个关键词，或清空搜索查看全部版本。"
-                            color: Kirigami.Theme.neutralTextColor
+                            color: Kirigami.Theme.textColor
                         }
                         QQC2.Button {
                             objectName: "emptyClearSearchButton"
@@ -567,6 +603,8 @@ Item {
                         model: page.versionModel
                         boundsBehavior: Flickable.StopAtBounds
                         QQC2.ScrollBar.vertical: QQC2.ScrollBar {
+                            id: versionBar
+                            objectName: "versionScrollBar"
                             policy: QQC2.ScrollBar.AsNeeded
                         }
 
@@ -589,7 +627,7 @@ Item {
                             objectName: rowDelegate.isHeader
                                         ? "versionHeader_" + rowDelegate.partition
                                         : "versionRow_" + rowDelegate.versionId
-                            width: versionListView.width
+                            width: Math.max(0, versionListView.width - versionBar.implicitWidth - Kirigami.Units.smallSpacing)
                             height: rowDelegate.isHeader ? Kirigami.Units.gridUnit * 2
                                                          : Kirigami.Units.gridUnit * 2.7
                             activeFocusOnTab: true
@@ -673,7 +711,7 @@ Item {
                                             text: rowDelegate.tag
                                             font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                             color: rowDelegate.selected ? Kirigami.Theme.highlightedTextColor
-                                                                        : Kirigami.Theme.neutralTextColor
+                                                                        : Kirigami.Theme.textColor
                                         }
                                     }
                                     RowLayout {
@@ -684,7 +722,7 @@ Item {
                                             text: rowDelegate.releaseDate
                                             font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                             color: rowDelegate.selected ? Kirigami.Theme.highlightedTextColor
-                                                                        : Kirigami.Theme.neutralTextColor
+                                                                        : Kirigami.Theme.textColor
                                         }
                                         QQC2.Label {
                                             objectName: "versionLatestLabel_" + rowDelegate.versionId
@@ -710,11 +748,17 @@ Item {
                 objectName: "detailScroll"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 1
+                Layout.minimumHeight: page.compact ? details.implicitHeight : Kirigami.Units.gridUnit * 13
+                Layout.preferredHeight: Layout.minimumHeight
+                rightPadding: QQC2.ScrollBar.vertical.implicitWidth + Kirigami.Units.smallSpacing
                 clip: true
                 contentWidth: availableWidth
                 QQC2.ScrollBar.vertical.policy: QQC2.ScrollBar.AsNeeded
 
                 ColumnLayout {
+                    id: details
                     width: detailScroll.availableWidth
                     spacing: Kirigami.Units.largeSpacing
 
@@ -722,8 +766,8 @@ Item {
                     QQC2.Label {
                         visible: page.ctrl === null
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: Kirigami.Theme.neutralTextColor
+                        wrapMode: Text.Wrap
+                        color: Kirigami.Theme.textColor
                         text: "未连接下载控制器（downloads 上下文属性）。"
                     }
 
@@ -751,8 +795,8 @@ Item {
                             objectName: "detailEmptyHint"
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.WordWrap
-                            color: Kirigami.Theme.neutralTextColor
+                            wrapMode: Text.Wrap
+                            color: Kirigami.Theme.textColor
                             text: "从左侧版本列表选择版本后，这里会显示 Java 要求、加载器与 OptiFine 选项，以及安装清单。"
                         }
                     }
@@ -797,8 +841,8 @@ Item {
                             QQC2.Label {
                                 objectName: "detailMetaLabel"
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: Kirigami.Theme.neutralTextColor
+                                wrapMode: Text.Wrap
+                                color: Kirigami.Theme.textColor
                                 text: "发布日期：" + (page.selectedVersion.releaseDate || "未知")
                                       + " · 分区：" + (page.selectedVersion.partition || "未知")
                             }
@@ -813,7 +857,7 @@ Item {
                                 QQC2.Label {
                                     objectName: "detailJavaLabel"
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     color: Kirigami.Theme.textColor
                                     text: page.javaRequirementText()
                                 }
@@ -834,9 +878,9 @@ Item {
                             }
                             QQC2.Label {
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
+                                wrapMode: Text.Wrap
                                 text: "正在读取版本详情与安装清单…"
-                                color: Kirigami.Theme.neutralTextColor
+                                color: Kirigami.Theme.textColor
                             }
                         }
 
@@ -866,16 +910,16 @@ Item {
                                 QQC2.Label {
                                     objectName: "previewGateErrorLabel"
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     color: Kirigami.Theme.textColor
                                     text: page.ctrl ? (page.ctrl.previewGateError || "") : ""
                                 }
                                 QQC2.Label {
                                     objectName: "previewRecoveryLabel"
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     visible: page.ctrl !== null && page.ctrl.previewRecovery.length > 0
-                                    color: Kirigami.Theme.neutralTextColor
+                                    color: Kirigami.Theme.textColor
                                     text: page.ctrl ? page.ctrl.previewRecovery.join("\n") : ""
                                 }
                                 RowLayout {
@@ -916,7 +960,7 @@ Item {
                                     QQC2.Label {
                                         objectName: "previewErrorLabel"
                                         Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
+                                        wrapMode: Text.Wrap
                                         color: Kirigami.Theme.negativeTextColor
                                         text: "无法读取版本详情：" + page.previewError
                                     }
@@ -934,8 +978,8 @@ Item {
                             visible: !page.previewLoading && !page.previewGated && page.previewError === ""
                                      && !page.previewReady
                             Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            color: Kirigami.Theme.neutralTextColor
+                            wrapMode: Text.Wrap
+                            color: Kirigami.Theme.textColor
                             text: "正在准备版本详情…"
                         }
 
@@ -958,16 +1002,18 @@ Item {
                                     objectName: "loaderStatusLabel"
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignRight
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                     color: page.loaderHasError ? Kirigami.Theme.negativeTextColor
-                                                               : Kirigami.Theme.neutralTextColor
+                                                               : Kirigami.Theme.textColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                     text: page.loaderStatusText
                                 }
                             }
-                            RowLayout {
+                            GridLayout {
+                                columns: detailScroll.availableWidth < Kirigami.Units.gridUnit * 32 ? 2 : 4
                                 Layout.fillWidth: true
-                                spacing: Kirigami.Units.smallSpacing
+                                columnSpacing: Kirigami.Units.smallSpacing
+                                rowSpacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
                                     text: "加载器族"
                                     color: Kirigami.Theme.textColor
@@ -994,7 +1040,7 @@ Item {
                                     id: loaderBuildCombo
                                     objectName: "loaderBuildCombo"
                                     Layout.fillWidth: true
-                                    Layout.minimumWidth: Kirigami.Units.gridUnit * 9
+                                    Layout.minimumWidth: 0
                                     model: page.currentLoaderEntries
                                     textRole: "label"
                                     currentIndex: page.ctrl ? page.loaderBuildIndex() : 0
@@ -1010,7 +1056,7 @@ Item {
                                 objectName: "loaderErrorLabel"
                                 visible: page.loaderHasError
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
+                                wrapMode: Text.Wrap
                                 color: Kirigami.Theme.negativeTextColor
                                 text: page.ctrl ? (page.ctrl.loaderError || "") : ""
                             }
@@ -1034,7 +1080,7 @@ Item {
                                 QQC2.Label {
                                     objectName: "optiFineSummaryLabel"
                                     text: page.ctrl && page.ctrl.optiFineEnabled ? "已启用" : "不安装"
-                                    color: Kirigami.Theme.neutralTextColor
+                                    color: Kirigami.Theme.textColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                 }
                             }
@@ -1071,15 +1117,15 @@ Item {
                                 objectName: "optiFineStatusLabel"
                                 visible: page.ctrl !== null && (page.ctrl.optiFineStatus || "") !== ""
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: Kirigami.Theme.neutralTextColor
+                                wrapMode: Text.Wrap
+                                color: Kirigami.Theme.textColor
                                 text: page.ctrl ? (page.ctrl.optiFineStatus || "") : ""
                             }
                             QQC2.Label {
                                 objectName: "optiFineCompatLabel"
                                 visible: page.ctrl !== null && page.ctrl.optiFineEnabled === true
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
+                                wrapMode: Text.Wrap
                                 color: page.optiFineCompatOk() ? Kirigami.Theme.positiveTextColor
                                                                : Kirigami.Theme.negativeTextColor
                                 text: page.optiFineCompatText()
@@ -1088,7 +1134,7 @@ Item {
                                 objectName: "optiFinePackageLabel"
                                 visible: page.ctrl !== null && page.optiFinePackageText() !== ""
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
+                                wrapMode: Text.Wrap
                                 color: page.optiFinePackageHasProblem() ? Kirigami.Theme.negativeTextColor
                                                                         : Kirigami.Theme.positiveTextColor
                                 text: page.optiFinePackageText()
@@ -1099,8 +1145,8 @@ Item {
                                          && page.ctrl.optiFinePackageReady !== true
                                          && (page.ctrl.optiFineGuidance || "") !== ""
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: Kirigami.Theme.neutralTextColor
+                                wrapMode: Text.Wrap
+                                color: Kirigami.Theme.textColor
                                 text: page.ctrl ? (page.ctrl.optiFineGuidance || "") : ""
                             }
                             RowLayout {
@@ -1110,12 +1156,12 @@ Item {
                                          && (page.ctrl.optiFinePageUrl || "") !== ""
                                 QQC2.Label {
                                     text: "官方下载页"
-                                    color: Kirigami.Theme.neutralTextColor
+                                    color: Kirigami.Theme.textColor
                                 }
                                 QQC2.Label {
                                     objectName: "optiFinePageUrlLabel"
                                     Layout.fillWidth: true
-                                    elide: Text.ElideMiddle
+                                    wrapMode: Text.Wrap
                                     color: Kirigami.Theme.highlightColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                     text: page.ctrl ? (page.ctrl.optiFinePageUrl || "") : ""
@@ -1150,7 +1196,7 @@ Item {
                                     text: page.installSummary.summaryText || ""
                                     color: Kirigami.Theme.textColor
                                     font.bold: true
-                                    wrapMode: Text.WordWrap
+                                    wrapMode: Text.Wrap
                                     horizontalAlignment: Text.AlignRight
                                     Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                                 }
@@ -1160,8 +1206,8 @@ Item {
                                 objectName: "unknownItemsLabel"
                                 visible: page.installSummary.unknownItems > 0
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: Kirigami.Theme.neutralTextColor
+                                wrapMode: Text.Wrap
+                                color: Kirigami.Theme.textColor
                                 text: "有 " + (page.installSummary.unknownItems || 0) + " 项大小未知，安装时会读取实际大小。"
                             }
 
@@ -1188,23 +1234,23 @@ Item {
                                             QQC2.Label {
                                                 objectName: "manifestGroupTitle_" + groupCard.modelData.key
                                                 Layout.fillWidth: true
-                                                wrapMode: Text.WordWrap
+                                                wrapMode: Text.Wrap
                                                 text: groupCard.modelData.title || ""
                                                 font.bold: true
                                                 color: Kirigami.Theme.textColor
                                             }
                                             QQC2.Label {
                                                 text: (groupCard.modelData.count || 0) + " 项"
-                                                color: Kirigami.Theme.neutralTextColor
+                                                color: Kirigami.Theme.textColor
                                                 font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                             }
                                         }
                                         QQC2.Label {
                                             Layout.fillWidth: true
-                                            wrapMode: Text.WordWrap
+                                            wrapMode: Text.Wrap
                                             visible: (groupCard.modelData.description || "") !== ""
                                             text: groupCard.modelData.description || ""
-                                            color: Kirigami.Theme.neutralTextColor
+                                            color: Kirigami.Theme.textColor
                                             font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                         }
                                         Repeater {
@@ -1227,16 +1273,16 @@ Item {
                                                     Item { Layout.fillWidth: true }
                                                     QQC2.Label {
                                                         text: itemRow.modelData.summaryText || ""
-                                                        color: Kirigami.Theme.neutralTextColor
+                                                        color: Kirigami.Theme.textColor
                                                         font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                                         horizontalAlignment: Text.AlignRight
                                                     }
                                                 }
                                                 QQC2.Label {
                                                     Layout.fillWidth: true
-                                                    wrapMode: Text.WordWrap
+                                                    wrapMode: Text.Wrap
                                                     text: itemRow.modelData.description || ""
-                                                    color: Kirigami.Theme.neutralTextColor
+                                                    color: Kirigami.Theme.textColor
                                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                                 }
                                             }
@@ -1250,7 +1296,7 @@ Item {
                                 visible: page.ctrl !== null && page.ctrl.installReady !== true
                                          && (page.ctrl.installBlockedReason || "") !== ""
                                 Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
+                                wrapMode: Text.Wrap
                                 color: Kirigami.Theme.negativeTextColor
                                 text: page.ctrl && page.ctrl.installBlockedReason ? page.ctrl.installBlockedReason : ""
                             }
@@ -1294,19 +1340,21 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 QQC2.Label {
-                    text: "模组、整合包、资源包与光影包下载即将提供"
-                    color: Kirigami.Theme.neutralTextColor
+                    text: "模组前往模组页；整合包可导入 .mrpack / .zip / .lqj；资源包与光影包即将提供"
+                    color: Kirigami.Theme.textColor
                     elide: Text.ElideRight
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                 }
             }
-            RowLayout {
+            GridLayout {
+                columns: page.compact ? 2 : 4
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
+                columnSpacing: Kirigami.Units.smallSpacing
+                rowSpacing: Kirigami.Units.smallSpacing
                 Repeater {
                     model: [
                         { key: "mods", name: "模组", icon: "plugins", hint: "前往模组页", active: true },
-                        { key: "modpacks", name: "整合包", icon: "package-x-generic", hint: "即将提供", active: false },
+                        { key: "modpacks", name: "整合包", icon: "package-x-generic", hint: "导入整合包", active: true },
                         { key: "resourcepacks", name: "资源包", icon: "folder", hint: "即将提供", active: false },
                         { key: "shaders", name: "光影包", icon: "video-display", hint: "即将提供", active: false }
                     ]
@@ -1329,6 +1377,10 @@ Item {
                         TapHandler {
                             enabled: otherCard.modelData.active === true
                             onTapped: {
+                                if (otherCard.modelData.key === "modpacks") {
+                                    page.openPackImport()
+                                    return
+                                }
                                 if (page.appController)
                                     page.appController.navigate("mods")
                             }
@@ -1364,7 +1416,7 @@ Item {
                                     elide: Text.ElideRight
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                     color: otherCard.modelData.active && otherHover.hovered
-                                           ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.neutralTextColor
+                                           ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
                                 }
                             }
                         }
@@ -1386,21 +1438,46 @@ Item {
         }
     }
 
-    // 安装确认与进度对话框：都挂在页面内（导航离开时随页面销毁；安装本身由控制器继续）。
-    InstallConfirmDialog {
-        id: installConfirmDialog
-        controller: page.ctrl
-        onInstallRequested: installProgressDialog.open()
+    // 窗口关闭后卸载界面。安装、进度与重试数据由控制器持有。
+    component InstallPopupLoader: Loader {
+        id: popupLoader
+        required property url dialogSource
+        readonly property QQC2.Dialog popup: item as QQC2.Dialog
+        active: false
+        function open() {
+            if (popup) {
+                popup.open()
+                return
+            }
+            setSource(dialogSource, { controller: page.ctrl })
+            active = true
+        }
+        onLoaded: (item as QQC2.Dialog).open()
+        function releaseClosed() {
+            if (popup && !popup.visible) active = false
+        }
+        Connections {
+            target: popupLoader.item
+            function onClosed() { Qt.callLater(popupLoader.releaseClosed) }
+        }
     }
-    InstallProgressDialog {
+    InstallPopupLoader {
+        id: installConfirmDialog
+        dialogSource: "../dialogs/InstallConfirmDialog.qml"
+        Connections {
+            target: installConfirmDialog.item
+            function onInstallRequested() { page.openProgress() }
+        }
+    }
+    InstallPopupLoader {
         id: installProgressDialog
-        controller: page.ctrl
-        onLaunchRequested: {
-            // 延迟到本轮事件处理结束再跳转：避免在进度对话框按钮的处理栈里销毁当前页面与对话框。
-            Qt.callLater(function() {
-                if (page.appController)
-                    page.appController.navigate("home")
-            })
+        dialogSource: "../dialogs/InstallProgressDialog.qml"
+        Connections {
+            target: installProgressDialog.item
+            function onLaunchRequested() {
+                // 离开页面会销毁对话框，等到按钮处理完成后再跳转。
+                if (page.appController) Qt.callLater(page.appController.navigate, "home")
+            }
         }
     }
 }

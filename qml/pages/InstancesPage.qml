@@ -1,50 +1,138 @@
-// 实例管理：实例列表、当前实例操作（启动/指派 Java/打开目录/删除确认）、新建实例与导入本地游戏。
+// 实例页：真实的游戏实例列表（图标、分组、版本）；顶部「添加实例」「导入」与右下角启动固定在页面两端，
+// 只有中间实例列表在 ListView 内滚动；实例很多时按钮始终留在窗口内，实例很少时启动仍在右下角。
+// 单击选中、右下角启动（调用 instances.launchInstance(id)）、双击打开实例管理窗口；
+// 保留打开目录、删除与本地导入。管理/新建窗口由主窗口动态创建，这里用 Window.window 的
+// openInstanceWindow/openNewInstanceWindow 能力做软连接，测试或独立加载时可回退到信号。
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
-import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import "../dialogs"
 
-Kirigami.ScrollablePage {
+Kirigami.Page {
     id: page
     objectName: "page-instances"
-    title: "实例管理"
+    title: "实例"
+    // 页面内边距由 Page 的 contentItem 处理；ColumnLayout 填满内容区，顶部与底部操作不随列表滚动。
+    padding: Kirigami.Units.largeSpacing
 
     property var controller: (typeof instances !== "undefined" ? instances : null)
     property var appController: (typeof app !== "undefined" ? app : null)
+    property string actionMessage: ""
+    // 双击识别：选中会刷新模型并重建行委托，不能依赖委托内自身累计两次点击；
+    // 记录最近一次单击的实例与时间，短时间内再次单击同一实例即视为双击打开管理。
+    property string lastClickId: ""
+    property double lastClickTime: 0
+    // 独立加载/测试且主窗口未提供窗口管理时的回退信号。
+    signal newInstanceRequested()
+    signal instanceManageRequested(string instanceId)
+
+    readonly property string selectedId: page.controller && page.controller.currentInstanceId
+                                          ? page.controller.currentInstanceId : ""
+    // runningInstanceId 在启动准备阶段也会指向目标实例；以 launchState 区分准备中与运行中。
+    readonly property bool selectedRunning: page.controller && page.selectedId.length > 0
+                                            && page.controller.runningInstanceId === page.selectedId
+                                            && page.controller.launchState !== "preparing"
+    readonly property bool selectedPreparing: page.controller && page.selectedId.length > 0
+                                              && page.controller.launchState === "preparing"
+                                              && (page.controller.runningInstanceId === page.selectedId
+                                                  || page.controller.runningInstanceId === "")
+    readonly property bool launchBusy: page.selectedRunning || page.selectedPreparing
+    // 固定行高：ListView 只滚动自身视口，不把 contentHeight 回馈给页面布局（避免高度塌成 0）。
+    readonly property real instanceRowHeight: Kirigami.Units.gridUnit * 4.6
 
     function navigate(target) {
         if (page.appController && typeof page.appController.navigate === "function")
             page.appController.navigate(target)
     }
-
-    function readyColor(state) {
-        if (state === "ready") return Kirigami.Theme.positiveTextColor
-        if (state === "problem") return Kirigami.Theme.negativeTextColor
-        return Kirigami.Theme.neutralTextColor
-    }
-
-    // 导入对话框按需创建（首次打开才实例化，避免首帧构造整组文件选择/列表控件，降低启动耗时与空闲占用）。
-    function prepareImportDialog(dialog) {
-        if (dialog.controller) {
-            dialog.controller.reset()
-            if (page.controller) {
-                var source = page.controller.currentInstanceVersionDirectory
-                if (!source)
-                    source = page.controller.gamePath
-                if (source)
-                    dialog.controller.sourcePath = source
-            }
+    function requestNewInstance() {
+        page.actionMessage = ""
+        var host = Window.window
+        if (host && typeof host.openNewInstanceWindow === "function") {
+            host.openNewInstanceWindow("custom")
+            return
         }
+        page.newInstanceRequested()
+    }
+    function requestInstanceManage(instanceId) {
+        page.actionMessage = ""
+        if (!instanceId || instanceId.length === 0)
+            return
+        var host = Window.window
+        if (host && typeof host.openInstanceWindow === "function") {
+            host.openInstanceWindow(instanceId)
+            return
+        }
+        page.instanceManageRequested(instanceId)
+    }
+    function selectInstance(instanceId) {
+        page.actionMessage = ""
+        if (page.controller && instanceId && instanceId.length > 0)
+            page.controller.selectInstance(instanceId)
+    }
+    // 行单击：命中双击间隔内的同一实例则打开管理，否则选中。
+    function handleRowClick(instanceId) {
+        if (!instanceId || instanceId.length === 0)
+            return
+        var now = Date.now()
+        if (instanceId === page.lastClickId && now - page.lastClickTime < 450) {
+            page.lastClickId = ""
+            page.lastClickTime = 0
+            page.requestInstanceManage(instanceId)
+            return
+        }
+        page.lastClickId = instanceId
+        page.lastClickTime = now
+        page.selectInstance(instanceId)
     }
     function openImportDialog() {
-        if (importLoader.item) {
-            page.prepareImportDialog(importLoader.item)
-            importLoader.item.open()
-        } else {
-            importLoader.active = true
+        page.actionMessage = ""
+        importLoader.open()
+    }
+    function openSelectedFolder() {
+        page.actionMessage = ""
+        if (!page.controller || page.selectedId.length === 0)
+            return
+        if (!page.controller.openInstanceFolder(page.selectedId))
+            page.actionMessage = page.controller.actionError || "无法打开实例目录。"
+    }
+    function launchSelected() {
+        page.actionMessage = ""
+        if (!page.controller || page.selectedId.length === 0)
+            return
+        if (page.selectedRunning) {
+            if (typeof page.controller.stopInstance === "function")
+                page.controller.stopInstance(page.selectedId)
+            else
+                page.controller.cancelLaunch()
+            return
         }
+        if (page.selectedPreparing) {
+            if (typeof page.controller.stopInstance === "function")
+                page.controller.stopInstance(page.selectedId)
+            else
+                page.controller.cancelLaunch()
+            return
+        }
+        var ok = false
+        if (typeof page.controller.launchInstance === "function")
+            ok = page.controller.launchInstance(page.selectedId)
+        else
+            ok = page.controller.launch()
+        if (!ok)
+            page.actionMessage = page.controller.actionError || "无法启动游戏。"
+    }
+    function launchButtonText() {
+        if (page.selectedRunning) return "停止游戏"
+        if (page.selectedPreparing) return "取消启动"
+        return "启动游戏"
+    }
+    function openDeleteDialog() {
+        if (!page.controller || page.selectedId.length === 0)
+            return
+        deleteDialog.targetId = page.selectedId
+        deleteDialog.targetName = page.controller.currentInstanceName
+        deleteDialog.open()
     }
 
     // destructive 按钮：使用主题负向色（不写死颜色值），与普通按钮明显区分。
@@ -72,113 +160,218 @@ Kirigami.ScrollablePage {
         }
     }
 
+    // 页面内容：顶栏 + 中间列表（仅此处滚动）+ 底栏；ColumnLayout 直接填满 Page 内容区。
     ColumnLayout {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.leftMargin: Kirigami.Units.largeSpacing
-        anchors.rightMargin: Kirigami.Units.largeSpacing
+        anchors.fill: parent
         spacing: Kirigami.Units.largeSpacing
 
-        // ---- 实例列表 ----
-        Kirigami.AbstractCard {
+        // ---- 顶部固定操作：标题与「添加实例」「导入」 ----
+        RowLayout {
             Layout.fillWidth: true
-            contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.Heading {
+                Layout.fillWidth: true
+                level: 2
+                text: "游戏实例"
+                color: Kirigami.Theme.textColor
+            }
+            QQC2.Label {
+                objectName: "instancesCountLabel"
+                visible: page.controller ? page.controller.hasInstances : false
+                color: Kirigami.Theme.neutralTextColor
+                text: page.controller ? ("共 " + page.controller.instanceCount + " 个实例") : ""
+            }
+            QQC2.Button {
+                objectName: "addInstanceButton"
+                text: "添加实例"
+                highlighted: true
+                icon.name: "list-add"
+                onClicked: page.requestNewInstance()
+            }
+            QQC2.Button {
+                objectName: "importButton"
+                text: "导入"
+                icon.name: "document-import"
+                onClicked: page.openImportDialog()
+            }
+        }
+
+        // ---- 中间滚动区域：只有实例列表滚动；空态在同一区域居中显示，不参与页面滚动 ----
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+
+            // 空态：还没有实例时引导下载、添加或导入。
+            ColumnLayout {
+                objectName: "instancesEmptyState"
+                anchors.centerIn: parent
+                width: Math.min(parent.width, Kirigami.Units.gridUnit * 36)
                 spacing: Kirigami.Units.smallSpacing
-                RowLayout {
+                visible: page.controller ? !page.controller.hasInstances : true
+                Kirigami.Icon {
+                    Layout.alignment: Qt.AlignHCenter
+                    source: "package-x-generic"
+                    implicitWidth: Kirigami.Units.gridUnit * 3
+                    implicitHeight: Kirigami.Units.gridUnit * 3
+                }
+                QQC2.Label {
                     Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    color: Kirigami.Theme.textColor
+                    text: "还没有游戏实例"
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    color: Kirigami.Theme.neutralTextColor
+                    text: "添加实例可安装新版本或导入整合包；也可以导入本地已有的游戏目录/实验版压缩包。每个实例都有独立的存档、模组和配置。"
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
                     spacing: Kirigami.Units.smallSpacing
-                    Kirigami.Heading {
-                        Layout.fillWidth: true
-                        level: 2
-                        text: "游戏实例"
-                        color: Kirigami.Theme.textColor
+                    QQC2.Button {
+                        objectName: "emptyAddInstanceButton"
+                        text: "添加实例"
+                        highlighted: true
+                        icon.name: "list-add"
+                        onClicked: page.requestNewInstance()
                     }
                     QQC2.Button {
-                        objectName: "importButton"
+                        objectName: "emptyDownloadButton"
+                        text: "去下载版本"
+                        icon.name: "download"
+                        onClicked: page.navigate("download")
+                    }
+                    QQC2.Button {
+                        objectName: "emptyImportButton"
                         text: "导入本地游戏"
                         icon.name: "document-import"
                         onClicked: page.openImportDialog()
                     }
                 }
+            }
 
-                // 空态：还没有实例时引导去下载或导入。
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    visible: page.controller ? !page.controller.hasInstances : true
-                    Kirigami.Icon {
-                        Layout.alignment: Qt.AlignHCenter
-                        source: "package-x-generic"
-                        implicitWidth: Kirigami.Units.gridUnit * 3
-                        implicitHeight: Kirigami.Units.gridUnit * 3
-                    }
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
-                        color: Kirigami.Theme.textColor
-                        text: "还没有游戏实例"
-                    }
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
-                        color: Kirigami.Theme.neutralTextColor
-                        text: "先下载并安装一个游戏版本，或者导入本地已有的游戏目录/实验版压缩包；导入只复制选定的存档、模组和配置。"
-                    }
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: Kirigami.Units.smallSpacing
-                        QQC2.Button {
-                            objectName: "emptyDownloadButton"
-                            text: "去下载版本"
-                            highlighted: true
-                            icon.name: "download"
-                            onClicked: page.navigate("download")
-                        }
-                        QQC2.Button {
-                            objectName: "emptyImportButton"
-                            text: "导入本地游戏"
-                            icon.name: "document-import"
-                            onClicked: page.openImportDialog()
-                        }
-                    }
+            // 实例列表：图标、名称、分组、版本；单击选中，双击打开实例管理。
+            // ListView 填满中间可用高度并裁剪内容，只创建视口附近的委托；行高固定，不把内容高度回馈给页面布局。
+            ListView {
+                id: instancesList
+                objectName: "instancesList"
+                anchors.fill: parent
+                clip: true
+                visible: page.controller ? page.controller.hasInstances : false
+                spacing: Kirigami.Units.smallSpacing
+                boundsBehavior: Flickable.StopAtBounds
+                model: page.controller ? page.controller.model : null
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar {
+                    id: instancesScrollBar
+                    policy: QQC2.ScrollBar.AsNeeded
                 }
+                delegate: Rectangle {
+                    id: instanceRow
+                    required property string instanceId
+                    required property string name
+                    required property string gameVersion
+                    required property string loaderText
+                    required property string javaText
+                    required property string readyState
+                    required property string readyText
+                    required property int problemCount
+                    required property bool selected
+                    required property string groupName
+                    required property string instanceIcon
+                    width: ListView.view ? ListView.view.width : 0
+                    height: page.instanceRowHeight
+                    radius: Kirigami.Units.cornerRadius
+                    color: selected ? Kirigami.Theme.alternateBackgroundColor
+                                    : (rowHover.hovered ? Kirigami.Theme.alternateBackgroundColor
+                                                        : "transparent")
+                    border.width: selected ? 1 : 0
+                    border.color: Kirigami.Theme.highlightColor
 
-                ListView {
-                    id: instanceList
-                    objectName: "instancesList"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: contentHeight
-                    interactive: false
-                    spacing: Kirigami.Units.smallSpacing
-                    visible: page.controller ? page.controller.hasInstances : false
-                    model: page.controller ? page.controller.model : null
-                    delegate: Kirigami.AbstractCard {
-                        required property string instanceId
-                        required property string name
-                        required property string gameVersion
-                        required property string loaderText
-                        required property string javaText
-                        required property string readyState
-                        required property string readyText
-                        required property int problemCount
-                        required property bool selected
-                        width: ListView.view ? ListView.view.width : 0
-                        contentItem: ColumnLayout {
-                            spacing: Kirigami.Units.smallSpacing
+                    readonly property bool isRunning: page.controller && page.controller.runningInstanceId === instanceId
+                    HoverHandler { id: rowHover }
+                    // 单击选中、双击打开管理：用 MouseArea（双击事件比 TapHandler 更稳定地被测试与平台触发）。
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton
+                        onClicked: page.handleRowClick(instanceRow.instanceId)
+                        onDoubleClicked: {
+                            page.lastClickId = ""
+                            page.lastClickTime = 0
+                            page.requestInstanceManage(instanceRow.instanceId)
+                        }
+                    }
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: instanceRow.name
+                    Accessible.selected: instanceRow.selected
+                    Accessible.onPressAction: page.selectInstance(instanceRow.instanceId)
+
+                    RowLayout {
+                        id: rowColumn
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: Kirigami.Units.smallSpacing
+                        spacing: Kirigami.Units.smallSpacing
+                        Kirigami.Icon {
+                            objectName: "instanceIcon_" + instanceRow.instanceId
+                            source: instanceRow.instanceIcon.length > 0 ? instanceRow.instanceIcon : "applications-games"
+                            implicitWidth: Kirigami.Units.iconSizes.huge
+                            implicitHeight: Kirigami.Units.iconSizes.huge
+                            color: instanceRow.selected ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
+                                    objectName: "instanceName_" + instanceRow.instanceId
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     font.bold: true
                                     color: Kirigami.Theme.textColor
-                                    text: name
+                                    text: instanceRow.name
                                 }
                                 Rectangle {
-                                    visible: selected
+                                    objectName: "instanceGroup_" + instanceRow.instanceId
+                                    visible: instanceRow.groupName.length > 0
+                                    radius: Kirigami.Units.smallSpacing
+                                    color: Kirigami.Theme.backgroundColor
+                                    border.width: 1
+                                    border.color: Kirigami.Theme.alternateBackgroundColor
+                                    implicitWidth: groupLabel.implicitWidth + Kirigami.Units.largeSpacing
+                                    implicitHeight: groupLabel.implicitHeight + Kirigami.Units.smallSpacing
+                                    QQC2.Label {
+                                        id: groupLabel
+                                        objectName: "instanceGroupText_" + instanceRow.instanceId
+                                        anchors.centerIn: parent
+                                        text: instanceRow.groupName
+                                        font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
+                                        color: Kirigami.Theme.textColor
+                                    }
+                                }
+                                Rectangle {
+                                    objectName: "instanceRunning_" + instanceRow.instanceId
+                                    visible: instanceRow.isRunning
+                                    radius: Kirigami.Units.smallSpacing
+                                    color: Kirigami.Theme.positiveBackgroundColor
+                                    implicitWidth: runningRowLabel.implicitWidth + Kirigami.Units.largeSpacing
+                                    implicitHeight: runningRowLabel.implicitHeight + Kirigami.Units.smallSpacing
+                                    QQC2.Label {
+                                        id: runningRowLabel
+                                        anchors.centerIn: parent
+                                        text: "运行中"
+                                        font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
+                                        color: Kirigami.Theme.positiveTextColor
+                                    }
+                                }
+                                Rectangle {
+                                    visible: instanceRow.selected
                                     radius: Kirigami.Units.smallSpacing
                                     color: Kirigami.Theme.highlightColor
                                     implicitWidth: selectedLabel.implicitWidth + Kirigami.Units.largeSpacing
@@ -191,279 +384,109 @@ Kirigami.ScrollablePage {
                                         font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
                                     }
                                 }
-                                Rectangle {
-                                    radius: Kirigami.Units.smallSpacing
-                                    color: Kirigami.Theme.alternateBackgroundColor
-                                    border.width: 1
-                                    border.color: page.readyColor(readyState)
-                                    implicitWidth: readyLabel.implicitWidth + Kirigami.Units.largeSpacing
-                                    implicitHeight: readyLabel.implicitHeight + Kirigami.Units.smallSpacing
-                                    QQC2.Label {
-                                        id: readyLabel
-                                        anchors.centerIn: parent
-                                        text: readyText + (problemCount > 0 ? "（" + problemCount + " 项）" : "")
-                                        color: page.readyColor(readyState)
-                                        font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
-                                    }
-                                }
                             }
-                            RowLayout {
+                            QQC2.Label {
+                                objectName: "instanceVersion_" + instanceRow.instanceId
                                 Layout.fillWidth: true
-                                spacing: Kirigami.Units.smallSpacing
-                                QQC2.Label {
-                                    color: Kirigami.Theme.neutralTextColor
-                                    text: "Minecraft " + gameVersion + " · " + loaderText
-                                }
-                                Item { Layout.fillWidth: true }
-                                QQC2.Button {
-                                    objectName: "selectInstanceButton"
-                                    text: selected ? "已选中" : "选择"
-                                    enabled: !selected
-                                    onClicked: {
-                                        if (page.controller)
-                                            page.controller.selectInstance(instanceId)
-                                    }
-                                }
+                                wrapMode: Text.WordWrap
+                                color: Kirigami.Theme.neutralTextColor
+                                text: "Minecraft " + instanceRow.gameVersion
+                                      + (instanceRow.loaderText.length > 0 ? " · " + instanceRow.loaderText : "")
                             }
                             QQC2.Label {
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
+                                visible: text.length > 0
+                                font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
                                 color: Kirigami.Theme.neutralTextColor
-                                text: javaText
+                                text: instanceRow.javaText
                             }
+                        }
+                        QQC2.Button {
+                            objectName: "instanceManageButton_" + instanceRow.instanceId
+                            text: "管理"
+                            icon.name: "configure"
+                            onClicked: page.requestInstanceManage(instanceRow.instanceId)
                         }
                     }
                 }
             }
         }
 
-        // ---- 当前实例操作区 ----
-        Kirigami.AbstractCard {
+        // ---- 底部固定操作：打开目录、删除；右下角启动 ----
+        RowLayout {
             Layout.fillWidth: true
-            visible: page.controller ? page.controller.currentInstanceId.length > 0 : false
-            contentItem: ColumnLayout {
-                spacing: Kirigami.Units.smallSpacing
-                Kirigami.Heading {
-                    level: 3
-                    text: "当前实例操作"
-                    color: Kirigami.Theme.textColor
-                }
-                QQC2.Label {
-                    objectName: "currentInstanceTitle"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.textColor
-                    text: page.controller
-                          ? page.controller.currentInstanceName + " · Minecraft " + page.controller.currentInstanceGameVersion
-                            + " · " + page.controller.currentInstanceLoaderText
-                          : ""
-                }
-                QQC2.Label {
-                    objectName: "instancesCurrentJava"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.neutralTextColor
-                    text: page.controller ? page.controller.currentInstanceJavaText : ""
-                    QQC2.ToolTip.visible: currentJavaHover.hovered && text.length > 0
-                    QQC2.ToolTip.text: page.controller ? page.controller.currentInstanceJavaTip : ""
-                    HoverHandler { id: currentJavaHover }
-                }
-
-                QQC2.Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.neutralTextColor
-                    text: "启动使用该实例自己的存档、模组和配置；共享游戏文件与 Java 只读复用。"
-                }
-                QQC2.Label { text: "Java 路径（用于「指定此 Java」）" }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    QQC2.TextField {
-                        id: assignJavaField
-                        objectName: "assignJavaPathField"
-                        Layout.fillWidth: true
-                        placeholderText: "留空则跟随检查结果；可填 Java 可执行文件或安装目录"
-                        text: page.controller ? page.controller.javaPath : ""
-                        onTextEdited: {
-                            if (page.controller)
-                                page.controller.javaPath = text
-                        }
-                    }
-                    QQC2.Button {
-                        objectName: "assignJavaBrowseButton"
-                        text: "选择 Java"
-                        icon.name: "application-x-executable"
-                        onClicked: assignJavaDialog.open()
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    QQC2.Button {
-                        objectName: "launchInstanceButton"
-                        text: "启动"
-                        highlighted: true
-                        icon.name: "media-playback-start"
-                        onClicked: {
-                            if (!page.controller)
-                                return
-                            // 已就绪且可启动时直接发起启动，再回首页看阶段/日志；否则回首页查看检查状态。
-                            if (page.controller.canLaunch) {
-                                page.controller.launch()
-                                page.actionMessage = "已开始启动；阶段与日志见首页。"
-                            } else {
-                                page.actionMessage = "请先在首页完成检查并处理问题，再启动游戏。"
-                            }
-                            page.navigate("home")
-                        }
-                    }
-                    QQC2.Button {
-                        objectName: "assignJavaButton"
-                        text: "指定此 Java"
-                        icon.name: "applications-engineering"
-                        enabled: page.controller ? page.controller.canAssignJava : false
-                        onClicked: {
-                            if (page.controller)
-                                page.controller.assignJava()
-                        }
-                    }
-                    QQC2.Button {
-                        objectName: "followJavaButton"
-                        text: "跟随检查结果"
-                        icon.name: "view-refresh"
-                        enabled: page.controller ? page.controller.canFollowJava : false
-                        onClicked: {
-                            if (page.controller)
-                                page.controller.followCheckedJava()
-                        }
-                    }
-                    Item { Layout.fillWidth: true }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    QQC2.Button {
-                        objectName: "openFolderButton"
-                        text: "打开实例目录"
-                        icon.name: "folder-open"
-                        onClicked: {
-                            if (page.controller)
-                                page.controller.openInstanceFolder()
-                        }
-                    }
-                    Item { Layout.fillWidth: true }
-                    DangerButton {
-                        objectName: "deleteInstanceButton"
-                        text: "删除实例"
-                        onClicked: {
-                            if (!page.controller)
-                                return
-                            deleteDialog.targetId = page.controller.currentInstanceId
-                            deleteDialog.targetName = page.controller.currentInstanceName
-                            deleteDialog.open()
-                        }
-                    }
-                }
-
-                // 指定的 Java 不兼容时，控制器给出可用的兼容运行时；点一下只为当前实例指派。
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    visible: page.controller ? page.controller.compatibleJavaChoices.length > 0 : false
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: Kirigami.Theme.textColor
-                        text: "兼容的 Java 运行时（点击即只为当前实例指派）："
-                    }
-                    Repeater {
-                        model: page.controller ? page.controller.compatibleJavaChoices : []
-                        delegate: QQC2.Button {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            text: modelData.title
-                            icon.name: "applications-engineering"
-                            onClicked: {
-                                if (page.controller)
-                                    page.controller.assignJava(modelData.executable)
-                            }
-                        }
-                    }
-                }
-
-                QQC2.Label {
-                    objectName: "instancesActionMessage"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    visible: text.length > 0
-                    color: Kirigami.Theme.negativeTextColor
-                    text: page.controller ? page.controller.actionError : ""
-                }
-                QQC2.Label {
-                    objectName: "instancesStatusText"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.neutralTextColor
-                    text: page.controller ? page.controller.statusText : ""
-                }
+            spacing: Kirigami.Units.smallSpacing
+            QQC2.Button {
+                objectName: "openFolderButton"
+                text: "打开实例目录"
+                icon.name: "folder-open"
+                enabled: page.selectedId.length > 0
+                onClicked: page.openSelectedFolder()
+            }
+            DangerButton {
+                objectName: "deleteInstanceButton"
+                text: "删除实例"
+                enabled: page.selectedId.length > 0 && !page.selectedRunning
+                onClicked: page.openDeleteDialog()
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
+                color: Kirigami.Theme.neutralTextColor
+                text: "单击选中，双击或点「管理」打开实例管理窗口（设置、文件、世界、日志与导出）。"
+            }
+            QQC2.BusyIndicator {
+                running: page.selectedPreparing
+                visible: running
+                implicitWidth: Kirigami.Units.gridUnit
+                implicitHeight: Kirigami.Units.gridUnit
+            }
+            QQC2.Button {
+                objectName: "launchInstanceButton"
+                text: page.launchButtonText()
+                highlighted: true
+                icon.name: page.launchBusy ? "process-stop" : "media-playback-start"
+                enabled: page.selectedId.length > 0 && page.controller !== null
+                onClicked: page.launchSelected()
             }
         }
 
-        // ---- 新建实例 ----
-        Kirigami.AbstractCard {
+        QQC2.Label {
+            objectName: "instancesLaunchStatus"
             Layout.fillWidth: true
-            contentItem: ColumnLayout {
-                spacing: Kirigami.Units.smallSpacing
-                Kirigami.Heading {
-                    level: 3
-                    text: "新建实例"
-                    color: Kirigami.Theme.textColor
-                }
-                QQC2.Label {
-                    objectName: "createInstanceHint"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: page.controller && !page.controller.ready ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.neutralTextColor
-                    text: page.controller && page.controller.ready
-                          ? "基于当前已检查的版本：" + page.controller.reportSummary + "。实例只保存自己的存档、模组和配置，共享游戏文件与 Java。"
-                          : "请先在首页完成文件检查；未就绪时为当前版本新建实例需要先检查通过。"
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    QQC2.TextField {
-                        id: newInstanceNameField
-                        objectName: "newInstanceNameField"
-                        Layout.fillWidth: true
-                        placeholderText: "实例名称（留空则使用当前版本号）"
-                        enabled: page.controller ? page.controller.ready : false
-                        onAccepted: {
-                            if (page.controller && page.controller.ready) {
-                                if (page.controller.createInstance(text))
-                                    newInstanceNameField.text = ""
-                            }
-                        }
-                    }
-                    QQC2.Button {
-                        objectName: "createInstanceButton"
-                        text: "新建实例"
-                        highlighted: true
-                        icon.name: "list-add"
-                        enabled: page.controller ? page.controller.ready : false
-                        onClicked: {
-                            if (page.controller && page.controller.createInstance(newInstanceNameField.text))
-                                newInstanceNameField.text = ""
-                        }
-                    }
-                }
+            wrapMode: Text.WordWrap
+            visible: text.length > 0
+            color: page.controller && page.controller.launchState === "failed"
+                   ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+            text: {
+                if (!page.controller || page.selectedId.length === 0)
+                    return ""
+                var c = page.controller
+                if (c.launchState === "failed" && (c.runningInstanceId === page.selectedId || c.currentInstanceId === page.selectedId))
+                    return "启动失败：" + (c.launchFailureReason || c.actionError || "原因未知") + "；恢复建议：" + (c.launchSuggestion || "请到实例管理窗口查看日志。")
+                if (page.selectedPreparing || page.selectedRunning)
+                    return c.launchPhaseText || ""
+                return ""
+            }
+        }
+
+        QQC2.Label {
+            objectName: "instancesActionMessage"
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            visible: text.length > 0
+            color: Kirigami.Theme.negativeTextColor
+            text: {
+                if (page.actionMessage.length > 0)
+                    return page.actionMessage
+                return page.controller ? (page.controller.actionError || "") : ""
             }
         }
     }
 
-    // 删除确认：默认不删除，只有明确点「删除实例」才删除；确认框使用 destructive 样式。
+    // 删除确认：默认不删除，只有明确点「删除实例」才删除。
     QQC2.Dialog {
         id: deleteDialog
         objectName: "deleteInstanceDialog"
@@ -505,42 +528,19 @@ Kirigami.ScrollablePage {
                 objectName: "confirmDeleteButton"
                 text: "删除实例"
                 onClicked: {
-                    if (page.controller && deleteDialog.targetId.length > 0)
-                        page.controller.deleteInstance(deleteDialog.targetId)
+                    if (page.controller && deleteDialog.targetId.length > 0) {
+                        if (!page.controller.deleteInstance(deleteDialog.targetId))
+                            page.actionMessage = page.controller.actionError || "删除实例失败。"
+                    }
                     deleteDialog.close()
                 }
             }
         }
     }
 
-    FileDialog {
-        id: assignJavaDialog
-        title: "选择 Java 可执行文件"
-        nameFilters: ["Java 可执行文件 (*)", "所有文件 (*)"]
-        onAccepted: {
-            if (!page.controller)
-                return
-            page.controller.javaPath = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
-        }
-    }
-
-    Connections {
-        target: page.controller
-        function onJavaPathChanged() {
-            if (page.controller && assignJavaField.text !== page.controller.javaPath)
-                assignJavaField.text = page.controller.javaPath
-        }
-    }
-
-    property string actionMessage: ""
-    Loader {
+    // 本地导入（目录/实验版压缩包）：与首页共用同一个对话框。
+    ImportDialogLoader {
         id: importLoader
-        objectName: "importDialogLoader"
-        active: false
-        source: "../dialogs/ImportDialog.qml"
-        onLoaded: {
-            page.prepareImportDialog(item)
-            item.open()
-        }
+        instancesController: page.controller
     }
 }

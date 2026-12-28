@@ -11,6 +11,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QThreadPool>
@@ -68,14 +69,15 @@ QString instanceLoaderText(const GameInstance &instance)
     QString error;
     if (!mcmeta::resolveVersion(instance.versionDirectory, &layered, &error))
         return QStringLiteral("未知");
+    // 加载器标签：有加载器版本才显示「加载器 版本」，原版（无加载器层）显示「原版」。
     if (layered.loaderVersion.isEmpty())
-        return layered.loaderName + ' ' + layered.loaderVersion;
-    return QStringLiteral("原版");
+        return QStringLiteral("原版");
+    return (layered.loaderName + ' ' + layered.loaderVersion).trimmed();
 }
 
 // 实例的 Java 说明：指定的运行时优先，否则跟随本轮检查结果并显示上次使用的运行时。
 // 规则与经典 Home::refreshInstanceJava 一致；tip 给出要求、目录与选择依据。
-QString describeInstanceJava(const GameInstance &chosen, QString *tip)
+QString describeInstanceJava(const GameInstance &chosen, const EffectiveChecks &checks, QString *tip)
 {
     JavaRequirement requirement;
     QString error;
@@ -90,7 +92,15 @@ QString describeInstanceJava(const GameInstance &chosen, QString *tip)
     if (chosen.hasJavaChoice()) {
         lines << QStringLiteral("指定的运行时：%1").arg(nativePath(chosen.javaChoice));
         if (known) {
-            const auto verification = verifyJavaRuntime(chosen.javaChoice, requirement);
+            auto verification = verifyJavaRuntime(chosen.javaChoice, requirement);
+            // 关闭 Java 版本兼容性验证时只跳过版本不符，架构与可执行文件仍必须有效。
+            const bool versionSkipped = !checks.verifyJava
+                && verification.problem == JavaProblem::VersionMismatch;
+            if (versionSkipped) {
+                verification.ok = true;
+                verification.problem = JavaProblem::None;
+                lines << QStringLiteral("已按设置跳过 Java 版本兼容性校验");
+            }
             text = verification.ok
                 ? QStringLiteral("实例 Java：%1 · 已指定").arg(describeJavaRuntime(verification.runtime))
                 : QStringLiteral("实例 Java：指定的运行时不可用——%1").arg(verification.message);
@@ -109,6 +119,60 @@ QString describeInstanceJava(const GameInstance &chosen, QString *tip)
     }
     if (tip) *tip = lines.join('\n');
     return text;
+}
+
+bool samePath(const QString &a, const QString &b)
+{
+    const auto left = QDir::fromNativeSeparators(a.trimmed());
+    const auto right = QDir::fromNativeSeparators(b.trimmed());
+    if (left.size() == 0 || right.size() == 0) return left == right;
+    const QFileInfo leftInfo(left), rightInfo(right);
+    const auto leftCanonical = leftInfo.canonicalFilePath();
+    const auto rightCanonical = rightInfo.canonicalFilePath();
+    if (leftCanonical.size() > 0 && rightCanonical.size() > 0) return leftCanonical == rightCanonical;
+    return leftInfo.absoluteFilePath() == rightInfo.absoluteFilePath();
+}
+
+// 把「Java 目录」与「java 可执行文件」统一成可执行文件路径再比较：
+// check 报告的 javaExecutable 是可执行文件，而设置里的 Java 路径可能是运行时目录。
+QString normalizeJavaPath(const QString &path)
+{
+    const auto raw = QDir::fromNativeSeparators(path.trimmed());
+    if (raw.size() == 0) return {};
+    const QFileInfo info(raw);
+    if (info.isDir()) {
+        QString executable = info.absoluteFilePath() + QStringLiteral("/bin/java");
+#ifdef Q_OS_WIN
+        executable += QStringLiteral(".exe");
+#endif
+        return executable;
+    }
+    return info.absoluteFilePath();
+}
+
+bool sameJavaPath(const QString &a, const QString &b)
+{
+    return samePath(normalizeJavaPath(a), normalizeJavaPath(b));
+}
+
+bool boolFromVariant(const QVariant &value, bool fallback)
+{
+    if (!value.isValid()) return fallback;
+    if (value.typeId() == QMetaType::Bool) return value.toBool();
+    if (value.typeId() == QMetaType::Int || value.typeId() == QMetaType::LongLong
+        || value.typeId() == QMetaType::UInt || value.typeId() == QMetaType::Double)
+        return value.toInt() != 0;
+    if (value.typeId() == QMetaType::QString) {
+        const auto text = value.toString().trimmed().toLower();
+        if (text == QStringLiteral("false") || text == QStringLiteral("0")
+            || text == QStringLiteral("no") || text == QStringLiteral("off"))
+            return false;
+        if (text == QStringLiteral("true") || text == QStringLiteral("1")
+            || text == QStringLiteral("yes") || text == QStringLiteral("on"))
+            return true;
+        return fallback;
+    }
+    return value.toBool();
 }
 
 QString defaultInstanceName(const Readiness &report)
@@ -146,6 +210,8 @@ QVariant InstancesModel::data(const QModelIndex &index, int role) const
     case DirectoryRole: return row.instance.directory;
     case VersionDirectoryRole: return row.instance.versionDirectory;
     case HasJavaChoiceRole: return row.instance.hasJavaChoice();
+    case GroupNameRole: return row.instance.group;
+    case InstanceIconRole: return row.instance.icon;
     default: return {};
     }
 }
@@ -157,14 +223,48 @@ QHash<int, QByteArray> InstancesModel::roleNames() const
              {JavaTipRole, "javaTip"}, {ReadyStateRole, "readyState"},
              {ReadyTextRole, "readyText"}, {ProblemCountRole, "problemCount"},
              {SelectedRole, "selected"}, {DirectoryRole, "directory"},
-             {VersionDirectoryRole, "versionDirectory"}, {HasJavaChoiceRole, "hasJavaChoice"} };
+             {VersionDirectoryRole, "versionDirectory"}, {HasJavaChoiceRole, "hasJavaChoice"},
+             {GroupNameRole, "groupName"}, {InstanceIconRole, "instanceIcon"} };
 }
 
 void InstancesModel::setRows(const QList<InstanceView> &rows)
 {
-    beginResetModel();
+    // 只有实例集合或 ID 顺序真正变化（新建、删除、重排）时才重置模型；
+    // 同一 ID 序列只更新变化的行与角色，避免点击后 delegate 及点击对象被销毁。
+    bool sameIdSequence = rows.size() == m_rows.size();
+    for (int row = 0; sameIdSequence && row < rows.size(); ++row)
+        sameIdSequence = rows.at(row).instance.id == m_rows.at(row).instance.id;
+    if (!sameIdSequence) {
+        beginResetModel();
+        m_rows = rows;
+        endResetModel();
+        return;
+    }
+    QVector<QVector<int>> roleChanges(rows.size());
+    for (int row = 0; row < rows.size(); ++row) {
+        const auto &before = m_rows.at(row);
+        const auto &after = rows.at(row);
+        auto &roles = roleChanges[row];
+        if (before.instance.name != after.instance.name) roles << NameRole;
+        if (before.instance.gameVersion != after.instance.gameVersion) roles << GameVersionRole;
+        if (before.loaderText != after.loaderText) roles << LoaderTextRole;
+        if (before.javaText != after.javaText) roles << JavaTextRole;
+        if (before.javaTip != after.javaTip) roles << JavaTipRole;
+        if (before.readyState != after.readyState) roles << ReadyStateRole;
+        if (before.readyText != after.readyText) roles << ReadyTextRole;
+        if (before.problemCount != after.problemCount) roles << ProblemCountRole;
+        if (before.selected != after.selected) roles << SelectedRole;
+        if (before.instance.directory != after.instance.directory) roles << DirectoryRole;
+        if (before.instance.versionDirectory != after.instance.versionDirectory) roles << VersionDirectoryRole;
+        if (before.instance.hasJavaChoice() != after.instance.hasJavaChoice()) roles << HasJavaChoiceRole;
+        if (before.instance.group != after.instance.group) roles << GroupNameRole;
+        if (before.instance.icon != after.instance.icon) roles << InstanceIconRole;
+    }
     m_rows = rows;
-    endResetModel();
+    for (int row = 0; row < rows.size(); ++row) {
+        if (!roleChanges.at(row).isEmpty())
+            emit dataChanged(index(row), index(row), roleChanges.at(row));
+    }
 }
 
 // ---- InstancesController ----
@@ -212,6 +312,19 @@ InstancesController::InstancesController(const InstancesControllerOptions &optio
             &InstancesController::versionRefreshFinished);
     connect(m_launcher.get(), &GameLauncher::phaseChanged, this, &InstancesController::showPhase);
 
+    // 全局检查开关（checks.json）变化时立即重新核对：无需依赖首页手动检查入口。
+    m_globalChecks = loadGlobalChecks();
+    m_checksWatcher = new QFileSystemWatcher(this);
+    connect(m_checksWatcher, &QFileSystemWatcher::fileChanged, this, [this] {
+        watchChecksFile();
+        revalidateCheckSettings();
+    });
+    connect(m_checksWatcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+        watchChecksFile();
+        revalidateCheckSettings();
+    });
+    watchChecksFile();
+
     refresh();
 }
 
@@ -219,6 +332,7 @@ InstancesController::~InstancesController()
 {
     m_destroying = true;
     // 析构期间不再接收启动阶段或后台准备的回调；先断开再取消，避免写入正在销毁的成员。
+    if (m_checksWatcher) m_checksWatcher->disconnect(this);
     disconnect(m_launcher.get(), nullptr, this, nullptr);
     disconnect(&m_watcher, nullptr, this, nullptr);
     disconnect(&m_launchWatcher, nullptr, this, nullptr);
@@ -237,6 +351,11 @@ InstancesController::~InstancesController()
 void InstancesController::setReadinessCheck(ReadinessCheck check)
 {
     m_readinessCheck = std::move(check);
+}
+
+void InstancesController::setOptionsReadinessCheck(OptionsReadinessCheck check)
+{
+    m_optionsReadinessCheck = std::move(check);
 }
 
 void InstancesController::setReportHandler(std::function<void(const Readiness &)> handler)
@@ -557,8 +676,6 @@ QList<InstanceView> InstancesController::buildRows() const
 {
     QList<InstanceView> rows;
     const auto selectedId = m_store.selected().id;
-    const auto reportVersionDirectory = m_report.versionDirectory;
-    const bool reportValid = !reportVersionDirectory.isEmpty();
     const auto gameAbs = m_gamePath.trimmed().isEmpty()
         ? QString()
         : QFileInfo(QDir::fromNativeSeparators(m_gamePath.trimmed())).absoluteFilePath();
@@ -567,18 +684,22 @@ QList<InstanceView> InstancesController::buildRows() const
         view.instance = item;
         view.selected = !selectedId.isEmpty() && item.id == selectedId;
         view.loaderText = instanceLoaderText(item);
-        view.javaText = describeInstanceJava(item, &view.javaTip);
-        const bool matchReport = reportValid && item.versionDirectory == reportVersionDirectory;
-        const bool currentVersion = matchReport
-            || (!gameAbs.isEmpty()
-                && (gameAbs == item.versionDirectory || (reportValid && gameAbs == reportVersionDirectory)));
+        const auto checks = effectiveChecksFor(item);
+        view.javaText = describeInstanceJava(item, checks, &view.javaTip);
+        // 报告按「版本 + 有效检查开关 + 启动用 Java」对应实例：同版多实例不会互相串用就绪状态。
+        const bool matchReport = reportMatchesInstance(item);
+        const bool checkingThis = m_checking
+            && (m_checkInstanceId.size() > 0 ? item.id == m_checkInstanceId
+                : (m_checkVersionDirectory.size() > 0 ? item.versionDirectory == m_checkVersionDirectory
+                   : (!gameAbs.isEmpty() && gameAbs == item.versionDirectory)));
         view.problemCount = matchReport ? m_report.issues.size() : 0;
-        if (m_checking && currentVersion) {
+        if (checkingThis) {
             view.readyState = QStringLiteral("checking");
             view.readyText = QStringLiteral("检查中");
         } else if (matchReport) {
-            view.readyState = m_report.ready() ? QStringLiteral("ready") : QStringLiteral("problem");
-            view.readyText = m_report.ready() ? QStringLiteral("就绪") : QStringLiteral("需处理");
+            const bool ready = m_report.issues.isEmpty() && m_report.version.size() > 0;
+            view.readyState = ready ? QStringLiteral("ready") : QStringLiteral("problem");
+            view.readyText = ready ? QStringLiteral("就绪") : QStringLiteral("需处理");
         } else {
             view.readyState = QStringLiteral("unchecked");
             view.readyText = QStringLiteral("待检查");
@@ -602,7 +723,7 @@ void InstancesController::refreshInstanceJava(bool clearChoices)
         return;
     }
     QString tip;
-    m_currentJavaText = describeInstanceJava(chosen, &tip);
+    m_currentJavaText = describeInstanceJava(chosen, effectiveChecksFor(chosen), &tip);
     m_currentJavaTip = tip;
     m_currentHasJavaChoice = chosen.hasJavaChoice();
     m_canFollowJava = chosen.hasJavaChoice();
@@ -610,10 +731,145 @@ void InstancesController::refreshInstanceJava(bool clearChoices)
     emit currentInstanceChanged();
 }
 
+// ---- 有效检查设置与报告适用性 ----
+
+EffectiveChecks InstancesController::effectiveChecksFor(const GameInstance &item) const
+{
+    return effectiveChecks(item.useGlobalChecks, item.verifyGame, item.verifyJava, m_globalChecks);
+}
+
+EffectiveChecks InstancesController::globalChecksEffective() const
+{
+    return EffectiveChecks{m_globalChecks.verifyGame, m_globalChecks.verifyJava};
+}
+
+QString InstancesController::launchJavaFor(const GameInstance &item) const
+{
+    // 与启动一致：实例指定的运行时优先；否则用实例上次可用运行时；否则当前 Java 字段/自动检测。
+    if (item.hasJavaChoice()) return QDir::fromNativeSeparators(item.javaChoice);
+    if (QFileInfo(item.javaExecutable).isFile()) return QDir::fromNativeSeparators(item.javaExecutable);
+    return effectiveJavaPath();
+}
+
+bool InstancesController::reportMatchesInstance(const GameInstance &item) const
+{
+    if (m_report.versionDirectory.size() == 0) return false;
+    const QFileInfo itemVersion(item.versionDirectory), reportVersion(m_report.versionDirectory);
+    if (itemVersion.absoluteFilePath() != reportVersion.absoluteFilePath()) return false;
+    // 同版多实例不能串：只有有效检查开关与启动用 Java 都与报告一致时，结果才算这个实例的。
+    if (effectiveChecksFor(item) != m_reportOptions) return false;
+    return sameJavaPath(launchJavaFor(item), m_reportJavaPath);
+}
+
+bool InstancesController::reportMatchesUnbound() const
+{
+    if (m_report.versionDirectory.size() == 0) return false;
+    const auto game = m_gamePath.trimmed();
+    if (game.size() == 0) return false;
+    const QFileInfo gameInfo(QDir::fromNativeSeparators(game)), reportVersion(m_report.versionDirectory);
+    if (gameInfo.absoluteFilePath() != reportVersion.absoluteFilePath()) return false;
+    if (globalChecksEffective() != m_reportOptions) return false;
+    return sameJavaPath(effectiveJavaPath(), m_reportJavaPath);
+}
+
+bool InstancesController::reportFresh() const
+{
+    if (m_report.versionDirectory.size() == 0) return false;
+    const auto selected = m_store.selected();
+    if (selected.isValid()) return reportMatchesInstance(selected);
+    return reportMatchesUnbound();
+}
+
+bool InstancesController::launchTargetIsCurrent(const GameInstance &item) const
+{
+    const auto selected = m_store.selected();
+    if (selected.isValid()) return selected.id == item.id;
+    const auto game = m_gamePath.trimmed();
+    if (game.size() == 0) return false;
+    return QFileInfo(QDir::fromNativeSeparators(game)).absoluteFilePath()
+        == QFileInfo(item.versionDirectory).absoluteFilePath();
+}
+
+void InstancesController::reloadGlobalChecks()
+{
+    m_globalChecks = loadGlobalChecks();
+    watchChecksFile();
+}
+
+void InstancesController::watchChecksFile()
+{
+    if (!m_checksWatcher || m_destroying) return;
+    const auto file = globalChecksPath();
+    const QFileInfo info(file);
+    const auto dir = info.absolutePath();
+    if (QFileInfo::exists(file) && !m_checksWatcher->files().contains(file))
+        m_checksWatcher->addPath(file);
+    if (QDir(dir).exists() && !m_checksWatcher->directories().contains(dir))
+        m_checksWatcher->addPath(dir);
+}
+
+void InstancesController::invalidateStaleReport()
+{
+    if (m_report.versionDirectory.size() == 0 && m_report.version.size() == 0
+        && m_report.issues.size() == 0)
+        return;
+    m_store.load();
+    if (reportFresh()) return;
+    resetReport();
+    m_badgeText = QStringLiteral("等待检查");
+    m_badgeLevel = 0;
+    m_statusText = QStringLiteral("检查设置或实例 Java 已变化，原检查结果已失效；"
+                                  "请重新检查，或直接启动实例（启动时会按新设置检查）。");
+    emit statusChanged();
+    emit launchAvailabilityChanged();
+}
+
+void InstancesController::revalidateCheckSettings()
+{
+    if (m_destroying) return;
+    reloadGlobalChecks();
+    // 旧 launch() 依赖当时检查报告：检查设置变化使报告失效时同样取消准备。
+    if (m_launchPreparing && !m_launchDirect && m_runningInstanceId.size() > 0) {
+        m_store.load();
+        const auto target = m_store.instance(m_runningInstanceId);
+        if (!target.isValid() || !reportMatchesInstance(target))
+            cancelPendingLaunch(QStringLiteral("检查设置已变化，已取消刚才的启动准备。"));
+    }
+    // 正在进行的直接启动准备：目标设置或 Java 变化时取消，绝不用失效的检查/准备结果启动。
+    if (m_launchPreparing && m_launchDirect && m_runningInstanceId.size() > 0) {
+        m_store.load();
+        const auto target = m_store.instance(m_runningInstanceId);
+        bool changed = !target.isValid();
+        if (!changed) {
+            changed = effectiveChecksFor(target) != m_launchCheckOptions
+                || !sameJavaPath(launchJavaFor(target), m_launchCheckJava);
+        }
+        if (changed)
+            cancelPendingLaunch(QStringLiteral("检查设置或实例 Java 已变化，已取消刚才的启动准备。"));
+    }
+    // 正在进行的检查：上下文或开关变化时取消；迟到结果同样会被 showReport 丢弃。
+    if (m_checking) {
+        m_store.load();
+        bool changed = false;
+        if (m_checkInstanceId.size() > 0) {
+            const auto target = m_store.instance(m_checkInstanceId);
+            changed = !target.isValid() || effectiveChecksFor(target) != m_checkOptions
+                || !sameJavaPath(launchJavaFor(target), m_checkJavaPath);
+        } else {
+            changed = globalChecksEffective() != m_checkOptions
+                || !sameJavaPath(effectiveJavaPath(), m_checkJavaPath);
+        }
+        if (changed) cancelCheck();
+    }
+    invalidateStaleReport();
+}
+
 // ---- 刷新与检查 ----
 
 void InstancesController::refresh()
 {
+    reloadGlobalChecks();
+    watchChecksFile();
     m_store.load();
     reloadWindowPreference();
     refreshIdentity();
@@ -676,9 +932,13 @@ void InstancesController::selectInstanceForVersion(const QString &versionDirecto
 
 void InstancesController::noteSelectionChange(const QString &launchCancelReason)
 {
-    cancelPendingLaunch(launchCancelReason.isEmpty()
-                            ? launchCancelReason
-                            : QStringLiteral("选择或身份已变化，已取消刚才的启动准备。"));
+    // 旧 launch() 依赖当前选择，选择变化必须取消准备；launchInstance(id) 以 id 固定目标，
+    // 改选其他实例不能取消它，也不能把它的结果算到新选择的实例上（由 id 与设置复核保证）。
+    if (!m_launchDirect) {
+        cancelPendingLaunch(launchCancelReason.isEmpty()
+                                ? launchCancelReason
+                                : QStringLiteral("选择或身份已变化，已取消刚才的启动准备。"));
+    }
     ++m_selectionEpoch;
     m_restorePending = false;
     resetReport();
@@ -697,6 +957,8 @@ void InstancesController::noteSelectionChange(const QString &launchCancelReason)
 void InstancesController::resetReport()
 {
     m_report = Readiness{};
+    m_reportOptions = EffectiveChecks{};
+    m_reportJavaPath.clear();
     m_issues.clear();
     m_failureReport.clear();
     m_versionChoices.clear();
@@ -745,11 +1007,19 @@ void InstancesController::startCheck()
         return;
     }
     cancelPendingLaunch(QStringLiteral("开始检查前已取消刚才的启动准备。"));
-    if (m_gamePath.trimmed().isEmpty()) {
+    reloadGlobalChecks();
+    m_store.load();
+    const auto gamePath = m_gamePath.trimmed();
+    if (gamePath.isEmpty()) {
         setStatus(QStringLiteral("请先选择游戏目录。"));
         return;
     }
-    if (effectiveJavaPath().isEmpty()) {
+    const auto selected = m_store.selected();
+    const bool bound = selected.isValid()
+        && QFileInfo(selected.versionDirectory).absoluteFilePath()
+            == QFileInfo(QDir::fromNativeSeparators(gamePath)).absoluteFilePath();
+    const auto checkJava = bound ? launchJavaFor(selected) : effectiveJavaPath();
+    if (checkJava.isEmpty()) {
         setStatus(QStringLiteral("请先选择 Java 运行时。"));
         return;
     }
@@ -767,12 +1037,25 @@ void InstancesController::startCheck()
 
 void InstancesController::beginCheck(bool automatic)
 {
+    reloadGlobalChecks();
+    m_store.load();
     const auto gamePath = m_gamePath.trimmed();
-    const auto javaPath = effectiveJavaPath();
-    if (gamePath.isEmpty() || javaPath.isEmpty()) {
+    const auto selected = m_store.selected();
+    const auto gameAbs = gamePath.size() == 0
+        ? QString()
+        : QFileInfo(QDir::fromNativeSeparators(gamePath)).absoluteFilePath();
+    const bool bound = selected.isValid() && gameAbs.size() > 0
+        && QFileInfo(selected.versionDirectory).absoluteFilePath() == gameAbs;
+    // 绑定当前实例时使用它的有效检查开关与启动用 Java；否则只看全局开关与当前 Java 字段。
+    const auto javaPath = bound ? launchJavaFor(selected) : effectiveJavaPath();
+    if (gamePath.size() == 0 || javaPath.size() == 0) {
         if (automatic) setStatus(QStringLiteral("请先选择游戏目录和 Java 运行时。"));
         return;
     }
+    m_checkInstanceId = bound ? selected.id : QString();
+    m_checkVersionDirectory = gameAbs;
+    m_checkOptions = bound ? effectiveChecksFor(selected) : globalChecksEffective();
+    m_checkJavaPath = javaPath;
     m_automaticCheck = automatic;
     m_checkEpoch = m_selectionEpoch;
     m_checking = true;
@@ -790,8 +1073,13 @@ void InstancesController::beginCheck(bool automatic)
     registerTask(QStringLiteral("readiness"), QStringLiteral("readiness"), QStringLiteral("就绪检查"), [this] {
         cancelCheck();
     });
-    m_watcher.setFuture(m_readinessCheck ? m_readinessCheck(gamePath, javaPath)
-                                         : checkLocalGame(gamePath, javaPath));
+    const ReadinessOptions readinessOptions{m_checkOptions.verifyGame, m_checkOptions.verifyJava};
+    if (m_optionsReadinessCheck)
+        m_watcher.setFuture(m_optionsReadinessCheck(gamePath, javaPath, readinessOptions));
+    else if (m_readinessCheck)
+        m_watcher.setFuture(m_readinessCheck(gamePath, javaPath));
+    else
+        m_watcher.setFuture(checkLocalGame(gamePath, javaPath, RuntimeEnvironment::detected(), readinessOptions));
 }
 
 void InstancesController::cancelCheck()
@@ -832,6 +1120,28 @@ void InstancesController::showReport()
     }
     resetReport();
     const auto result = m_watcher.result();
+    // 检查期间有效开关、实例 Java 或上下文变化：结果作废，不覆盖报告，也不允许随后误启动。
+    {
+        m_store.load();
+        bool stillValid = true;
+        if (m_checkInstanceId.size() > 0) {
+            const auto target = m_store.instance(m_checkInstanceId);
+            stillValid = target.isValid() && effectiveChecksFor(target) == m_checkOptions
+                && sameJavaPath(launchJavaFor(target), m_checkJavaPath);
+        } else {
+            stillValid = globalChecksEffective() == m_checkOptions
+                && sameJavaPath(effectiveJavaPath(), m_checkJavaPath);
+        }
+        if (!stillValid) {
+            m_statusText = QStringLiteral("检查设置或实例 Java 已变化，本次检查结果未采用；"
+                                          "请重新检查或直接启动实例。");
+            emit statusChanged();
+            emit reportChanged();
+            emit diagnosticsChanged();
+            emit launchAvailabilityChanged();
+            return;
+        }
+    }
     m_reportNotes = result.notes;
     if (!result.versionChoices.isEmpty()) {
         // 目录里有多个版本：不擅自选一个，交给玩家明确选择后重新检查。
@@ -849,6 +1159,9 @@ void InstancesController::showReport()
         return;
     }
     m_report = result;
+    m_reportOptions = m_checkOptions;
+    m_reportJavaPath = result.javaExecutable.size() > 0 ? result.javaExecutable
+                                                        : normalizeJavaPath(m_checkJavaPath);
     if (result.ready() && !result.javaExecutable.isEmpty()) m_lastCheckedJava = result.javaExecutable;
     m_launchSuppressed = false;
     if (result.ready()) selectInstanceForVersion(result.versionDirectory);
@@ -930,7 +1243,9 @@ bool InstancesController::selectInstance(const QString &id)
     }
     setActionError(QString());
     m_launchSuppressed = false;
-    cancelPendingLaunch(QStringLiteral("已切换实例，已取消刚才的启动准备。"));
+    // 旧 launch() 依赖当前选择：切换实例必须取消；直接按 id 启动不受选择切换影响。
+    if (!m_launchDirect)
+        cancelPendingLaunch(QStringLiteral("已切换实例，已取消刚才的启动准备。"));
     const auto gameAbs = m_gamePath.trimmed().isEmpty()
         ? QString()
         : QFileInfo(QDir::fromNativeSeparators(m_gamePath.trimmed())).absoluteFilePath();
@@ -987,6 +1302,11 @@ bool InstancesController::deleteInstance(const QString &id)
     const auto target = m_store.instance(id);
     if (!target.isValid()) {
         failAction(QStringLiteral("没有保存过这个游戏实例"));
+        return false;
+    }
+    if (id == m_runningInstanceId && (m_launchPreparing || running())) {
+        // 运行或启动准备中的实例不能删除：避免删掉正在使用的目录导致存档/进程异常。
+        failAction(QStringLiteral("实例正在启动或运行，请先停止它后再删除。"));
         return false;
     }
     QString error;
@@ -1053,7 +1373,13 @@ bool InstancesController::assignJava(const QString &path)
         refreshInstanceJava();
         return false;
     }
-    const auto verification = verifyJavaRuntime(target, requirement);
+    auto verification = verifyJavaRuntime(target, requirement);
+    // 关闭 Java 版本兼容性验证时跳过版本不符；架构/可执行文件问题仍阻止指定。
+    if (!effectiveChecksFor(chosen).verifyJava
+        && verification.problem == JavaProblem::VersionMismatch) {
+        verification.ok = true;
+        verification.problem = JavaProblem::None;
+    }
     if (!verification.ok) {
         const auto choices = compatibleChoicesFor(chosen, requirement);
         m_javaChoices = choiceList(choices);
@@ -1092,6 +1418,8 @@ bool InstancesController::assignJava(const QString &path)
     restoreBadge();
     refreshModel();
     refreshInstanceJava();
+    // Java 指定变化后，旧检查报告若不再适用于这个实例就立即失效（直接启动会按新设置重查）。
+    invalidateStaleReport();
     QString message = QStringLiteral("已为实例 %1 指定 %2；只影响该实例，"
                                   "其他实例与系统默认 Java 保持不变。")
                           .arg(chosen.name, describeJavaRuntime(verification.runtime));
@@ -1130,6 +1458,7 @@ bool InstancesController::followCheckedJava()
     restoreBadge();
     refreshModel();
     refreshInstanceJava();
+    invalidateStaleReport();
     setStatus(QStringLiteral("实例 %1 已改回跟随检查结果；其他实例与系统默认 Java 保持不变。").arg(chosen.name));
     emit instancesChanged();
     emit currentInstanceChanged();
@@ -1159,6 +1488,7 @@ bool InstancesController::openInstanceFolder(const QString &id)
 bool InstancesController::ensureInstance(QString *error)
 {
     m_store.load();
+    if (!m_store.storageAvailable(error)) return false;
     const auto current = m_store.selected();
     if (current.isValid()) {
         // 选中的实例属于另一个游戏版本：说明原因，由玩家重新选择或新建实例，不静默替换。
@@ -1180,7 +1510,7 @@ bool InstancesController::ensureInstance(QString *error)
     // 当前游戏版本还没有实例：沿用工单 02 的行为，用检查结果自动建立默认实例。
     QString createError;
     const auto created = m_store.create(
-        {m_report.versionDirectory, instanceNameForReport(), m_report.javaExecutable}, &createError);
+        {m_report.versionDirectory, instanceNameForReport(), m_report.javaExecutable, {}, {}}, &createError);
     if (!created.isValid()) {
         if (error)
             *error = createError.isEmpty() ? QStringLiteral("无法准备游戏实例") : createError;
@@ -1195,7 +1525,8 @@ bool InstancesController::ensureInstance(QString *error)
 
 void InstancesController::failLaunchBeforeStart(const QString &title, const QString &reason,
                                                 const QString &suggestion, const QStringList &report,
-                                                const QString &badge, int badgeLevel)
+                                                const QString &badge, int badgeLevel,
+                                                bool affectsSelection)
 {
     m_launchPreparing = false;
     m_launchCancel.reset();
@@ -1206,21 +1537,27 @@ void InstancesController::failLaunchBeforeStart(const QString &title, const QStr
     m_launchSuggestion = suggestion;
     m_launchLogExcerpt.clear();
     m_failureReport = report;
-    m_issues = report;
-    m_badgeText = badge;
-    m_badgeLevel = badgeLevel;
-    m_statusText = reason.section('\n', 0, 0);
+    // 直接启动非当前选中的实例时，不把它的失败报告写进当前实例的检查状态（避免串台）。
+    if (affectsSelection) {
+        m_issues = report;
+        m_badgeText = badge;
+        m_badgeLevel = badgeLevel;
+        m_statusText = reason.section('\n', 0, 0);
+    }
     // 启动成功前失败：保留可操作窗口（窗口策略发出 Keep）。
     m_windowPolicy.launchFailed();
     emit launchChanged();
-    emit reportChanged();
-    emit statusChanged();
-    emit diagnosticsChanged();
+    if (affectsSelection) {
+        emit reportChanged();
+        emit statusChanged();
+        emit diagnosticsChanged();
+    }
     emit launchAvailabilityChanged();
     emit currentInstanceChanged();
 }
 
-bool InstancesController::blockLaunchForInstanceJava(const GameInstance &chosen)
+bool InstancesController::blockLaunchForInstanceJava(const GameInstance &chosen,
+                                                       const EffectiveChecks &checks)
 {
     // 玩家明确指定的 Java 优先：不可用时阻止启动并说明具体原因，不静默改用其他运行时。
     JavaRequirement requirement;
@@ -1243,6 +1580,8 @@ bool InstancesController::blockLaunchForInstanceJava(const GameInstance &chosen)
     }
     const auto verification = verifyJavaRuntime(chosen.javaChoice, requirement);
     if (verification.ok) return false;
+    // 关闭 Java 版本兼容性验证时跳过版本不符（仍保留可执行文件与架构核对，保证进程安全）。
+    if (!checks.verifyJava && verification.problem == JavaProblem::VersionMismatch) return false;
     const auto choices = compatibleChoicesFor(chosen, requirement);
     m_javaChoices = choiceList(choices);
     const QStringList report{
@@ -1277,8 +1616,16 @@ bool InstancesController::launch()
                               QStringLiteral("需要处理"), 2);
         return false;
     }
+    reloadGlobalChecks();
+    m_store.load();
     if (!m_report.ready()) {
         failAction(QStringLiteral("请先完成文件检查，再启动游戏。"));
+        return false;
+    }
+    if (!reportFresh()) {
+        // 检查设置或实例 Java 在检查后已变化：旧报告不能作为启动依据。
+        failAction(QStringLiteral("检查设置或实例 Java 已变化，请重新检查后再启动游戏；"
+                                  "也可以直接启动实例，启动时会自动按新设置检查。"));
         return false;
     }
     if (m_launchSuppressed) {
@@ -1286,27 +1633,9 @@ bool InstancesController::launch()
         failAction(QStringLiteral("已删除实例；请先新建实例、改选其他实例或重新检查后再启动。"));
         return false;
     }
-    if (m_identityProvider) refreshIdentity();
-    const auto identity = m_identity;
-    const auto playerName = identity.username.trimmed();
-    if (identity.online) {
-        if (playerName.isEmpty() || identity.uuid.trimmed().isEmpty()
-            || identity.accessToken.isEmpty()) {
-            const auto reason = QStringLiteral("当前选中的微软身份不可用；请重新登录或改选离线账号。");
-            const auto suggestion = QStringLiteral("重新登录微软账号，或改选已保存的离线账号后再启动。");
-            failLaunchBeforeStart(QStringLiteral("启动前身份不可用"), reason, suggestion,
-                                  { QStringLiteral("原因：") + reason,
-                                    QStringLiteral("恢复建议：") + suggestion });
-            return false;
-        }
-    } else if (playerName.isEmpty()) {
-        const auto reason = QStringLiteral("请先填写或选择离线玩家名。");
-        const auto suggestion = QStringLiteral("在账号页选择或保存离线账号后再启动。");
-        failLaunchBeforeStart(QStringLiteral("启动前身份不可用"), reason, suggestion,
-                              { QStringLiteral("原因：") + reason,
-                                QStringLiteral("恢复建议：") + suggestion });
-        return false;
-    }
+    LaunchIdentity identity;
+    QString playerName;
+    if (!resolveIdentity(&identity, &playerName)) return false;
     m_store.load();
     QString error;
     if (!ensureInstance(&error)) {
@@ -1327,7 +1656,9 @@ bool InstancesController::launch()
         return false;
     }
     // 玩家为该实例指定的运行时优先；缺失、版本不符或架构不符时在启动前说明并阻止启动。
-    if (chosen.hasJavaChoice() && blockLaunchForInstanceJava(chosen)) return false;
+    if (chosen.hasJavaChoice()
+        && blockLaunchForInstanceJava(chosen, effectiveChecksFor(chosen)))
+        return false;
     // 使用所选实例的 Java；没有指定或指定可用时沿用它的记录，实例没有可用记录时
     // 回落到本轮检查的 Java 并写回实例。
     auto javaRuntime = chosen.hasJavaChoice() ? chosen.javaChoice : chosen.javaExecutable;
@@ -1362,6 +1693,11 @@ bool InstancesController::launch()
     const auto epoch = ++m_launchEpoch;
     m_launchRequestEpoch = epoch;
     m_launchPreparing = true;
+    m_launchDirect = false;
+    m_launchTargetId = chosen.id;
+    m_launchAffectsSelection = true;
+    m_runningInstanceId = chosen.id;
+    m_launchCheck.reset();
     m_launchState = QStringLiteral("preparing");
     m_launchPhaseText = QStringLiteral("正在准备启动");
     m_launchDetail = QStringLiteral("正在准备启动参数");
@@ -1396,11 +1732,355 @@ bool InstancesController::launch()
     return true;
 }
 
+bool InstancesController::resolveIdentity(LaunchIdentity *identity, QString *playerName)
+{
+    if (m_identityProvider) refreshIdentity();
+    const auto identityNow = m_identity;
+    const auto name = identityNow.username.trimmed();
+    if (identity) *identity = identityNow;
+    if (playerName) *playerName = name;
+    const auto fail = [this](const QString &reason, const QString &suggestion) {
+        failLaunchBeforeStart(QStringLiteral("启动前身份不可用"), reason, suggestion,
+                              { QStringLiteral("原因：") + reason,
+                                QStringLiteral("恢复建议：") + suggestion });
+        return false;
+    };
+    if (identityNow.online) {
+        if (name.isEmpty() || identityNow.uuid.trimmed().isEmpty()
+            || identityNow.accessToken.isEmpty()) {
+            return fail(QStringLiteral("当前选中的微软身份不可用；请重新登录或改选离线账号。"),
+                        QStringLiteral("重新登录微软账号，或改选已保存的离线账号后再启动。"));
+        }
+    } else if (name.isEmpty()) {
+        return fail(QStringLiteral("请先填写或选择离线玩家名。"),
+                    QStringLiteral("在账号页选择或保存离线账号后再启动。"));
+    }
+    return true;
+}
+
+bool InstancesController::launchInstance(const QString &id)
+{
+    if (m_destroying) return false;
+    // 至多运行一个：已有启动准备或运行中的游戏时拒绝，不干扰当前目标。
+    if (m_launchPreparing || running()) {
+        failAction(QStringLiteral("已有游戏正在启动或运行，一次只能运行一个实例；请先停止它。"));
+        return false;
+    }
+    reloadGlobalChecks();
+    m_store.load();
+    const auto target = m_store.instance(id);
+    if (!target.isValid()) {
+        failAction(QStringLiteral("没有找到这个游戏实例。"));
+        return false;
+    }
+    if (!QFileInfo(target.versionDirectory).isDir()) {
+        const auto reason = QStringLiteral("实例「%1」对应的游戏版本目录已不存在（%2）。")
+                                .arg(target.name, nativePath(target.versionDirectory));
+        const auto suggestion = QStringLiteral("请重新选择游戏目录，或重新检查后为该版本建立实例。");
+        failLaunchBeforeStart(QStringLiteral("无法启动实例"), reason, suggestion,
+                              { QStringLiteral("原因：") + reason,
+                                QStringLiteral("恢复建议：") + suggestion },
+                              QStringLiteral("需要处理"), 2, launchTargetIsCurrent(target));
+        return false;
+    }
+    // 手动检查在进行时直接启动：取消它，避免两路结果互相覆盖。
+    if (m_checking) cancelCheck();
+    LaunchIdentity identity;
+    QString playerName;
+    if (!resolveIdentity(&identity, &playerName)) return false;
+    // 身份刷新可能改选/更新状态：重新读取并把目标固定为值快照，后续只按 id 与快照校验。
+    reloadGlobalChecks();
+    m_store.load();
+    const auto pinned = m_store.instance(id);
+    if (!pinned.isValid()) {
+        failAction(QStringLiteral("没有找到这个游戏实例。"));
+        return false;
+    }
+    const auto checks = effectiveChecksFor(pinned);
+    const auto javaPath = normalizeJavaPath(launchJavaFor(pinned));
+    const bool affects = launchTargetIsCurrent(pinned);
+    if (javaPath.size() == 0) {
+        const auto reason = QStringLiteral("找不到可用的 Java 运行时：实例没有指定 Java，"
+                                           "当前 Java 路径为空且未检测到系统 Java。");
+        const auto suggestion = QStringLiteral("在设置中填写 Java 路径，或为该实例指定兼容的 Java 运行时后再启动。");
+        failLaunchBeforeStart(QStringLiteral("启动前缺少 Java 运行时"), reason, suggestion,
+                              { QStringLiteral("原因：") + reason,
+                                QStringLiteral("恢复建议：") + suggestion },
+                              QStringLiteral("需要处理"), 2, affects);
+        return false;
+    }
+    // 实例指定的 Java 先在启动前核对：版本不符仅在开启 Java 版本验证时阻止；
+    // 缺失、不可识别或架构不符始终阻止（路径与进程安全）。
+    if (pinned.hasJavaChoice()) {
+        JavaRequirement requirement;
+        QString requirementError;
+        if (!readJavaRequirement(pinned.versionDirectory, &requirement, &requirementError)) {
+            const auto suggestion = QStringLiteral("可以点「跟随检查」改用本轮检查的 Java，"
+                                                   "或先完成一次文件检查后再指定。");
+            const QStringList report{
+                QStringLiteral("实例「%1」指定的 Java 运行时无法核对").arg(pinned.name),
+                requirementError,
+                QStringLiteral("指定的运行时：%1").arg(nativePath(pinned.javaChoice)),
+                suggestion,
+            };
+            failLaunchBeforeStart(QStringLiteral("启动前无法核对 Java 运行时"),
+                                  QStringLiteral("已阻止启动：") + requirementError,
+                                  suggestion, report, QStringLiteral("需要处理"), 2, affects);
+            refreshInstanceJava();
+            return false;
+        }
+        const auto verification = verifyJavaRuntime(pinned.javaChoice, requirement);
+        const bool versionAllowed = !checks.verifyJava
+            && verification.problem == JavaProblem::VersionMismatch;
+        if (!verification.ok && !versionAllowed) {
+            const auto choices = compatibleChoicesFor(pinned, requirement);
+            m_javaChoices = choiceList(choices);
+            const auto suggestion = QStringLiteral("可以点「跟随检查」改用本轮检查的 Java，"
+                                                   "或在兼容运行时中选择一个；其他实例与系统默认 Java 保持不变。");
+            const QStringList report{
+                QStringLiteral("已阻止启动：实例「%1」（Minecraft %2）指定的 Java 运行时不能使用")
+                    .arg(pinned.name, pinned.gameVersion),
+                verification.message,
+                QStringLiteral("指定的运行时：%1").arg(nativePath(pinned.javaChoice)),
+                QStringLiteral("游戏要求 Java %1；本机架构 %2").arg(requirement.major).arg(requirement.architecture),
+                javaChoiceLines(choices).join('\n'),
+                suggestion,
+            };
+            failLaunchBeforeStart(QStringLiteral("启动前发现 Java 运行时问题"),
+                                  QStringLiteral("已阻止启动：") + verification.message,
+                                  suggestion, report, QStringLiteral("需要处理"), 2, affects);
+            refreshInstanceJava(false);
+            return false;
+        }
+    }
+    LaunchRequest request;
+    request.versionDirectory = pinned.versionDirectory;
+    request.javaExecutable = javaPath;
+    request.username = playerName;
+    request.instanceDirectory = pinned.directory;
+    if (identity.online) {
+        request.uuid = identity.uuid;
+        request.accessToken = identity.accessToken;
+        request.userType = identity.userType.isEmpty() ? QStringLiteral("msa") : identity.userType;
+        request.xuid = identity.xuid;
+        request.clientId = identity.clientId;
+    }
+    // 启动准备前把目标与有效设置固定为快照；工作线程只读快照与磁盘。
+    const auto epoch = ++m_launchEpoch;
+    m_launchRequestEpoch = epoch;
+    m_launchPreparing = true;
+    m_launchDirect = true;
+    m_launchTargetId = pinned.id;
+    m_launchAffectsSelection = affects;
+    m_runningInstanceId = pinned.id;
+    m_launchCheckDirectory = pinned.directory;
+    m_launchCheckVersionDirectory = pinned.versionDirectory;
+    m_launchCheckOptions = checks;
+    m_launchCheckJava = javaPath;
+    m_launchCheck = std::make_shared<Readiness>();
+    m_launchState = QStringLiteral("preparing");
+    m_launchPhaseText = QStringLiteral("正在准备启动");
+    m_launchDetail = QStringLiteral("正在检查并准备启动参数");
+    m_launchFailureReason.clear();
+    m_launchSuggestion.clear();
+    m_launchLogExcerpt.clear();
+    m_failureReport.clear();
+    m_diagnosticsCopyStatus.clear();
+    ++m_launchCount;
+    if (affects) {
+        m_issues.clear();
+        m_badgeText = QStringLiteral("准备启动");
+        m_badgeLevel = 0;
+        m_statusText = QStringLiteral("正在准备启动实例「%1」").arg(pinned.name);
+    }
+    auto token = std::make_shared<LaunchCancellation>();
+    m_launchCancel = token;
+    const auto prepare = m_launchPrepare;
+    const auto optionsCheck = m_optionsReadinessCheck;
+    const auto legacyCheck = m_readinessCheck;
+    const ReadinessOptions readinessOptions{checks.verifyGame, checks.verifyJava};
+    auto checkResult = m_launchCheck;
+    m_launcher->beginPreparation();
+    m_launchWatcher.setFuture(QtConcurrent::run(m_pool, [request, token, prepare, optionsCheck, legacyCheck,
+                                                readinessOptions, checkResult]() -> LaunchPreparation {
+        const auto cancelled = [] {
+            LaunchPreparation result;
+            result.cancelled = true;
+            return result;
+        };
+        if (token && token->isCancelled()) return cancelled();
+        // 启动时按有效设置执行检查：不依赖首页手动检查入口。
+        QFuture<Readiness> future;
+        if (optionsCheck)
+            future = optionsCheck(request.versionDirectory, request.javaExecutable, readinessOptions);
+        else if (legacyCheck)
+            future = legacyCheck(request.versionDirectory, request.javaExecutable);
+        else
+            future = checkLocalGame(request.versionDirectory, request.javaExecutable,
+                                    RuntimeEnvironment::detected(), readinessOptions);
+        future.waitForFinished();
+        const auto readiness = future.result();
+        if (checkResult) *checkResult = readiness;
+        if (token && token->isCancelled()) return cancelled();
+        if (!readiness.ready()) {
+            LaunchPreparation failed;
+            failed.ready = false;
+            failed.error = readiness.issues.isEmpty() ? QStringLiteral("启动前检查未通过")
+                                                     : readiness.issues.join('\n');
+            return failed;
+        }
+        if (prepare) return prepare(request, token);
+        return prepareLaunch(request, RuntimeEnvironment::detected(), token);
+    }));
+    registerTask(QStringLiteral("launch"), QStringLiteral("launch"), QStringLiteral("启动准备"), [this] {
+        cancelPendingLaunch(QStringLiteral("启动器退出，已取消启动准备。"));
+    });
+    refreshModel();
+    emit launchChanged();
+    if (affects) {
+        emit reportChanged();
+        emit statusChanged();
+        emit diagnosticsChanged();
+    }
+    emit launchAvailabilityChanged();
+    emit currentInstanceChanged();
+    return true;
+}
+
+bool InstancesController::stopInstance(const QString &id)
+{
+    if (id.size() == 0 || id != m_runningInstanceId || id != m_launchTargetId) {
+        failAction(QStringLiteral("只能停止正在启动或运行的实例。"));
+        return false;
+    }
+    if (m_launchPreparing) {
+        cancelPendingLaunch(QStringLiteral("已停止该实例的启动准备；游戏没有启动。"));
+        return true;
+    }
+    if (m_launcher && m_launcher->running()) {
+        setActionError(QString());
+        m_launcher->stop();
+        return true;
+    }
+    return false;
+}
+
+QVariantMap InstancesController::instanceDetails(const QString &id) const
+{
+    const auto item = m_store.instance(id);
+    if (!item.isValid()) return {};
+    QString tip;
+    const auto javaText = describeInstanceJava(item, effectiveChecksFor(item), &tip);
+    return QVariantMap{
+        {QStringLiteral("id"), item.id},
+        {QStringLiteral("name"), item.name},
+        {QStringLiteral("group"), item.group},
+        {QStringLiteral("icon"), item.icon},
+        {QStringLiteral("directory"), item.directory},
+        {QStringLiteral("versionDirectory"), item.versionDirectory},
+        {QStringLiteral("gameVersion"), item.gameVersion},
+        {QStringLiteral("loaderText"), instanceLoaderText(item)},
+        {QStringLiteral("javaChoice"), item.javaChoice},
+        {QStringLiteral("javaText"), javaText},
+        {QStringLiteral("notes"), item.notes},
+        {QStringLiteral("useGlobalChecks"), item.useGlobalChecks},
+        {QStringLiteral("verifyGame"), item.verifyGame},
+        {QStringLiteral("verifyJava"), item.verifyJava},
+    };
+}
+
+bool InstancesController::updateInstance(const QString &id, const QVariantMap &values)
+{
+    reloadGlobalChecks();
+    m_store.load();
+    const auto current = m_store.instance(id);
+    if (!current.isValid()) {
+        failAction(QStringLiteral("没有找到这个游戏实例。"));
+        return false;
+    }
+    GameInstance next = current;
+    if (values.contains(QStringLiteral("name")))
+        next.name = values.value(QStringLiteral("name")).toString().trimmed();
+    if (values.contains(QStringLiteral("group")))
+        next.group = values.value(QStringLiteral("group")).toString();
+    if (values.contains(QStringLiteral("icon")))
+        next.icon = values.value(QStringLiteral("icon")).toString();
+    if (values.contains(QStringLiteral("notes")))
+        next.notes = values.value(QStringLiteral("notes")).toString();
+    if (values.contains(QStringLiteral("useGlobalChecks")))
+        next.useGlobalChecks = boolFromVariant(values.value(QStringLiteral("useGlobalChecks")),
+                                               next.useGlobalChecks);
+    if (values.contains(QStringLiteral("verifyGame")))
+        next.verifyGame = boolFromVariant(values.value(QStringLiteral("verifyGame")), next.verifyGame);
+    if (values.contains(QStringLiteral("verifyJava")))
+        next.verifyJava = boolFromVariant(values.value(QStringLiteral("verifyJava")), next.verifyJava);
+    bool javaChanged = false;
+    if (values.contains(QStringLiteral("javaChoice"))) {
+        // 空串表示取消实例的 Java 指定，回到跟随检查结果；保留最后生效的运行时记录。
+        const auto requested = values.value(QStringLiteral("javaChoice")).toString().trimmed();
+        const auto normalized = requested.isEmpty() ? QString() : QFileInfo(requested).absoluteFilePath();
+        javaChanged = normalized != current.javaChoice;
+        if (normalized.isEmpty()) {
+            next.javaChoice.clear();
+        } else {
+            JavaRequirement requirement;
+            QString requirementError;
+            if (!readJavaRequirement(next.versionDirectory, &requirement, &requirementError)) {
+                failAction(requirementError.isEmpty()
+                               ? QStringLiteral("无法核对这个实例的 Java 要求")
+                               : requirementError);
+                return false;
+            }
+            const auto checks = effectiveChecks(next.useGlobalChecks, next.verifyGame,
+                                                next.verifyJava, m_globalChecks);
+            const auto verification = verifyJavaRuntime(normalized, requirement);
+            const bool versionAllowed = !checks.verifyJava
+                && verification.problem == JavaProblem::VersionMismatch;
+            if (!verification.ok && !versionAllowed) {
+                failAction(verification.message);
+                return false;
+            }
+            next.javaChoice = verification.runtime.isValid() ? verification.runtime.executable
+                                                             : normalized;
+        }
+    }
+    QString error;
+    if (!m_store.update(id, next, &error)) {
+        failAction(error.isEmpty() ? QStringLiteral("无法保存实例设置") : error);
+        return false;
+    }
+    setActionError(QString());
+    const auto saved = m_store.instance(id);
+    // 正在准备的这个实例：Java 指定或有效开关变化会改变启动依据，立即取消准备。
+    if (m_launchPreparing && m_launchDirect && m_runningInstanceId == id) {
+        const auto updatedChecks = effectiveChecksFor(saved);
+        if (updatedChecks != m_launchCheckOptions
+            || !samePath(launchJavaFor(saved), m_launchCheckJava)) {
+            cancelPendingLaunch(QStringLiteral("实例设置已变化，已取消刚才的启动准备。"));
+        }
+    } else if (javaChanged && m_launchPreparing && m_launchDirect && m_runningInstanceId == id) {
+        cancelPendingLaunch(QStringLiteral("实例 Java 指定已变化，已取消刚才的启动准备。"));
+    }
+    invalidateStaleReport();
+    refreshModel();
+    refreshInstanceJava();
+    restoreBadge();
+    setStatus(QStringLiteral("已保存实例 %1 的设置。").arg(saved.name));
+    emit instancesChanged();
+    emit currentInstanceChanged();
+    emit launchAvailabilityChanged();
+    return true;
+}
+
 void InstancesController::cancelPendingLaunch(const QString &reason)
 {
     if (!m_launchPreparing) return;
     ++m_launchEpoch;
     if (m_launchCancel) m_launchCancel->cancel();
+    if (m_runningInstanceId == m_launchTargetId) m_runningInstanceId.clear();
+    m_launchDirect = false;
+    m_launchTargetId.clear();
+    m_launchCheck.reset();
     m_launchState = QStringLiteral("idle");
     m_launchPhaseText = QStringLiteral("已取消启动准备");
     m_launchDetail = QStringLiteral("启动准备已取消；游戏没有启动。");
@@ -1416,23 +2096,113 @@ void InstancesController::launchPreparationFinished()
     const auto preparation = m_launchWatcher.result();
     const bool current = m_launchPreparing && m_launchEpoch == m_launchRequestEpoch && m_launchCancel
         && !m_launchCancel->isCancelled() && !preparation.cancelled;
+    const bool direct = m_launchDirect;
+    const auto targetId = m_launchTargetId;
+    const bool affects = m_launchAffectsSelection;
+    const auto checkOptions = m_launchCheckOptions;
+    const auto checkJava = m_launchCheckJava;
+    const auto checkDirectory = m_launchCheckDirectory;
+    const auto checkVersion = m_launchCheckVersionDirectory;
+    const auto checkResult = m_launchCheck;
     m_launchPreparing = false;
     m_launchCancel.reset();
+    m_launchCheck.reset();
     if (!current) {
-        // 准备因改选、取消或关闭而作废：若当前检查仍然就绪，恢复通过状态；不创建进程。
+        // 准备因取消、关闭或作废而结束：不创建进程，目标 id 也一并清除。
+        if (m_runningInstanceId == targetId) m_runningInstanceId.clear();
+        m_launchDirect = false;
+        m_launchTargetId.clear();
         m_launchState = QStringLiteral("idle");
         m_launchPhaseText = QStringLiteral("已取消启动准备");
         m_launchDetail = QStringLiteral("启动准备已取消；游戏没有启动。");
-        if (m_report.ready()) {
-            m_badgeText = QStringLiteral("文件检查通过");
-            m_badgeLevel = 1;
+        if (affects) {
+            if (m_report.ready()) {
+                m_badgeText = QStringLiteral("文件检查通过");
+                m_badgeLevel = 1;
+            }
+            emit statusChanged();
         }
         emit launchChanged();
-        emit statusChanged();
         emit launchAvailabilityChanged();
         return;
     }
-    // 成功：在拥有 QProcess 的线程异步启动；失败：通过 phaseChanged(Failed) 进入
+    if (direct) {
+        // 目标与有效设置复核：准备期间实例被删除、改 Java、改检查开关或移动目录，
+        // 任何导致检查/准备结果不再成立的变化都不得启动进程。
+        m_store.load();
+        const auto fresh = m_store.instance(targetId);
+        bool stillValid = fresh.isValid() && fresh.directory == checkDirectory
+            && fresh.versionDirectory == checkVersion;
+        if (stillValid) {
+            stillValid = effectiveChecksFor(fresh) == checkOptions
+                && sameJavaPath(launchJavaFor(fresh), checkJava);
+        }
+        // 检查/准备期间若玩家已改选其他实例：本次启动仍以 id 为目标，但结果不再改写当前实例的状态（避免串台）。
+        const bool affectsNow = affects && launchTargetIsCurrent(fresh);
+        m_launchAffectsSelection = affectsNow;
+        if (!stillValid) {
+            if (m_runningInstanceId == targetId) m_runningInstanceId.clear();
+            m_launchDirect = false;
+            m_launchTargetId.clear();
+            const auto reason = !fresh.isValid()
+                ? QStringLiteral("目标实例已被删除，已取消启动；游戏没有启动。")
+                : QStringLiteral("实例设置或检查开关在启动准备期间发生变化，已取消启动；请重新启动。");
+            failLaunchBeforeStart(QStringLiteral("已取消启动"), reason,
+                                  QStringLiteral("请重新启动该实例。"),
+                                  { QStringLiteral("原因：") + reason },
+                                  QStringLiteral("需要处理"), 2, affectsNow);
+            return;
+        }
+        if (checkResult && !checkResult->ready()) {
+            // 启动时检查未通过：像普通启动失败一样给出原因与恢复建议，不创建进程。
+            if (affectsNow) {
+                m_report = *checkResult;
+                m_reportOptions = checkOptions;
+                m_reportJavaPath = checkJava;
+                m_reportNotes = checkResult->notes;
+            }
+            if (m_runningInstanceId == targetId) m_runningInstanceId.clear();
+            m_launchDirect = false;
+            m_launchTargetId.clear();
+            const auto issues = checkResult->issues;
+            const auto reason = issues.size() == 0 ? QStringLiteral("启动前检查未通过。")
+                                                   : issues.join('\n');
+            const auto suggestion = recoverySuggestion(reason);
+            QStringList report = issues;
+            if (report.size() == 0) report << reason;
+            failLaunchBeforeStart(QStringLiteral("启动前检查未通过"), reason, suggestion, report,
+                                  QStringLiteral("需要处理"), 2, affectsNow);
+            if (affectsNow) {
+                refreshModel();
+                emit instancesChanged();
+                emit reportChanged();
+                emit currentInstanceChanged();
+            }
+            return;
+        }
+        if (affectsNow && checkResult) {
+            // 启动时检查通过：把报告写回当前实例，界面无需手动检查也显示就绪。
+            m_report = *checkResult;
+            m_reportOptions = checkOptions;
+            m_reportJavaPath = checkJava;
+            m_reportNotes = checkResult->notes;
+            m_issues.clear();
+            m_failureReport.clear();
+            m_badgeText = QStringLiteral("文件检查通过");
+            m_badgeLevel = 1;
+            const auto note = checkResult->notes.join(QStringLiteral("；"));
+            m_statusText = note.isEmpty()
+                ? QStringLiteral("启动前检查通过，正在准备启动。")
+                : note + QStringLiteral("；正在准备启动。");
+            refreshModel();
+            emit reportChanged();
+            emit instancesChanged();
+            emit currentInstanceChanged();
+            emit diagnosticsChanged();
+            emit statusChanged();
+        }
+    }
+    // 成功：在拥有 QProcess 的线程异步启动；准备失败时通过 phaseChanged(Failed) 进入
     // 与普通启动失败相同的诊断与窗口路径，之后仍可重新发起启动。
     m_launchPhaseText = QStringLiteral("正在启动游戏");
     m_launcher->startPrepared(preparation);
@@ -1454,6 +2224,10 @@ void InstancesController::detachGame()
     if (m_launchPreparing) cancelPendingLaunch(QStringLiteral("已取消启动准备；游戏没有启动。"));
     const bool wasRunning = m_launcher->running();
     m_launcher->detach();
+    m_runningInstanceId.clear();
+    m_launchDirect = false;
+    m_launchTargetId.clear();
+    m_launchCheck.reset();
     if (wasRunning || m_launchState == QStringLiteral("running")
         || m_launchState == QStringLiteral("preparing")) {
         m_launchState = QStringLiteral("idle");
@@ -1477,17 +2251,21 @@ void InstancesController::showPhase(LaunchPhase phase, const QString &detail)
         m_launchState = QStringLiteral("preparing");
         m_launchPhaseText = QStringLiteral("正在准备启动");
         m_launchDetail = detail;
-        m_badgeText = QStringLiteral("准备启动");
-        m_badgeLevel = 0;
-        m_statusText = detail;
+        if (m_launchAffectsSelection) {
+            m_badgeText = QStringLiteral("准备启动");
+            m_badgeLevel = 0;
+            m_statusText = detail;
+        }
         break;
     case LaunchPhase::Starting:
         m_launchState = QStringLiteral("preparing");
         m_launchPhaseText = QStringLiteral("游戏正在启动");
         m_launchDetail = detail;
-        m_badgeText = QStringLiteral("启动中");
-        m_badgeLevel = 0;
-        m_statusText = detail;
+        if (m_launchAffectsSelection) {
+            m_badgeText = QStringLiteral("启动中");
+            m_badgeLevel = 0;
+            m_statusText = detail;
+        }
         // 仅创建了 Java 进程：三种偏好都保留可操作窗口。
         m_windowPolicy.launchStarting();
         break;
@@ -1496,9 +2274,12 @@ void InstancesController::showPhase(LaunchPhase phase, const QString &detail)
         m_launchState = QStringLiteral("running");
         m_launchPhaseText = QStringLiteral("游戏已启动");
         m_launchDetail = detail;
-        m_badgeText = QStringLiteral("游戏运行中");
-        m_badgeLevel = 1;
-        m_statusText = windowPreferenceHint();
+        if (m_launchTargetId.size() > 0) m_runningInstanceId = m_launchTargetId;
+        if (m_launchAffectsSelection) {
+            m_badgeText = QStringLiteral("游戏运行中");
+            m_badgeLevel = 1;
+            m_statusText = windowPreferenceHint();
+        }
         // 取得游戏已开始运行的可信信号后才执行窗口动作。
         m_windowPolicy.launchSucceeded();
         break;
@@ -1524,10 +2305,13 @@ void InstancesController::showPhase(LaunchPhase phase, const QString &detail)
         m_launchSuggestion = suggestion;
         m_launchLogExcerpt = excerpt;
         m_failureReport = report;
-        m_issues = report;
-        m_badgeText = QStringLiteral("启动失败");
-        m_badgeLevel = 3;
-        m_statusText = reason.section('\n', 0, 0);
+        if (m_runningInstanceId == m_launchTargetId) m_runningInstanceId.clear();
+        if (m_launchAffectsSelection) {
+            m_issues = report;
+            m_badgeText = QStringLiteral("启动失败");
+            m_badgeLevel = 3;
+            m_statusText = reason.section('\n', 0, 0);
+        }
         m_windowPolicy.launchFailed();
         break;
     }
@@ -1537,14 +2321,19 @@ void InstancesController::showPhase(LaunchPhase phase, const QString &detail)
         m_launchState = QStringLiteral("idle");
         m_launchPhaseText = QStringLiteral("游戏已退出");
         m_launchDetail = detail;
-        m_badgeText = QStringLiteral("游戏已退出");
-        m_badgeLevel = 0;
-        m_statusText = detail;
+        if (m_runningInstanceId == m_launchTargetId) m_runningInstanceId.clear();
+        if (m_launchAffectsSelection) {
+            m_badgeText = QStringLiteral("游戏已退出");
+            m_badgeLevel = 0;
+            m_statusText = detail;
+            m_issues.clear();
+        }
         m_launchFailureReason.clear();
         m_launchSuggestion.clear();
         m_launchLogExcerpt.clear();
         m_failureReport.clear();
-        m_issues.clear();
+        m_launchDirect = false;
+        m_launchTargetId.clear();
         // 游戏正常结束或崩溃：隐藏模式在这里恢复窗口。
         m_windowPolicy.gameEnded();
         emit gameEnded();
@@ -1641,6 +2430,52 @@ bool InstancesController::cancelBackgroundWorkAndWait(int waitMs)
         if (!m_pool->waitForDone(waitMs)) return false;
     }
     return !m_watcher.isRunning();
+}
+
+void InstancesController::reloadGameDirectory()
+{
+    // 归并成功后不能继续沿用检查报告和版本选择中的旧绝对路径。
+    noteSelectionChange();
+    if (!m_gamePath.isEmpty()) {
+        m_gamePath.clear();
+        emit gamePathChanged();
+    }
+    setActionError({});
+    refresh();
+}
+
+void InstancesController::onVersionInstalled(const QString &versionDirectory, const QString &javaExecutable)
+{
+    if (versionDirectory.isEmpty() || m_destroying) return;
+    if (running() || m_launchPreparing || m_checking) {
+        setStatus(QStringLiteral("版本已安装。当前任务结束后可在首页检查新版本：%1").arg(nativePath(versionDirectory)));
+        return;
+    }
+    m_store.load();
+    // 同一版本可有多套存档。重装优先保留当前选择，其次复用匹配的实例。
+    auto item = m_store.selected();
+    if (item.versionDirectory != versionDirectory) {
+        item = {};
+        for (const auto &saved : m_store.instances()) {
+            if (saved.versionDirectory == versionDirectory) {
+                item = saved;
+                break;
+            }
+        }
+    }
+    QString error;
+    if (!item.isValid()) {
+        item = m_store.create({versionDirectory, {}, javaExecutable, {}, {}}, &error);
+    } else if (item.id != m_store.selected().id && !m_store.select(item.id, &error)) {
+        item = {};
+    }
+    if (!item.isValid()) {
+        failAction(QStringLiteral("版本已安装，无法准备游戏实例：%1").arg(error));
+        return;
+    }
+    setActionError({});
+    m_launchSuppressed = false;
+    applyInstanceSelection(item);
 }
 
 void InstancesController::onInstanceImported(const QString &instanceId)

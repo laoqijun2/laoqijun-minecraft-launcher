@@ -66,8 +66,28 @@ void VersionListModel::setVersions(const QVector<CatalogVersion> &versions,
         entry.version = version;
         entry.classification = VersionClassifier::classify(version);
         entry.releaseDate = formatReleaseDate(version.releaseTime);
-        // 搜索文本：版本号 + 分区/标签/原始类型 + 中英文类型别名；统一小写后做包含匹配。
         const auto &cls = entry.classification;
+        // 类型过滤键：与分区/标签对应，供新建实例窗口按类型筛选。
+        switch (cls.partition) {
+        case VersionPartition::Release:
+            entry.typeKeys << QStringLiteral("release");
+            break;
+        case VersionPartition::Snapshot:
+            entry.typeKeys << QStringLiteral("snapshot");
+            break;
+        case VersionPartition::OldVersion:
+            entry.typeKeys << QStringLiteral("old");
+            if (cls.tagKey == QStringLiteral("alpha") || cls.tagKey == QStringLiteral("beta"))
+                entry.typeKeys << cls.tagKey;
+            break;
+        case VersionPartition::AprilFools:
+            entry.typeKeys << QStringLiteral("aprilfools");
+            break;
+        case VersionPartition::Other:
+            entry.typeKeys << QStringLiteral("experimental") << QStringLiteral("other");
+            break;
+        }
+        // 搜索文本：版本号 + 分区/标签/原始类型 + 中英文类型别名；统一小写后做包含匹配。
         QStringList parts;
         parts << version.id << version.type << cls.partitionLabel << cls.partitionKey
               << cls.tagLabel << cls.tagKey
@@ -95,6 +115,7 @@ void VersionListModel::clear()
     m_latestSnapshot.clear();
     m_search.clear();
     m_searchExpanded.clear();
+    m_typeFilter.clear();
     m_visibleVersions = 0;
     m_userExpanded.clear();
     m_userExpanded.insert(static_cast<int>(VersionPartition::Release));
@@ -111,10 +132,20 @@ bool VersionListModel::matches(const Entry &entry, const QStringList &tokens) co
     return true;
 }
 
+bool VersionListModel::matchesType(const Entry &entry) const
+{
+    if (!filterActive()) return true;
+    for (const auto &key : m_typeFilter) {
+        if (entry.typeKeys.contains(key)) return true;
+    }
+    return false;
+}
+
 bool VersionListModel::partitionExpanded(VersionPartition partition) const
 {
     const int key = static_cast<int>(partition);
-    if (searchActive()) return m_searchExpanded.value(key, true);
+    // 搜索或类型过滤期间，命中的分区默认全部展开；折叠只作本次临时状态。
+    if (searchActive() || !m_typeFilter.isEmpty()) return m_searchExpanded.value(key, true);
     return m_userExpanded.contains(key);
 }
 
@@ -124,6 +155,7 @@ void VersionListModel::rebuild()
     m_rows.clear();
     m_visibleVersions = 0;
     const bool searching = searchActive();
+    const bool filtering = filterActive();
     QStringList tokens;
     if (searching) {
         // 搜索不区分大小写：匹配文本与查询词都转小写后比较。
@@ -135,6 +167,7 @@ void VersionListModel::rebuild()
         for (int index = 0; index < m_entries.size(); ++index) {
             const auto &entry = m_entries.at(index);
             if (entry.classification.partition != partition) continue;
+            if (filtering && !matchesType(entry)) continue;
             if (searching && !matches(entry, tokens)) continue;
             matched.append(index);
         }
@@ -170,8 +203,8 @@ void VersionListModel::toggleSection(const QString &partitionKey)
 void VersionListModel::toggleSection(VersionPartition partition)
 {
     const int key = static_cast<int>(partition);
-    if (searchActive()) {
-        // 搜索期间只改变本次搜索的临时展开状态，不改写用户原来的折叠记忆。
+    if (searchActive() || !m_typeFilter.isEmpty()) {
+        // 搜索或类型过滤期间只改变本次临时展开状态，不改写用户原来的折叠记忆。
         m_searchExpanded.insert(key, !m_searchExpanded.value(key, true));
     } else if (m_userExpanded.contains(key)) {
         m_userExpanded.remove(key);
@@ -188,6 +221,35 @@ void VersionListModel::setSearch(const QString &text)
     if (normalized == m_search) return;
     m_search = normalized;
     // 新的搜索重新自动展开命中分区；清空搜索后回到用户折叠状态。
+    m_searchExpanded.clear();
+    rebuild();
+    emit changed();
+}
+
+void VersionListModel::setTypeFilter(const QStringList &keys)
+{
+    static const QSet<QString> known = {
+        QStringLiteral("release"), QStringLiteral("snapshot"), QStringLiteral("alpha"),
+        QStringLiteral("beta"), QStringLiteral("old"), QStringLiteral("aprilfools"),
+        QStringLiteral("experimental"), QStringLiteral("other"),
+    };
+    QStringList normalized;
+    bool all = false;
+    for (const auto &raw : keys) {
+        const auto key = raw.trimmed().toLower();
+        if (key.isEmpty()) continue;
+        if (key == QStringLiteral("all")) {
+            all = true;
+            continue;
+        }
+        if (!known.contains(key) || normalized.contains(key)) continue;
+        normalized << key;
+    }
+    if (all) normalized.clear();
+    normalized.sort();
+    if (normalized == m_typeFilter) return;
+    m_typeFilter = normalized;
+    // 新的过滤重新自动展开命中分区；清空过滤后回到用户折叠状态。
     m_searchExpanded.clear();
     rebuild();
     emit changed();

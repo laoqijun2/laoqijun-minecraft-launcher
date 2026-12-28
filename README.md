@@ -6,11 +6,11 @@
 
 **主要功能**
 
-- **单一 Kirigami/QML 窗口**：6 项常驻导航——首页（实例与启动、问题与诊断）、下载、实例、模组、账号、设置；导入为首页/实例页内的对话框；首次运行引导为独立全屏向导；无 Widgets 界面层、无「经典界面」入口。
+- **Kirigami/QML 界面**。首页可启动当前实例。通过「实例」打开独立的新建与管理窗口。
 - **关闭与退出**：点关闭先弹确认（空闲/有在途任务/游戏运行中三种说明）；确认后取消在途登录、下载/安装、元数据、启动准备等请求，保留下载 `.part` 断点，游戏继续运行（`detach()`），启动器有界等待后退出；设置页提供「关闭时确认」开关（默认开）。
-- **HMCL 式下载页**：版本按正式版/快照版/远古版本/愚人节版本/其他分区（默认仅正式版展开，搜索跨区并自动展开），愚人节版本单独成区；自动安装（推荐版本 + 加载器）与手动安装（分类浏览、选版本、加载器/OptiFine、安装清单五分组、预计下载/已可复用）；进度含在途字节，取消保留断点可续传；模组/整合包/资源包/光影包仅预留入口。
+- **HMCL 式下载页**：版本按正式版/快照版/远古版本/愚人节版本/其他分区（默认仅正式版展开，搜索跨区并自动展开），愚人节版本单独成区；自动安装（推荐版本 + 加载器）与手动安装（分类浏览、选版本、加载器/OptiFine、安装清单五分组、预计下载/已可复用）；进度含在途字节，取消保留断点可续传。整合包可从文件、目录或 HTTPS 直链导入。
 - **下载引擎**：连接复用、按慢换源与来源健康度、动态分块与并发档位（平衡/低占用/高速，可限速）、元数据并行与 Java/游戏下载重叠、in-flight 进度。
-- **低占用与主题**：默认硬件渲染；设置页「低占用模式（软件渲染，重启生效）」写入 `render.json`，开启后走 Qt Quick 软件后端；界面经 `Kirigami.Theme` 跟随 KDE 配色/图标/字体与明暗；未显式设置 `QT_QUICK_CONTROLS_STYLE` 且系统安装 `org.kde.desktop` 时采用 KDE 桌面风格。
+- **低占用与主题**：未指定渲染方式时默认使用 Qt Quick 软件渲染；保留已保存的选择。滚动不够流畅时，在设置页关闭「低占用模式」并重启即可回到硬件渲染。启动器跟随 KDE 配色、图标与字体；应用内浅色、深色选择覆盖系统配色。
 - 官方清单浏览与原版安装：校验下载、断点续传、逐文件自动换源，可锁定官方源/BMCLAPI；本地补件与单文件临时换源。
 - Java 自动匹配与下载；实例级 Java 指定。
 - 多实例隔离、已有游戏导入、官方实验版 ZIP 导入、模组依赖自动补齐。
@@ -38,6 +38,8 @@
 
 使用 C++17、Qt 6.5 或更新版本、qmake 及对应编译工具。需要 Qt 的 Core、Gui、Qml、Quick、Concurrent、Network 与 SVG（`launcher.pro`：`QT += concurrent svg network qml quick`；`ldd` 另有 DBus、OpenGL 等间接链接）以及 Qt Test；**不链接 Qt Widgets**（`launcher.pro` 无 `widgets`，`ldd` 无 `libQt6Widgets`）。运行还需要 QML 模块：Kirigami（如 `qml6-module-org-kde-kirigami`）与 Qt Quick Controls 2（随 Qt Declarative 提供）；KDE 桌面建议安装 `qqc2-desktop-style`（提供 `org.kde.desktop` 风格；缺失时回退 Qt 默认风格，不阻断启动）。以下命令适用于安装了 `qmake6` 和 GNU Make 的 Linux 桌面。
 
+整合包读写需要支持 ZIP、7z 与 LZMA2 的 libarchive 开发库（Linux 和 macOS 链接 `-larchive`，MSVC 链接 `archive.lib`）。
+
 原生库解压使用 zlib。Linux 与 macOS 链接系统提供的 zlib（开发包通常已随系统安装）；Windows 构建需要自备 zlib 开发库：MSVC 提供 `zlib.lib`（例如用 vcpkg 安装 `zlib` 并把库目录加入 `LIB`），MinGW 与 llvm-mingw（`win32-g++`、`win32-clang-g++`）提供 `-lz`。
 
 可选凭据依赖（qmake 自动探测头文件/库或 `pkg-config`，缺失时仍可构建，但对应保护级别不可用）：
@@ -54,7 +56,7 @@ make -C build/app -j4
 测试与测量：
 
 ```sh
-# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 45 个套件（需要 offscreen 平台插件）
+# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 55 个套件（需要 offscreen 平台插件）
 JOBS=2 ./scripts/check.sh
 
 # 界面测量（真实 KDE Wayland 会话；脚本使用临时 HOME，不修改真实配置）
@@ -64,35 +66,61 @@ python3 scripts/measure-ui-rewrite.py idle    --bin build-clean/app/laoqijun-min
 python3 scripts/measure-ui-rewrite.py idle    --bin build-clean/app/laoqijun-minecraft-launcher --render software --runs 3
 ```
 
-当前全量结果：**45 套件 747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包、`compat` 冻结缓存各 1 项按设计跳过）；`qmllint`（`/usr/lib/qt6/bin/qmllint`）17 个 QML 文件 0 errors / 147 warnings（`unqualified access`、`var` 块作用域提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量，未在一次 `./scripts/check.sh` 调用内完成）；建议在本地补跑一次整脚本留档。
+2026-12-26 的 45 套件全量结果为 **747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包、`compat` 冻结缓存各 1 项按设计跳过）；`scripts/check.sh` 之后登记增至 55 个套件（新增 `gamedirectory`、`folderpicker`、`packformat`、`packworkflow`、`packarchive`、`packnetwork`、`packui`、`instancefiles`、`instancewindows`、`packrecovery`）。2026-12-29 复验其中新增的 `packrecovery` 为 **6 passed / 0 failed / 0 skipped**（4 个用例 + init/cleanup，需 `CURSEFORGE_API_KEY` 为空）；其余新增套件与完整 55 套件同批运行结果待补跑留档。`qmllint`（`/usr/lib/qt6/bin/qmllint`）17 个 QML 文件 0 errors / 147 warnings（`unqualified access`、`var` 块作用域提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。
 
 Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-windows.sh --fetch`，说明、产物与边界见 [Windows x86_64 交叉编译记录](docs/evidence/cross-compile-windows.md)。Linux ARM64 同样可在 Linux AMD64 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-linux-arm64.sh`，见 [Linux ARM64 交叉编译记录](docs/evidence/cross-compile-linux-arm64.md)。Windows ARM64 的真实完整编译与 macOS x86_64/arm64 的可行性/阻塞（缺 Apple SDK，未编译）见 [其他目标交叉编译记录](docs/evidence/cross-compile-other-targets.md)。**注意**：上述交叉编译记录与脚本来自 2026-12-22（Widgets 时代树）；本轮 QML-only 树未在本机执行交叉编译（环境无 llvm-mingw / Qt 目标包），沿用「非本机架构/系统只做编译验证、不做运行测试」的约定。交叉编译产物与临时工作树不入库，可用对应脚本复现。
 
-Arch/CachyOS 可用仓库根目录的 `PKGBUILD` 执行 `makepkg` 本地打包（包名 `laoqijun-minecraft-launcher`，可执行文件 `/usr/bin/laoqijun-minecraft-launcher`；当前 `pkgrel=8`，`depends` 含 `kirigami`、`qqc2-desktop-style` 等 9 项）。安装脚本会在安装/升级/卸载后刷新桌面入口与 KDE 服务缓存；若应用程序菜单未立即显示条目，可手动运行 `kbuildsycoca6 --noincremental`。本机包会编入 `src/auth_local.h` 里的 Client ID，已被 `.gitignore` 排除，请勿公开发布。本轮未用同方式重打 PKGBUILD 包，因此缺少与基线同口径的包体大小对比（见「已知限制与未达标项」）。
+### Arch / CachyOS 本机打包（x86_64）
 
-## 界面导航（2026-12-26 重写后）
+在仓库根目录用普通用户运行 `makepkg`。默认在 `build-pacman/` 独立构建，不复制工作树，也不把源码目录 `src/` 当成临时目录。已有同名包时，确认要覆盖它再用 `makepkg --force`。
 
-启动器为单一窗口，常驻 6 项导航；导入为首页/实例页内的对话框，首次运行引导为独立全屏向导。下文较早章节中出现的「首页的…」指的是重写前的布局；对应功能现在位于下列页面：
+```sh
+makepkg
+pacman -Qip ./laoqijun-minecraft-launcher-0.1.0-10-x86_64.pkg.tar.zst
+```
+
+**仅限本机自用，请勿公开发布。** 构建时若存在 `src/auth_local.h`，其中的微软应用 Client ID 会编入主程序。若没有该文件，微软登录需另行配置 `LAUNCHER_MS_CLIENT_ID`。
+
+[PKGBUILD](PKGBUILD) 使用 `-Oz`、LTO、链接时移除未使用的节、strip 和 Zstd `--ultra -22`。包内只安装主程序、桌面入口、图标和许可证；Qt 6、Kirigami 等由系统提供，不捆绑 Java 或游戏文件。安装、升级或卸载后若 KDE 菜单未及时刷新，可运行 `kbuildsycoca6 --noincremental`。
+
+2026-12-28 构建的 `0.1.0-9` 压缩包为 **836,651 B**，安装文件合计 **2,384,001 B**（不含系统依赖）。
+
+## 界面导航
+
+主窗口保留六项导航。新建实例和管理实例使用独立窗口，同一实例只打开一个管理窗口。首次运行引导仍在主窗口内完成。
 
 | 页面 | 主要内容 |
 | --- | --- |
-| 首页 | 当前实例与就绪状态、检查/启动与取消、启动阶段、问题与诊断（检查详情、脱敏诊断文本与「复制诊断」）、游戏目录与 Java、快捷入口（下载版本/添加模组/导入本地游戏）、当前身份与窗口行为提示 |
-| 下载 | 搜索与下载源状态；自动安装（推荐版本 + 加载器）；手动安装（正式版/快照版/远古版本/愚人节版本分区、预览、加载器/OptiFine、安装清单五分组、预计下载/已可复用）；安装确认、进度/取消/续传；模组/整合包/资源包/光影包占位入口 |
-| 实例 | 实例列表与选中详情；启动、指派/跟随 Java、打开实例目录、删除确认；新建实例；导入本地游戏（目录/实验版压缩包） |
+| 首页 | 当前实例、启动和取消、失败诊断、游戏目录、当前身份与快捷入口 |
+| 下载 | 游戏目录、搜索与下载源状态；自动安装（推荐版本 + 加载器）；手动安装（正式版/快照版/远古版本/愚人节版本分区、预览、加载器/OptiFine、安装清单五分组、预计下载/已可复用）；安装确认、进度/取消/续传；模组和整合包导入入口 |
+| 实例 | 单击选择，右下角启动。顶部添加实例，双击打开管理窗口。可导入已有游戏或整合包 |
 | 模组 | 选择实例，查询 Fabric API 等前置库（Modrinth 官方，校验 SHA1/大小），预览并补齐到实例 `mods/` 目录；进度/取消/失败恢复 |
 | 账号 | 离线账号新建/重命名/选择/删除；微软账号浏览器登录（授权码 + PKCE 回环）与设备码登录（代码、倒计时、复制/打开、取消）；刷新、登出、多账号并存与凭据保护说明 |
-| 设置 | 外观（跟随系统/深色/浅色）；下载源（自动/仅官方/仅 BMCLAPI）；代理（跟随系统/直连/HTTP/SOCKS5）；下载档位（平衡/低占用/高速）与限速；窗口行为与关闭时确认；Java 路径；低占用模式（软件渲染，重启生效）；重新运行首次运行引导 |
+| 设置 | 外观（跟随系统/深色/浅色）；下载源（自动/仅官方/仅 BMCLAPI）；代理（跟随系统/直连/HTTP/SOCKS5）；下载档位（平衡/低占用/高速）与限速；窗口行为与关闭时确认；游戏完整性验证、Java 兼容性验证、Java 路径；低占用模式（默认开启，软件渲染，重启生效）；重新运行首次运行引导 |
 
-多处已不再使用旧控件：文件/目录选择走 `QtQuick.Dialogs`；关闭确认是 `qml/QuitConfirmDialog.qml`；安装确认/进度是 `qml/dialogs/InstallConfirmDialog.qml` 与 `InstallProgressDialog.qml`；导入是 `qml/dialogs/ImportDialog.qml`（按需加载）。
+### 选择文件夹
 
-## 选择要检查的内容
+「游戏目录 → 更改目录… → 浏览…」和「导入本地游戏 → 选择目录」共用一个按需打开的目录窗口。单击或按 ↑ / ↓ 选中，选中行有描边、加粗文字和「已选」标记。双击或按 Enter 进入子目录，按 Backspace 返回上级，也可输入完整路径后点「转到」。隐藏目录会标出「隐藏」。
 
-- **游戏目录** 支持标准的游戏根目录、具体的版本文件夹或直接粘贴版本描述文件路径。目录包含多个版本时会提示选择。首个验证样例为现代原版 1.20.1。
-- **Java 运行时** 可以选择 Java 可执行文件或输入 Java 安装目录。默认显示系统可找到的 Java。检查读取安装目录的运行时信息，识别 `1.8.0_x` 与 `17.x` 两种版本写法。Java 8 游戏要求 Java 8，Java 16 及以上的游戏也接受更新的运行时，因此 Java 21 可以满足要求 Java 17 的 1.20.1。1.20.1 对应 Java 17。
-- **架构说明** 运行时未声明架构、或与本机架构不同时不阻止检查，只记录提示。跨架构是否真正可用取决于游戏原生库，属后续工单的验证范围（见 `docs/adr/0002-separate-launcher-and-game-architectures.md`）。
-- **检查详情** 覆盖客户端、按平台规则与架构变体筛选的依赖库、日志配置、资源索引及资源文件。根据描述中提供的大小和校验值检查内容。大资源包的读取在后台进行。
+点击选择按钮回填路径，Esc 或「取消」保留原值。更改安装位置还需单独点击「确认并归并」。Java、压缩包等文件仍使用原文件选择器。
 
-「文件检查通过」只表示本轮文件检查通过，不代表游戏可以运行。文件齐备后可用当前离线/在线身份启动该实例；启动准备在后台线程完成，界面保持可操作。检查详情、失败原因与脱敏诊断在首页的「问题与诊断」中展示并可复制。旧「界面方案实测与选择（工单 30）」的「保留 Widgets」结论已被 2026-12-25 用户决定与 [ADR-0006](docs/adr/0006-qml-only-ui-and-hmcl-style-download.md) 推翻；当前界面全部为 QML（单窗口，6 项导航，无 Widgets 链接）。
+## 游戏目录与旧实例归并
+
+**游戏目录就是安装位置。** 首页和下载页共用一个「游戏目录」。默认位置为 `~/.local/share/Local Launcher/game`。要换盘，点击「更改目录…」，在对话框中选择或输入一个空目录（「浏览…」打开目录窗口）。启动时由控制器按实例或全局检查设置自动核对，没有单独的「检查与启动路径」入口。
+
+1. 升级后若检测到以前单独保存的实例，启动器会提示「归并旧实例到游戏目录」。保持原值可将旧实例归并到默认位置，也可以填写新位置。点击「取消」会保留旧布局，之后可在首页或下载页点「归并旧实例…」。
+2. 关闭游戏和其他启动器窗口，等待下载、检查和导入结束。确认路径和可用空间后，点击「确认并归并」。复制和校验期间请保持磁盘连接。
+3. 成功后，启动器会记住新位置，并按它重新计算下载清单。原文件保留作为备份。重启后可检查旧实例的存档，再在安装确认框核对新版本的目标路径。
+
+游戏目录下的 `versions/`、`assets/` 和 `libraries/` 存放托管的游戏文件，`instances/<id>/` 分别保存每个实例的存档、模组和配置。归并保留外部导入的来源引用，请保留这些来源。账号、启动器设置和 Java 运行时位置不变。
+
+若目标存在同名内容、磁盘空间不足、目录相互嵌套或遇到无法安全重建的链接，归并会停止并保留原位置。请根据提示检查，再选择空目录重试。自选磁盘离线时请先重新连接，不要在挂载点新建同名目录。
+
+## 启动验证
+
+设置页的「游戏完整性验证」与「Java 兼容性验证」默认都开启。前者核对游戏文件，后者核对选定的 Java 与游戏需要的版本和架构。自动检测 Java、自动下载运行时是独立选项。
+
+双击实例打开管理窗口，在「设置」分区调整这两项验证。新实例默认使用全局设置。关闭「使用全局设置」后可以单独调整这两项验证，再次跟随全局时保留本地选择。关闭验证后仍需读取版本描述、定位可执行的 Java 和准备启动参数。
 
 ## 旧版正式版与快照
 
@@ -129,11 +157,21 @@ Arch/CachyOS 可用仓库根目录的 `PKGBUILD` 执行 `makepkg` 本地打包�
 
 ## 游戏实例
 
-同一游戏版本可以保留多个游戏实例。首页显示「当前实例」与「游戏实例」摘要，实例页列出本机保存的实例：「新建实例」为当前检查通过的版本建立一个可命名的实例，「删除实例」移除选中的实例。每个实例有自己的 `saves/`、`mods/` 和 `config/`，启动时 `--gameDir` 指向所选实例的目录，因此修改或删除一个实例的存档、模组和配置不会影响另一个。
+在「实例」选中一行后，点击右下角「启动」。双击会打开该实例的独立管理窗口。可以同时管理多个实例，启动器一次只运行一个游戏。
 
-实例元数据保存在应用数据目录下的 `instances.json`（与 `accounts.json` 同目录），实例目录为同级的 `instances/<id>/`。游戏版本目录、`assets/`、`libraries/` 和启动器管理的 Java 运行时由所有实例共享，只读复用，不复制进实例目录。删除实例只删除它自己的目录；共享的游戏文件和 Java 保留，其他实例（以及之后重建的实例）仍可启动。应用接口在 `src/instances.h` / `src/instances.cpp`，界面与自动化测试共用同一套实例逻辑。
+点击「添加实例」，设置名称、图标、分组，选择游戏版本与加载器。所有实例沿用当前游戏目录，切换位置会走已有的迁移确认流程。同一版本可以创建多套实例，每套实例拥有独立的 `saves/`、`mods/` 和 `config/`。
 
-实例行下方显示所选实例实际生效的 Java 运行时（版本与架构）。在「Java 运行时」里选择或填写手动取得的运行时，再点「指定此 Java」，启动器先按该实例游戏版本声明的 `javaVersion` 与本机架构核对，通过才写入该实例的元数据（`instances.json` 的 `javaChoice`）；版本或架构不符时说明具体原因并列出兼容运行时供选择。指定只影响这个实例，重启后沿用，其他实例和系统默认 Java 不变；「跟随检查」取消指定，改回本轮检查的 Java。指定的运行时之后缺失、版本不符或架构不符时，启动前会说明原因、列出兼容选择并阻止启动，而不是静默换用其他 Java。
+实例索引 `instances.json` 保存在应用数据目录中，与 `accounts.json` 同级。启动器按索引恢复游戏目录和上一次选择的实例。删除实例只删除它自己的目录，其他实例共享的版本、资源、依赖库和 Java 会保留。
+
+管理窗口始终跟随打开时的实例。可以查看游戏日志、版本与其他日志，管理模组、资源包、光影包、备注、世界、服务器、截图和设置。日志只在本地查看、复制或导出。
+
+## 整合包导入与导出
+
+选择「添加实例」中的整合包导入入口，打开本机压缩包或文件夹，也可以输入 HTTPS 文件直链。支持 MultiMC、HMCL、FTB、CurseForge、Modrinth、MCBBS 和 LQJ。先核对识别出的游戏及加载器版本，确认文件选择再创建独立实例。请只导入来自可信作者的模组和配置。
+
+CurseForge 的 API 密钥默认留空，可在本机设置环境变量 `CURSEFORGE_API_KEY` 后启动；密钥只随 CurseForge API 请求发送，不写入整合包。必要文件无法自动取得时，按缺件提示手动选择本地文件，再继续导入；有校验信息的文件必须匹配，缺件时不会提交新实例。下载源锁定为「仅 BMCLAPI」时，不会自动从 Modrinth、CurseForge 等平台下载模组或自动识别来源，可在缺件列表手动选择本地文件（或切换下载源）。
+
+从实例管理窗口打开 LQJ 导出，选择随包保存的目录。已识别的模组可只保存来源，其他模组可以填写项目和具体版本 ID，或勾选放入 `data/`。存档默认不勾选，日志（`logs/`、`crash-reports/`、`*.log`）不会随包；`mods.txt` 始终写出，没有远程模组时是零字节文件。详见 [LQJ 整合包格式](docs/lqj.md)。
 
 模拟测试用假 Java 核对 `--gameDir` 与工作目录指向所选实例；真实游戏中对存档、模组和配置的实际隔离效果仍需合法游戏文件在实机上验证。
 
@@ -168,7 +206,7 @@ Arch/CachyOS 可用仓库根目录的 `PKGBUILD` 执行 `makepkg` 本地打包�
 - **自动安装**：选择推荐版本（默认最新正式版，可切最新快照）与加载器（原版/Forge/NeoForge/Fabric/Quilt/OptiFine/LiteLoader/Legacy Fabric）后进入安装清单。
 - **手动安装**：左侧版本分区列表，右侧预览所选版本的 Java 要求、类型、发布日期、加载器/OptiFine 选项与安装清单；安装清单按「必需项·游戏本体 / 必需项·游戏资源 / 必需项·运行环境 / 附加组件（可选）/ 已可复用」分组，显示条目数、大小、可复用/未知与「预计下载 X · 已可复用 Y」。
 - 选中版本后异步取版本描述并产出预览；切换选择会丢弃先返回的旧请求，预览始终对应当前选择。版本描述缺少 `javaVersion` 等声明时列为未知项而不是猜测。
-- 「其他下载」为模组、整合包、资源包、光影包四个占位入口（「即将提供」），本次不实现下载。
+- 「其他下载」的整合包入口可打开导入界面。资源包和光影包的在线下载仍未开放。
 
 版本清单与版本描述缓存在 `QStandardPaths::AppDataLocation` 下的 `catalog` 目录；取数失败时回落到上次缓存的清单，连缓存也没有时显示错误和「重试」。真实取数使用 Qt Network；自动化测试注入录制好的响应，不联网。
 
@@ -178,11 +216,11 @@ Arch/CachyOS 可用仓库根目录的 `PKGBUILD` 执行 `makepkg` 本地打包�
 
 点击「启动游戏」后的启动准备（版本描述解析、运行架构与缺失文件核对、原生库解压、旧版资源准备）在后台线程完成：界面立即进入「准备启动」并保持可操作，Java 进程仍由启动器线程创建。准备失败时不会创建进程，实例原有原生库与存档保持不变，首页给出原因与恢复建议；改选版本、实例、账号或关闭窗口会取消在途准备，迟到的结果不会启动游戏。
 
-偏好保存在应用数据目录下的 `window.json`（Linux 上为 `~/.local/share/Local Launcher/window.json`）；关闭确认开关保存在同目录的 `quit.json`。首页「问题与诊断」与「复制诊断」使用同一份文本：访问令牌、刷新令牌和登录凭据在窗口、日志文件和复制出的内容中都会替换为 `[已隐藏]`。
+偏好保存在应用数据目录下的 `window.json`（Linux 上为 `~/.local/share/Local Launcher/window.json`）；关闭确认开关保存在同目录的 `quit.json`。首页「诊断与窗口行为」中的诊断文本与「复制诊断」使用同一份文本：访问令牌、刷新令牌和登录凭据在窗口、日志文件和复制出的内容中都会替换为 `[已隐藏]`。
 
 ## 快速启动与后台刷新
 
-打开首页时优先展示本地保存的选择：上次的实例会立即填好它记录的游戏目录与 Java，首帧绘制后在后台做一次必要的本地检查（客户端、依赖库、资源索引与资源对象）。检查通过后「启动游戏」直接可用，不必再点「检查」；检查期间页面的输入、按钮和实例切换保持可操作，玩家改选后旧检查的迟到结果会被丢弃，不会覆盖新的选择。上次的实例没有记录 Java 时沿用本机 Java；记录的游戏版本目录已不存在时，首页说明原因并要求重新选择，不会静默换用其他实例。当前实例确实缺少某项内容时仍照常逐项提示，不把缺件实例当成可启动。
+打开首页时优先展示本地保存的选择：上次的实例会立即填好它记录的版本路径与 Java，首帧绘制后在后台做一次必要的本地检查（客户端、依赖库、资源索引与资源对象）。检查通过后「启动游戏」直接可用；检查期间页面的输入、按钮和实例切换保持可操作，玩家改选后旧检查的迟到结果会被丢弃，不会覆盖新的选择。上次的实例没有记录 Java 时沿用本机 Java；记录的游戏版本目录已不存在时，首页说明原因并要求重新选择，不会静默换用其他实例。当前实例确实缺少某项内容时仍照常逐项提示，不把缺件实例当成可启动。
 
 版本清单在首次进入下载页时加载（`DownloadController::loadCatalog()`），结果写入应用数据目录的 `catalog` 缓存供预览与安装使用；它不阻塞窗口操作，也不参与已就绪实例的检查与启动。取数失败（例如断网）时下载页显示错误与「重试」，本地实例照常检查和启动。关闭启动器时，仍在等待的取数会被中止，不会拖慢退出。
 
@@ -206,15 +244,15 @@ Arch/CachyOS 可用仓库根目录的 `PKGBUILD` 执行 `makepkg` 本地打包�
 
 下载页的「自动安装」与「手动安装」都通过同一个 `DownloadController` 产出预览与安装清单。选中版本后右侧显示预览；「安装此版本」先给出一份确认对话框，包含版本、下载源、安装位置、预计下载量与可复用内容、加载器/OptiFine 以及 Java 处理方式。确认后开始下载并校验，进度对话框和首页提示行都会显示进度与实际来源。取消确认不会写入任何文件。
 
-安装目标是**启动器管理的目录**（Linux 上为 `~/.local/share/Local Launcher/game`），不是玩家选择的原游戏目录。布局为 `versions/<版本>/`、`libraries/`、`assets/`，与现有检查、启动流程使用同一套目录约定。会取得客户端、按平台规则与架构筛选的依赖库、本平台原生库、资源索引、全部资源对象和日志配置；版本描述与资源索引先写入目标目录，再由下载引擎按 SHA1 校验。
+安装确认框中的「游戏目录（安装位置）」与实际下载目标一致。启动器会取得客户端、适用的依赖和原生库、资源索引与资源对象及日志配置，并按清单校验文件。
 
-- **可复用**：目标目录里已存在且校验通过的文件（再次安装、断点重试）直接复用；「游戏目录」里已有的文件也可作为只读复用来源，复制或链接到目标目录，原目录不改动。
+- **可复用** 目标中已经校验通过的文件可直接复用。切换游戏目录后，旧位置的安装重试请求失效，请从更新后的清单启动安装。
 - **续传**：下载写入 `<目标>.part`，并把已收到的字节数与来源的内容标识（ETag/Last-Modified）记在旁边；来源支持 HTTP Range 且内容未变时从断点继续（官方源用 `If-Range`，BMCLAPI 经签名跳转后也能用普通 Range 续传），内容变化或来源不执行 Range 时只重新取得该文件。校验失败的内容不会被发布成目标文件，并会重试。
 - **中断恢复**：进程在替换目标文件的两次改名之间退出时，下次打开启动器会先恢复：已完整的 `.part` 校验通过就直接生效，目标缺失则从 `<目标>.old` 恢复上一次可用的文件，失效残留被清理；生效失败时原目标与已校验内容都保留，重试不再重新下载。
 - **并发**：默认同时下载 6 个文件，可按文件重试；≥8 MB 且清单声明校验值的文件启用最多 3 路并发 Range 分块写入同一 `.part`（各分块偏移互不重叠，`.part.meta` 记录已完成区间；429、不支持 206 或短分块时降级单连接）；进度回调由控制线程周期触发。
 - **失败与暂停**：任一文件最终失败时整次安装不会标成成功；已校验的文件保留，供重试复用。安装进度对话框与首页提示直接说明失败原因和恢复操作（重试只补未完成文件、已校验内容复用、原有实例与存档未受影响）。锁定来源缺项时该文件暂停、其他文件继续，对话框列出暂停项与「重试 / 本地补件 / 仅为该文件换源」三种恢复动作。
 
-安装进行中版本列表保持可滚动、可改选查看其他版本的预览；「安装此版本」按钮在任务结束前禁用并显示「正在安装…」，选看别的版本不会把安装进度清掉。安装完成后首页自动把游戏目录指向新版本，按现有检查流程确认文件，并为它准备一个独立的游戏实例（存档、模组、配置在实例自己的目录）。删除实例只删除实例目录，共享的游戏文件保留。
+安装时仍可滚动列表和查看其他版本的预览。安装完成后，若首页空闲，启动器会选中实际安装的版本并检查文件。已有匹配实例时优先复用，新版本会创建独立实例。
 
 ## 安装 Forge
 
@@ -433,7 +471,7 @@ OptiFine 作为独立组件装到已准备好的原版游戏上，不需要另�
 全量自动化（推荐）：
 
 ```sh
-# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 45 个套件
+# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 55 个套件
 JOBS=2 ./scripts/check.sh
 ```
 
@@ -444,7 +482,7 @@ mkdir -p build/readiness
 qmake6 -o build/readiness/Makefile tests/readiness.pro
 make -C build/readiness -j4
 QT_QPA_PLATFORM=offscreen ./build/readiness/tst_readiness -silent
-# 其余套件名、工程文件与 offscreen 环境见 scripts/check.sh（45 个 run_suite）
+# 其余套件名、工程文件与 offscreen 环境见 scripts/check.sh（55 个 run_suite）
 ```
 
 界面测量（真实 KDE Wayland 会话；脚本用临时 HOME，不改真实配置；口径见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5.2）：
@@ -473,23 +511,25 @@ python3 scripts/measure-ui-rewrite.py idle    --bin build/app/laoqijun-minecraft
 `LAUNCHER_VERIFY_SIGNIN=1`（可配 `LAUNCHER_VERIFY_AUTH_NO_BROWSER=1`）可在启动时发起一次引导登录，配合 `--quit-after` 验证登录等待中的取消/退出。`--screenshot` 约 3.5 s 后抓取主窗口 1040×720 PNG 并走确认退出；`--verify-install <ms>` 在预览就绪后开始真实安装、到点取消并打印进度/断点/状态。
 
 
-**当前结果（2026-12-26）**：`scripts/check.sh` 的 45 个套件（含新增/迁移的 `quit` 16、`downloadengine` 18、`versionmodel` 13、`downloadcontroller` 20、`instancescontroller` 13、`importcontroller` 12、`instancesqml` 4、`accountscontroller` 21、`settingscontroller` 16、`modscontroller` 13、`qmlpages` 7、`qmlshell` 10 等）合计 **747 passed / 0 failed / 2 skipped**；2 项按设计跳过为 `importzip` 的真实实验包用例（需真实实验版包与 `LAUNCHER_REAL_*` 环境变量）与 `compat` 的冻结缓存用例。按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量，未在一次 `./scripts/check.sh` 调用内完成）。`qmllint`（`/usr/lib/qt6/bin/qmllint`）对 17 个 QML 文件 0 errors、147 warnings（`unqualified access`、`var` 提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。测试迁移与覆盖映射见 [docs/evidence/widgets-removal-test-migration.md](docs/evidence/widgets-removal-test-migration.md) 与 [docs/spec-status.md](docs/spec-status.md)。
+**2026-12-26 全量结果（当时 45 个套件；现 `scripts/check.sh` 为 55 个套件，见上）**：`scripts/check.sh` 的 45 个套件（含新增/迁移的 `quit` 16、`downloadengine` 18、`versionmodel` 13、`downloadcontroller` 20、`instancescontroller` 13、`importcontroller` 12、`instancesqml` 4、`accountscontroller` 21、`settingscontroller` 16、`modscontroller` 13、`qmlpages` 7、`qmlshell` 10 等）合计 **747 passed / 0 failed / 2 skipped**；2 项按设计跳过为 `importzip` 的真实实验包用例（需真实实验版包与 `LAUNCHER_REAL_*` 环境变量）与 `compat` 的冻结缓存用例。按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量，未在一次 `./scripts/check.sh` 调用内完成）。`qmllint`（`/usr/lib/qt6/bin/qmllint`）对 17 个 QML 文件 0 errors、147 warnings（`unqualified access`、`var` 提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。测试迁移与覆盖映射见 [docs/evidence/widgets-removal-test-migration.md](docs/evidence/widgets-removal-test-migration.md) 与 [docs/spec-status.md](docs/spec-status.md)。
 
 自动化测试通过控制器、模型与 QML 测试驱动，不依赖真实游戏、账号或外网（仅 `tst_download` 的流式错误正文用例与 `tst_downloadengine` 的连接复用用例使用本机回环 HTTP 服务）。真实 KDE Wayland 会话的 6 页启动/截图、下载页 936 版本、1.20.1 预览与安装 5 s 取消/断点保留、空闲退出无残留，以及低占用/首帧/包体对照，见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5；下载基准见 [docs/evidence/download-engine-benchmark.md](docs/evidence/download-engine-benchmark.md)；关闭与退出验证见 [docs/evidence/quit-validation.md](docs/evidence/quit-validation.md)；界面方案历史实测（工单 30）见 [docs/evidence/ticket-30-qt-ui.md](docs/evidence/ticket-30-qt-ui.md)。Linux KDE 桌面不再强制 `QT_QPA_PLATFORMTHEME=generic` 回退，而是跟随桌面平台主题（Breeze 配色、图标与字体）；显式设置的 `QT_QPA_PLATFORMTHEME` 优先；未显式设置 `QT_QUICK_CONTROLS_STYLE` 且系统安装 `org.kde.desktop` 时采用 KDE 桌面风格。窗口隐藏、恢复与退出后的进程存续见 `quit-validation.md` 与 `tst_quit`。
 
 ## 已知限制与未达标项（2026-12-26）
 
 - **低占用**：低占用模式（软件渲染）空闲 RSS 108,940 KiB，达成 ≤179,157 KiB 目标线（较基线证据页 223,946 KiB −51.4%；较同口径重测基线 208,548 KiB −47.8%）；硬件默认渲染 230,384 KiB，较同口径重测基线 208,548 KiB **+10.5%**，**未达**「硬件不劣于基线」；空闲 10 s CPU 0.00%；线程数硬件 25 / 低占用 15（基线 22–23）。
-- **包体**：二进制 4,088,616 → 4,724,816 B（**+15.6%**，均 not stripped），**未达**「包体不增加」；未用同方式重打 PKGBUILD 包，包体对比缺失（建议后续 strip 后同方式对比）。依赖：`ldd` 无 `libQt6Widgets`，Qt6 库 12 个（另加 keychain）；`depends` 新增建议项 `qqc2-desktop-style`（缺失时回退 Qt 默认，不阻断）。
+- **包体**：二进制 4,088,616 → 4,724,816 B（**+15.6%**，均 not stripped），**未达**「包体不增加」；当时未用相同配方重打基线包。后续[本机打包结果](#arch--cachyos-本机打包x86_64)不能代替该基线对照。依赖：`ldd` 无 `libQt6Widgets`，Qt6 库 12 个（另加 keychain）；`depends` 新增建议项 `qqc2-desktop-style`（缺失时回退 Qt 默认，不阻断）。
 - **真实会话**：6 页启动/截图、下载页 936 版本、1.20.1 预览与安装 5 s 取消/断点保留、空闲退出无残留已验证；**未做** 1.20.1 真实 UI 全量安装到完成 → 启动进入主菜单、游戏运行中关闭的真实会话复测、首次引导 → 实例 → 导入 → 账号 → 模组 → 设置 → 诊断的全流程点击。
 - **下载**：1.12.2 全新安装基准约 2.5×（187.5 → 75.1 s）；**无 HMCL 同机对比**（环境中未安装）；1.20.1 未作基准；1.20.1 真实 UI 只验证启动安装 + 5 s 取消 + 断点保留。
 - **交叉编译**：本轮环境无 llvm-mingw / Qt 目标包，**未执行** Windows/macOS 交叉编译；沿用 2026-12-22 约定（非本机只编译验证、不运行）；`scripts/cross-build-windows.sh --fetch` 可在具备工具链时执行。2026-12-22 的交叉编译记录属于 Widgets 时代树，不替代 QML-only 树的新验证。
 - **登录/凭据**：真实微软登录、设备码与 KWallet 路径未联测（由可控响应测试覆盖）；账号页「登录失败可复制诊断」未提供（登录失败显示原因与恢复建议；启动/就绪失败的脱敏诊断可复制）。
-- **功能范围**：模组/整合包/资源包/光影包下载仅预留入口（「即将提供」）；模组页只做 Fabric API 等前置库补齐；愚人节名单 `26w14a` 待人工复核。
-- **验证方式**：45 套件按 `scripts/check.sh` 同一命令行逐套件执行，未在一次 `./scripts/check.sh` 调用内完成；`qmllint` 0 errors / 147 warnings（非阻断）；`--measure-startup` 旧 144.20 ms 为 Widgets Home 首个 Paint，不可与新 QML 首帧直接比较；6 页最终截图以 `*-final.png` 为准，`settings-light-final.png` 记录下方外观覆盖限制。
+- **功能范围**。整合包支持本机文件、目录与 HTTPS 直链。暂无在线整合包市场。模组页用于补齐 Fabric API 等前置库。
+- **验证方式（2026-12-26 当时 45 套件；现为 55 套件）**：按 `scripts/check.sh` 同一命令行逐套件执行，未在一次 `./scripts/check.sh` 调用内完成；`qmllint` 0 errors / 147 warnings（非阻断）；`--measure-startup` 旧 144.20 ms 为 Widgets Home 首个 Paint，不可与新 QML 首帧直接比较；6 页最终截图以 `*-final.png` 为准，`settings-light-final.png` 记录下方外观覆盖限制。
 - **外观覆盖**：设置页/引导里的「浅色/深色」覆盖只作用于 Qt 调色板与 `styleHints`；KDE 会话下 QML/Kirigami 配色仍跟随系统配色（`settings-light-final.png` 实测仍为暗色）。默认「跟随系统」正常；如需强制浅色/深色，需后续在 QML 层覆盖 `Kirigami.Theme` 语义色或改用 KDE 系统设置。
 
 ## 开发记录与证据
+
+- [0.1.0-10 内存和文件夹可读性验证](docs/evidence/launcher-memory-0.1.0-10.md) 记录 Prism 同机对照、RSS 与 PSS 的区别和本机复测方法。
 
 - [docs/spec-status.md](docs/spec-status.md)：历史 35 张工单与 QML 重写 01–09 的实施状态、真实验证范围与未完成项。
 - [docs/requirements.md](docs/requirements.md)、[GLOSSARY.md](GLOSSARY.md)、[docs/adr/](docs/adr/)：需求、领域术语与架构决策。

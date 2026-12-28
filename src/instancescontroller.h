@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog.h"
+#include "checksettings.h"
 #include "instances.h"
 #include "java.h"
 #include "launch.h"
@@ -19,6 +20,7 @@
 #include <memory>
 
 class GameLauncher;
+class QFileSystemWatcher;
 class QThreadPool;
 
 // 首页实例与启动控制器的构造选项：全部可选，测试用显式路径隔离数据。
@@ -49,7 +51,7 @@ struct InstanceView {
 
 // 实例列表（C++ 模型）：供 QML 的 ListView / ComboBox 直接使用。
 // 角色名：instanceId、name、gameVersion、loaderText、javaText、javaTip、readyState、readyText、
-// problemCount、selected、directory、versionDirectory、hasJavaChoice。
+// problemCount、selected、directory、versionDirectory、hasJavaChoice、groupName、instanceIcon。
 class InstancesModel : public QAbstractListModel {
     Q_OBJECT
 
@@ -68,6 +70,8 @@ public:
         DirectoryRole,
         VersionDirectoryRole,
         HasJavaChoiceRole,
+        GroupNameRole,
+        InstanceIconRole,
     };
     explicit InstancesModel(QObject *parent = nullptr);
 
@@ -142,6 +146,8 @@ class InstancesController : public QObject {
     Q_PROPERTY(QString launchSuggestion READ launchSuggestion NOTIFY launchChanged)
     Q_PROPERTY(QString launchLogExcerpt READ launchLogExcerpt NOTIFY launchChanged)
     Q_PROPERTY(bool running READ running NOTIFY launchChanged)
+    // 当前正在启动准备或运行的实例 id；一次至多一个，空闲时为空。
+    Q_PROPERTY(QString runningInstanceId READ runningInstanceId NOTIFY launchChanged)
     Q_PROPERTY(bool canLaunch READ canLaunch NOTIFY launchAvailabilityChanged)
     Q_PROPERTY(bool canCheck READ canCheck NOTIFY launchAvailabilityChanged)
     Q_PROPERTY(int launchCount READ launchCount NOTIFY launchChanged)
@@ -175,7 +181,10 @@ public:
     using CancelableRegistrar = std::function<QString(const QString &kind, const QString &label,
                                                       std::function<void()> cancel)>;
     using CancelableRemover = std::function<void(const QString &id)>;
+    using OptionsReadinessCheck = std::function<QFuture<Readiness>(
+        const QString &gamePath, const QString &javaPath, const ReadinessOptions &options)>;
     void setReadinessCheck(ReadinessCheck check);
+    void setOptionsReadinessCheck(OptionsReadinessCheck check);
     void setReportHandler(std::function<void(const Readiness &)> handler);
     void setLaunchPreparation(LaunchPrepare prepare);
     void setIdentityProvider(std::function<LaunchIdentity()> provider);
@@ -213,7 +222,15 @@ public:
 
     bool checking() const { return m_checking; }
     bool checkLocked() const { return m_checking && !m_automaticCheck; }
-    bool ready() const { return m_report.ready() && !m_checking; }
+    bool ready() const
+    {
+        if (m_checking) return false;
+        if (m_report.version.size() == 0 || m_report.versionDirectory.size() == 0
+            || m_report.issues.size() > 0)
+            return false;
+        // 报告必须仍适用于当前实例/路径：切换实例、同版多实例的不同 Java/开关或全局开关变化后失效。
+        return reportFresh();
+    }
     QString badgeText() const { return m_badgeText; }
     int badgeLevel() const { return m_badgeLevel; }
     QString statusText() const { return m_statusText; }
@@ -239,6 +256,7 @@ public:
     QString launchSuggestion() const { return m_launchSuggestion; }
     QString launchLogExcerpt() const { return m_launchLogExcerpt; }
     bool running() const;
+    QString runningInstanceId() const { return m_runningInstanceId; }
     bool canLaunch() const;
     bool canCheck() const;
     int launchCount() const { return m_launchCount; }
@@ -287,7 +305,18 @@ public slots:
     Q_INVOKABLE void refreshIdentity();
     Q_INVOKABLE QString instanceIdAt(int row) const;
     Q_INVOKABLE QString versionChoiceAt(int row) const;
-    // 导入完成回调：重新载入实例、选中新实例并把它设为当前游戏目录后开始检查。
+    // 实例管理窗口接口：读取完整详情、局部更新（名称/分组/图标/备注/Java 指定/检查开关）。
+    Q_INVOKABLE QVariantMap instanceDetails(const QString &id) const;
+    Q_INVOKABLE bool updateInstance(const QString &id, const QVariantMap &values);
+    // 按 id 直接启动：不依赖首页手动检查，启动时按有效检查设置核对后再准备启动。
+    Q_INVOKABLE bool launchInstance(const QString &id);
+    // 停止正在启动准备或运行的实例；id 必须与 runningInstanceId 一致。
+    Q_INVOKABLE bool stopInstance(const QString &id);
+    // 重新读取全局检查开关，并让失效的检查报告/启动准备立即作废（切换后立即生效）。
+    Q_INVOKABLE void revalidateCheckSettings();
+    void reloadGameDirectory();
+    void onVersionInstalled(const QString &versionDirectory, const QString &javaExecutable);
+    // 导入完成后选择新实例并检查其版本路径。
     Q_INVOKABLE void onInstanceImported(const QString &instanceId);
 
 signals:
@@ -318,7 +347,21 @@ private:
     void showPhase(LaunchPhase phase, const QString &detail);
     void versionRefreshFinished();
     bool ensureInstance(QString *error);
-    bool blockLaunchForInstanceJava(const GameInstance &chosen);
+    bool blockLaunchForInstanceJava(const GameInstance &chosen, const EffectiveChecks &checks);
+    bool resolveIdentity(LaunchIdentity *identity, QString *playerName);
+    // 有效检查开关与启动用 Java（指定 > 上次使用的可用运行时 > 当前 Java 字段/自动检测）。
+    EffectiveChecks effectiveChecksFor(const GameInstance &item) const;
+    EffectiveChecks globalChecksEffective() const;
+    QString launchJavaFor(const GameInstance &item) const;
+    // 检查报告是否仍适用于该实例/当前无实例上下文：版本、有效开关与 Java 都要一致。
+    bool reportMatchesInstance(const GameInstance &item) const;
+    bool reportMatchesUnbound() const;
+    bool reportFresh() const;
+    bool launchTargetIsCurrent(const GameInstance &item) const;
+    void reloadGlobalChecks();
+    void watchChecksFile();
+    // 按当前报告与实例/全局设置核对，失效时清理报告（不发起新检查）。
+    void invalidateStaleReport();
     void selectInstanceForVersion(const QString &versionDirectory);
     void applyInstanceSelection(const GameInstance &item);
     void refreshInstanceJava(bool clearChoices = true);
@@ -331,7 +374,7 @@ private:
     void failAction(const QString &message);
     void failLaunchBeforeStart(const QString &title, const QString &reason, const QString &suggestion,
                                const QStringList &report, const QString &badge = QStringLiteral("启动失败"),
-                               int badgeLevel = 3);
+                               int badgeLevel = 3, bool affectsSelection = true);
     void cancelPendingLaunch(const QString &reason);
     void restoreBadge();
     QString instanceNameForReport() const;
@@ -355,6 +398,7 @@ private:
     QFutureWatcher<Catalog> m_versionWatcher;
 
     ReadinessCheck m_readinessCheck;
+    OptionsReadinessCheck m_optionsReadinessCheck;
     LaunchPrepare m_launchPrepare;
     std::function<void(const Readiness &)> m_reportHandler;
     std::function<LaunchIdentity()> m_identityProvider;
@@ -367,6 +411,9 @@ private:
     CatalogSetup m_catalogSetup;
 
     Readiness m_report;
+    // 报告对应的有效检查开关与 Java；切换设置或实例 Java 后报告立即失效。
+    EffectiveChecks m_reportOptions;
+    QString m_reportJavaPath;
     QStringList m_issues;
     QStringList m_failureReport;
     QStringList m_versionChoices;
@@ -396,6 +443,12 @@ private:
     bool m_autoCheckOnRestore = true;
     int m_selectionEpoch = 0;
     int m_checkEpoch = 0;
+    EffectiveChecks m_checkOptions;
+    QString m_checkInstanceId;
+    QString m_checkJavaPath;
+    QString m_checkVersionDirectory;
+    GlobalCheckSettings m_globalChecks;
+    QFileSystemWatcher *m_checksWatcher = nullptr;
 
     bool m_launchPreparing = false;
     int m_launchEpoch = 0;
@@ -410,6 +463,17 @@ private:
     bool m_launchSuppressed = false;
     int m_launchCount = 0;
     bool m_destroying = false;
+    // 本次启动准备的目标实例与上下文（旧 launch() 与 launchInstance() 共用同一套准备/进程状态）。
+    QString m_launchTargetId;
+    QString m_launchCheckDirectory;
+    QString m_launchCheckVersionDirectory;
+    EffectiveChecks m_launchCheckOptions;
+    QString m_launchCheckJava;
+    std::shared_ptr<Readiness> m_launchCheck;
+    bool m_launchDirect = false;
+    bool m_launchAffectsSelection = true;
+    // 正在启动准备或运行的实例 id（runningInstanceId 属性）；一次至多一个。
+    QString m_runningInstanceId;
 
     LaunchIdentity m_identity;
     QString m_latestRelease;

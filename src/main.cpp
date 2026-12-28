@@ -8,8 +8,11 @@
 #include "downloadcontroller.h"
 #include "downloadsupport.h"
 #include "importcontroller.h"
+#include "packcontroller.h"
+#include "instancefiles.h"
 #include "install.h"
 #include "instancescontroller.h"
+#include "gamedirectorycontroller.h"
 #include "modscontroller.h"
 #include "onboarding.h"
 #include "settingscontroller.h"
@@ -20,12 +23,9 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QImage>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLibraryInfo>
 #include <QPointer>
 #include <QQmlApplicationEngine>
@@ -41,6 +41,9 @@
 #include <QtConcurrentRun>
 #include <cstdio>
 #include <cstdlib>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <functional>
 #include <memory>
 #include <utility>
@@ -240,24 +243,11 @@ int main(int argc, char **argv)
     }
 
     // ---- 低占用模式（软件渲染，重启生效）----
-    // 在创建首个 QQuickWindow 与加载 QML 之前读取应用数据目录 render.json：schema=1、lowFootprint 默认 false
-    //（与设置页 SettingsController::lowFootprintRenderPath / loadLowFootprintRender 的约定一致）。
-    // 默认硬件渲染（玩家选择）；lowFootprint=true 时使用 Qt Quick 软件渲染后端，无需 GPU 且空闲占用更低。
-    bool lowFootprint = false;
-    {
-        QString renderDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        if (renderDir.isEmpty()) renderDir = QDir::home().filePath(".local-launcher");
-        QFile renderFile(renderDir + "/render.json");
-        if (renderFile.open(QIODevice::ReadOnly)) {
-            const auto document = QJsonDocument::fromJson(renderFile.readAll());
-            if (document.isObject() && document.object().value("schema").toInt() == 1)
-                lowFootprint = document.object().value("lowFootprint").toBool(false);
-        }
-    }
-    if (lowFootprint) {
-        // 必须在创建首个 QQuickWindow 之前调用；QML 加载/渲染随后走软件后端。
+    // 首个窗口创建前决定渲染后端。已保存的选择和 Qt 显式后端参数均保留。
+    if (loadLowFootprintRender() && qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")
+        && qEnvironmentVariableIsEmpty("QSG_RHI_BACKEND")) {
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
-        std::printf("render: low-footprint software rendering enabled (render.json)\n");
+        std::printf("render: low-footprint software rendering enabled\n");
         std::fflush(stdout);
     }
 
@@ -329,10 +319,10 @@ int main(int argc, char **argv)
     const auto makeCatalogSetup = [&policy] {
         return CatalogSetup{httpFetch(), CatalogCache::defaults(), {}, policy};
     };
-    const auto makeInstallSetup = [&policy] {
-        // 游戏文件与 Java 运行时都安装到启动器管理的应用数据目录，不写玩家的原游戏目录。
+    GameDirectoryController gameDirectory;
+    const auto makeInstallSetup = [&policy, &gameDirectory] {
         return InstallSetup{httpFetch(), httpDownloadFetch(), policy,
-                            defaultGameRoot(), defaultJavaRoot(),
+                            gameDirectory.path(), defaultJavaRoot(),
                             QStandardPaths::findExecutable(QString("java"))};
     };
     DownloadController downloadsController(makeCatalogSetup(), makeInstallSetup());
@@ -383,6 +373,84 @@ int main(int argc, char **argv)
          policy},
         &appController);
 
+    // 新建窗口独占版本选择，不会改变主下载页的预览或复用已有实例。
+    DownloadController creator(makeCatalogSetup(), makeInstallSetup());
+    InstanceFiles instanceFiles;
+    PackController packsController;
+    packs::Setup packSetup;
+    const auto updatePackSetup = [&] {
+        packSetup.catalog = makeCatalogSetup();
+        packSetup.install = makeInstallSetup();
+        if (!settingsController.javaPath().isEmpty())
+            packSetup.install.systemJava = settingsController.javaPath();
+        packSetup.allowJavaDownload = settingsController.autoDownloadJava();
+        packsController.setSetup(packSetup);
+        creator.setCatalogSetup(packSetup.catalog);
+        creator.setInstallSetup(packSetup.install);
+    };
+    QObject::connect(&settingsController, &SettingsController::javaPathChanged, &creator, updatePackSetup);
+    packsController.setCreator([&creator] { return creator.install(); }, [&creator] { creator.cancel(); },
+                               [&creator] { return creator.installError(); });
+    packsController.setGuard([&]() -> QString {
+        if (appController.quitting() || downloadsController.installing() || importController.importing()
+            || modsController.busy() || instancesController.gameRunning())
+            return QStringLiteral("请等待当前任务或游戏结束后再创建实例。");
+        return gameDirectory.installationError();
+    });
+    creator.setDirectoryCheck([&]() -> QString {
+        if (downloadsController.installing()) return QStringLiteral("请等待下载页的安装完成。");
+        return gameDirectory.installationError();
+    });
+    downloadsController.setDirectoryCheck([&]() -> QString {
+        if (packsController.busy()) return QStringLiteral("请等待实例任务完成。");
+        return gameDirectory.installationError();
+    });
+    QObject::connect(&creator, &DownloadController::installFinished, &packsController, [&](bool ok) {
+        packsController.finishCreation(creator.lastInstallResult(), ok ? QString() : creator.installError());
+    });
+    const auto selectNew = [&](const QString &id) {
+        instancesController.onInstanceImported(id);
+        modsController.refresh();
+    };
+    QObject::connect(&packsController, &PackController::created, &instancesController, selectNew);
+    QObject::connect(&packsController, &PackController::imported, &instancesController, selectNew);
+    QString packTask;
+    QObject::connect(&packsController, &PackController::busyChanged, &appController, [&] {
+        if (packsController.busy()) {
+            packTask = appController.registerCancelable("install", packsController.status(),
+                                                       [&packsController] { packsController.cancel(); });
+        } else {
+            appController.removeCancelable(packTask);
+            packTask.clear();
+        }
+    });
+
+    // 游戏目录与检查路径分离。切换时不允许有仍会写入旧位置的任务。
+    gameDirectory.setBusyCheck([&] {
+        return appController.quitting() || appController.hasActiveTasks()
+            || !instancesController.canCheck() || instancesController.versionsRefreshing()
+            || importController.importing() || modsController.busy()
+            || downloadsController.installing() || downloadsController.catalogLoading()
+            || downloadsController.previewLoading() || downloadsController.loadersLoading()
+            || downloadsController.optiFineLoading() || packsController.busy() || creator.installing()
+            || creator.catalogLoading() || creator.previewLoading() || creator.loadersLoading()
+            || creator.optiFineLoading();
+    });
+    QObject::connect(&gameDirectory, &GameDirectoryController::directoryChanged,
+                     &appController, [&] {
+        downloadsController.setInstallSetup(makeInstallSetup());
+        updatePackSetup();
+        importController.reset();
+        instancesController.reloadGameDirectory();
+        modsController.refresh();
+    });
+    QObject::connect(&downloadsController, &DownloadController::installSucceeded,
+                     &appController, [&] {
+        const auto &result = downloadsController.lastInstallResult();
+        instancesController.onVersionInstalled(result.versionDirectory, result.java.executable);
+        modsController.refresh();
+    });
+
     // 关闭/退出与窗口动作接线：窗口策略意图、游戏 detach 与在途任务全部接入 AppController；
     // QML 主窗口在加载成功后通过 setMainWindow 注入，窗口动作只作用于它。
     // 退出确认后游戏继续运行：QML 实例页启动的游戏交给系统继续，不随启动器退出而结束。
@@ -428,6 +496,7 @@ int main(int argc, char **argv)
             // 重新下发策略：下载页预览/安装立即使用新的首选来源。
             downloadsController.setCatalogSetup(makeCatalogSetup());
             downloadsController.setInstallSetup(makeInstallSetup());
+            updatePackSetup();
             std::printf("source probe: preferred %s at %.2f ms\n",
                         qPrintable(downloadSourceName(policy.preferred)), timer.nsecsElapsed() / 1e6);
             std::fflush(stdout);
@@ -442,12 +511,15 @@ int main(int argc, char **argv)
 
     // ---- 设置联动与引导/账号接线（批 2/3 控制器）----
     // 下载档位/限速：从默认 DownloadOptions 构造后应用档位，再下发给下载控制器。
-    const auto applyDownloadTuning = [&downloadsController](const DownloadTuning &tuning) {
+    const auto applyDownloadTuning = [&](const DownloadTuning &tuning) {
         DownloadOptions options;
         options.profile = tuning.profile;
         options.rateLimitKBps = tuning.rateLimitKBps;
         applyDownloadProfile(tuning.profile, &options);
         downloadsController.setDownloadOptions(options);
+        creator.setDownloadOptions(options);
+        packSetup.options = options;
+        updatePackSetup();
     };
     applyDownloadTuning(settingsController.downloadTuning());
     QObject::connect(&settingsController, &SettingsController::downloadTuningChanged,
@@ -458,6 +530,7 @@ int main(int argc, char **argv)
         policy = updated;
         downloadsController.setCatalogSetup(makeCatalogSetup());
         downloadsController.setInstallSetup(makeInstallSetup());
+        updatePackSetup();
         modsController.setSourcePolicy(updated);
         instancesController.setCatalogSetup(makeCatalogSetup());
         appController.setSourceStatusText(sourceStatusText(policy, false));
@@ -482,6 +555,10 @@ int main(int argc, char **argv)
                                                  kde_theme::colorSchemeName());
     qmlEngine->rootContext()->setContextProperty("app", &appController);
     qmlEngine->rootContext()->setContextProperty("downloads", &downloadsController);
+    qmlEngine->rootContext()->setContextProperty("creator", &creator);
+    qmlEngine->rootContext()->setContextProperty("packs", &packsController);
+    qmlEngine->rootContext()->setContextProperty("instanceFiles", &instanceFiles);
+    qmlEngine->rootContext()->setContextProperty("gameDirectory", &gameDirectory);
     // 批 2/3 控制器：实例与启动、导入、账号、设置、模组（Main.qml 与各页面用 typeof 守卫）。
     qmlEngine->rootContext()->setContextProperty("instances", &instancesController);
     qmlEngine->rootContext()->setContextProperty("importer", &importController);
@@ -524,6 +601,30 @@ int main(int argc, char **argv)
         return 2;
     }
     appController.setMainWindow(qmlWindow);
+    // 不在每一帧回收。窗口隐藏后放掉场景图，页面切换/首次启动后等 UI 安静下来再回收一次。
+    qmlWindow->setPersistentGraphics(false);
+    qmlWindow->setPersistentSceneGraph(false);
+    QTimer reclaim;
+    reclaim.setSingleShot(true);
+    reclaim.setInterval(1500);
+    QObject::connect(&reclaim, &QTimer::timeout, qmlWindow, [&qmlEngine, qmlWindow] {
+        if (!qmlEngine) return;
+        if (!qmlWindow->isVisible()) qmlWindow->releaseResources();
+        qmlEngine->collectGarbage();
+        qmlEngine->trimComponentCache();
+#if defined(__GLIBC__)
+        // glibc 的多线程分配区可能继续驻留已归还的下载缓冲区。
+        malloc_trim(0);
+#endif
+    });
+    QObject::connect(qmlWindow, &QWindow::visibleChanged, &reclaim, [&reclaim](bool visible) {
+        if (!visible) reclaim.start();
+    });
+    // 导航栏和程序请求都修改 Main.qml 的 currentNav。
+    QObject::connect(qmlWindow, SIGNAL(currentNavChanged()), &reclaim, SLOT(start()));
+    QObject::connect(&downloadsController, &DownloadController::installFinished, &reclaim,
+                     [&reclaim] { reclaim.start(); });
+    if (!measureStartup) reclaim.start();
     // 仅验证用：启动后切到指定导航页（真实会话冒烟；正常启动保持首页）。
     if (!startPage.isEmpty())
         QMetaObject::invokeMethod(qmlRoot, "navigate", Q_ARG(QVariant, startPage));
@@ -601,10 +702,10 @@ int main(int argc, char **argv)
                         qPrintable(downloadsController.installStatusText()),
                         qPrintable(downloadsController.installError()));
             const QString version = downloadsController.selectedVersionId();
-            const QString part = defaultGameRoot() + "/versions/" + version + "/" + version + ".jar.part";
+            const QString part = gameDirectory.path() + "/versions/" + version + "/" + version + ".jar.part";
             const QFileInfo partInfo(part);
             std::printf("verify-install: gameRoot=%s partExists=%d partBytes=%lld resultFiles=%d downloaded=%d reused=%d\n",
-                        qPrintable(defaultGameRoot()),
+                        qPrintable(gameDirectory.path()),
                         partInfo.exists() ? 1 : 0,
                         static_cast<long long>(partInfo.exists() ? partInfo.size() : 0),
                         downloadsController.installResult().value("files").toInt(),
@@ -648,17 +749,14 @@ int main(int argc, char **argv)
         // 加载与首帧渲染；不含同步网络探测（源探测已移到首帧后的后台线程）。
         // 与基线对照：正常启动 QML 首帧热态中位 351.3 ms（旧 --measure-startup 的 144 ms 口径是
         // Widgets Home 首个 Paint，不再作为 QML 外壳的唯一对照；见 evidence 说明）。
-        bool reported = false;
-        QObject::connect(qmlWindow, &QQuickWindow::frameSwapped, qmlWindow, [&] {
-            if (reported) return;
-            reported = true;
+        QObject::connect(qmlWindow, &QQuickWindow::frameSwapped, qmlWindow, [&app, &timer] {
             std::printf("first frame: %.2f ms\n", timer.nsecsElapsed() / 1e6);
             std::fflush(stdout);
             // 首帧信号可能来自渲染线程：排队回主线程调用 exit(0) 结束事件循环。
             // 实测 QGuiApplication 下 QTimer::singleShot(0, &app, quit) 在首帧时点不生效
             // （quit() 成为空操作，--measure-startup 进程不退出）；exit(0) 直接结束全部事件循环。
             QMetaObject::invokeMethod(&app, [] { QCoreApplication::exit(0); }, Qt::QueuedConnection);
-        });
+        }, Qt::SingleShotConnection);
     }
     if (quitAfterMs >= 0) {
         QTimer::singleShot(quitAfterMs, &appController, [&appController, &timer] {
@@ -684,6 +782,8 @@ int main(int argc, char **argv)
         std::fflush(stdout);
         // 取消并清理后台工作：自有任务池、引导登录池、源探测池与全局线程池都必须有界等待，
         // 否则 QThreadPool 析构会无限等待仍在运行的任务。无法排空时 flush 后强制退出。
+        packsController.cancel();
+        creator.cancelLoad();
         cancelActiveCatalogFetch();
         if (g_onboardingAuth) g_onboardingAuth->cancel();
         // 实例/启动控制器与账号控制器各自持有受管线程池与在途登录/检查：先取消再有界等待。

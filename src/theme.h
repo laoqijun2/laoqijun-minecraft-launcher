@@ -11,7 +11,7 @@ namespace kde_theme {
 // 不修改 QT_QPA_PLATFORMTHEME：尊重玩家或桌面会话显式选择的平台主题。
 void applyDesktopIntegration(QGuiApplication *app);
 
-// 应用 setup.json 中显式选择的外观（dark/light）；"system" 时保持桌面默认不覆盖。
+// 应用 setup.json 中显式选择的外观（dark/light）；"system" 时撤销覆盖，恢复桌面配色。
 void applyAppearanceOverride(const QString &appearance);
 
 // 读取 ~/.config/kdeglobals 的 Theme=，没有配置时按当前配色回落到

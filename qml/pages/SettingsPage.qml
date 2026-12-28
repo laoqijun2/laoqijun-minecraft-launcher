@@ -633,7 +633,7 @@ Kirigami.ScrollablePage {
                 QQC2.CheckBox {
                     objectName: "lowFootprintCheck"
                     text: "低占用模式（软件渲染）"
-                    checked: root.ctrl ? root.ctrl.lowFootprintRender : false
+                    checked: root.ctrl ? root.ctrl.lowFootprintRender : true
                     onClicked: if (root.ctrl) root.ctrl.lowFootprintRender = checked
                 }
                 QQC2.Label {
@@ -643,16 +643,61 @@ Kirigami.ScrollablePage {
                     color: Kirigami.Theme.textColor
                     text: root.ctrl
                           ? (root.ctrl.lowFootprintRender
-                             ? "当前状态：已开启（重启后生效，使用软件渲染）"
-                             : "当前状态：已关闭（默认，使用硬件渲染）")
+                             ? "当前状态：已开启（默认，软件渲染，重启后生效）"
+                             : "当前状态：已关闭（硬件渲染，重启后生效）")
                           : ""
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "写入应用数据目录的 render.json；需要重启启动器后生效，不会即时切换渲染后端。"
-                          + "开启后以 Qt Quick 软件渲染降低空闲内存占用，适合低配或远程桌面环境。"
+                    text: "默认使用软件渲染以减少内存占用。如果滚动不够流畅，可以关闭此项使用硬件渲染。更改后请重启启动器。"
+                }
+            }
+        }
+
+        // ---- 启动前检查（全局默认） ----
+        Kirigami.AbstractCard {
+            objectName: "checksCard"
+            Layout.fillWidth: true
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Heading {
+                        level: 2
+                        text: "启动前检查"
+                        color: Kirigami.Theme.textColor
+                    }
+                    Item { Layout.fillWidth: true }
+                    QQC2.Label {
+                        objectName: "checksSavedLabel"
+                        visible: root.savedFor("checks")
+                        text: "已保存"
+                        color: Kirigami.Theme.positiveTextColor
+                    }
+                }
+                QQC2.CheckBox {
+                    objectName: "verifyGameCheck"
+                    text: "验证游戏文件完整性（有校验信息时校验）"
+                    checked: root.ctrl ? root.ctrl.verifyGame : true
+                    onClicked: if (root.ctrl) root.ctrl.verifyGame = checked
+                }
+                QQC2.CheckBox {
+                    objectName: "verifyJavaCheck"
+                    text: "验证 Java 版本兼容性"
+                    checked: root.ctrl ? root.ctrl.verifyJava : true
+                    onClicked: if (root.ctrl) root.ctrl.verifyJava = checked
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Kirigami.Theme.neutralTextColor
+                    text: "两项默认开启，切换后立即生效（写入 checks.json）。关闭后对应验证会被真实跳过，"
+                          + "但仍保留最低启动条件：版本描述完整、文件存在可读、路径安全与 Java 可执行/架构核对。"
+                          + "每个实例的「使用全局设置」是自己的总开关：跟随这里或使用实例记住的本地选择，"
+                          + "切换时本地值保留。"
+                          + "自动检测/自动下载 Java 是独立设置，不受这里影响。"
                 }
             }
         }

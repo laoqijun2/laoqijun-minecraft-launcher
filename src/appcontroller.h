@@ -28,6 +28,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString quitDescription READ quitDescription NOTIFY busyChanged)
     Q_PROPERTY(bool canQuit READ canQuit NOTIFY quittingChanged)
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
+    Q_PROPERTY(bool hiddenByPolicy READ hiddenByPolicy NOTIFY hiddenByPolicyChanged)
     Q_PROPERTY(bool confirmOnClose READ confirmOnClose WRITE setConfirmOnClose NOTIFY confirmOnCloseChanged)
     // 下载源状态文案（例如「自动 · 当前首选 BMCLAPI」「仅官方源」「自动 · 正在测速…」）：
     // 启动时由 main.cpp 按 source.json / 测速缓存 / 后台探测结果更新，QML 绑定展示。
@@ -44,6 +45,7 @@ public:
     QString quitDescription() const;
     bool canQuit() const { return !m_quitting; }
     bool quitting() const { return m_quitting; }
+    bool hiddenByPolicy() const { return m_hiddenByPolicy; }
     bool hasActiveTasks() const { return !m_tasks.isEmpty(); }
     int activeTaskCount() const { return m_tasks.size(); }
     int quitWaitTimeoutMs() const { return m_quitWaitMs; }
@@ -102,6 +104,7 @@ signals:
     void quitDialogVisibleChanged();
     void busyChanged();
     void quittingChanged();
+    void hiddenByPolicyChanged();
     void confirmOnCloseChanged();
     // 确认退出流程已启动（对话框隐藏后发出）。
     void closeConfirmed();

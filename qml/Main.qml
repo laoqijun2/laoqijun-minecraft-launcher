@@ -30,6 +30,14 @@ Kirigami.ApplicationWindow {
     property string pageSourceOverride: ""
     // 页面加载失败后点「重试」时短暂清空页面源再恢复，触发 Loader 重新加载同一页面。
     property bool pageLoadPending: false
+    // 实例管理/新建窗口：由主窗口按需用 Qt.createComponent 创建；窗口自行 close()，这里经 closing 清理引用与组件。
+    property var newInstanceComponent: null
+    property var newInstanceWindow: null
+    property string pendingNewInstanceTab: "custom"
+    property var instanceWindowComponent: null
+    property var instanceWindows: ({})
+    property var pendingInstanceIds: []
+    property string windowError: ""
 
     readonly property var navItems: [
         { key: "home", label: "首页", icon: "go-home" },
@@ -81,10 +89,195 @@ Kirigami.ApplicationWindow {
         Qt.callLater(function() { root.pageLoadPending = false })
     }
 
+    // ---- 添加实例窗口（单个；已打开时切页签并置前，关闭后销毁窗口与组件） ----
+    function openNewInstanceWindow(tab) {
+        var initial = String(tab || "").trim() === "pack" ? "pack" : "custom"
+        root.windowError = ""
+        if (root.newInstanceWindow) {
+            if (!root.newInstanceWindow.visible && typeof root.newInstanceWindow.open === "function") {
+                root.newInstanceWindow.open(initial)
+                return
+            }
+            if (typeof root.newInstanceWindow.setTab === "function")
+                root.newInstanceWindow.setTab(initial)
+            if (!root.newInstanceWindow.visible)
+                root.newInstanceWindow.show()
+            root.newInstanceWindow.raise()
+            return
+        }
+        root.pendingNewInstanceTab = initial
+        if (root.newInstanceComponent)
+            return
+        var comp = Qt.createComponent("dialogs/NewInstanceWindow.qml")
+        root.newInstanceComponent = comp
+        if (comp.status === Component.Ready) {
+            root.createNewInstanceWindow()
+        } else if (comp.status === Component.Error) {
+            root.failNewInstanceWindow()
+        } else {
+            comp.statusChanged.connect(function() {
+                if (root.newInstanceComponent !== comp)
+                    return
+                if (comp.status === Component.Ready)
+                    root.createNewInstanceWindow()
+                else if (comp.status === Component.Error)
+                    root.failNewInstanceWindow()
+            })
+        }
+    }
+    function failNewInstanceWindow() {
+        var comp = root.newInstanceComponent
+        root.newInstanceComponent = null
+        if (comp && typeof comp.destroy === "function")
+            comp.destroy()
+        root.windowError = "无法打开添加实例窗口；请检查安装文件是否完整。"
+    }
+    function createNewInstanceWindow() {
+        var comp = root.newInstanceComponent
+        if (!comp || comp.status !== Component.Ready || root.newInstanceWindow)
+            return
+        var win = comp.createObject(null, { "initialTab": root.pendingNewInstanceTab })
+        if (!win) {
+            root.failNewInstanceWindow()
+            return
+        }
+        root.newInstanceWindow = win
+        win.closing.connect(function(close) { root.onNewInstanceWindowClosing(win) })
+        if (typeof win.open === "function")
+            win.open(root.pendingNewInstanceTab)
+        else
+            win.show()
+    }
+    function onNewInstanceWindowClosing(win) {
+        if (root.newInstanceWindow !== win)
+            return
+        root.newInstanceWindow = null
+        var comp = root.newInstanceComponent
+        root.newInstanceComponent = null
+        Qt.callLater(function() {
+            if (win && typeof win.destroy === "function")
+                win.destroy()
+            if (comp && typeof comp.destroy === "function")
+                comp.destroy()
+        })
+    }
+
+    // ---- 实例管理窗口（每个实例 id 只开一个；按 id 固定，不依赖主窗口当前选中项） ----
+    function openInstanceWindow(instanceId) {
+        var id = String(instanceId || "").trim()
+        if (id.length === 0)
+            return
+        root.windowError = ""
+        var existing = root.instanceWindows[id]
+        if (existing) {
+            if (typeof existing.open === "function")
+                existing.open()
+            else {
+                if (!existing.visible)
+                    existing.show()
+                existing.raise()
+            }
+            return
+        }
+        for (var i = 0; i < root.pendingInstanceIds.length; ++i) {
+            if (root.pendingInstanceIds[i] === id)
+                return
+        }
+        root.pendingInstanceIds = root.pendingInstanceIds.concat([id])
+        if (root.instanceWindowComponent) {
+            if (root.instanceWindowComponent.status === Component.Ready)
+                root.createPendingInstanceWindows()
+            return
+        }
+        var comp = Qt.createComponent("dialogs/InstanceWindow.qml")
+        root.instanceWindowComponent = comp
+        if (comp.status === Component.Ready) {
+            root.createPendingInstanceWindows()
+        } else if (comp.status === Component.Error) {
+            root.failInstanceWindowComponent()
+        } else {
+            comp.statusChanged.connect(function() {
+                if (root.instanceWindowComponent !== comp)
+                    return
+                if (comp.status === Component.Ready)
+                    root.createPendingInstanceWindows()
+                else if (comp.status === Component.Error)
+                    root.failInstanceWindowComponent()
+            })
+        }
+    }
+    function failInstanceWindowComponent() {
+        var comp = root.instanceWindowComponent
+        root.instanceWindowComponent = null
+        root.pendingInstanceIds = []
+        if (comp && typeof comp.destroy === "function")
+            comp.destroy()
+        root.windowError = "无法打开实例管理窗口；请检查安装文件是否完整。"
+    }
+    function createPendingInstanceWindows() {
+        var comp = root.instanceWindowComponent
+        if (!comp || comp.status !== Component.Ready)
+            return
+        var pending = root.pendingInstanceIds
+        root.pendingInstanceIds = []
+        for (var i = 0; i < pending.length; ++i)
+            root.createInstanceWindow(pending[i], comp)
+    }
+    function createInstanceWindow(id, comp) {
+        if (root.instanceWindows[id])
+            return
+        var win = comp.createObject(null, { "instanceId": id })
+        if (!win) {
+            root.windowError = "无法打开实例管理窗口；请检查安装文件是否完整。"
+            return
+        }
+        root.instanceWindows[id] = win
+        win.closing.connect(function(close) { root.onInstanceWindowClosing(id, win) })
+        if (typeof win.open === "function")
+            win.open()
+        else {
+            win.show()
+            win.raise()
+        }
+    }
+    function onInstanceWindowClosing(id, win) {
+        if (root.instanceWindows[id] === win)
+            root.instanceWindows[id] = null
+        var remaining = 0
+        for (var key in root.instanceWindows) {
+            if (root.instanceWindows[key])
+                remaining++
+        }
+        Qt.callLater(function() {
+            if (win && typeof win.destroy === "function")
+                win.destroy()
+            if (remaining === 0 && root.pendingInstanceIds.length === 0 && root.instanceWindowComponent) {
+                var comp = root.instanceWindowComponent
+                root.instanceWindowComponent = null
+                if (comp && typeof comp.destroy === "function")
+                    comp.destroy()
+            }
+        })
+    }
+    // 主窗口真正关闭（退出确认已通过或没有退出协调器）时，一并关闭受管子窗口，避免留下窗口让进程不退。
+    function closeManagedWindows() {
+        if (root.newInstanceWindow)
+            root.newInstanceWindow.close()
+        for (var id in root.instanceWindows) {
+            if (root.instanceWindows[id])
+                root.instanceWindows[id].close()
+        }
+    }
+
     // 关闭按钮/窗口关闭统一交给 AppController：先弹确认，不直接退出；确认后由控制器取消任务、
     // detach 游戏并退出。退出流程已开始时接受关闭，避免退出过程中再次拦截。
     onClosing: function(close) {
+        if (directoryLoader.controller && directoryLoader.controller.busy) {
+            close.accepted = false
+            return
+        }
         if (!root.appController || root.appController.quitting) {
+            root.closeManagedWindows()
             close.accepted = true
             return
         }
@@ -201,6 +394,10 @@ Kirigami.ApplicationWindow {
                         border.color: selected ? Kirigami.Theme.highlightedTextColor
                                               : Kirigami.Theme.highlightColor
                         activeFocusOnTab: true
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData.label
+                        Accessible.selected: navItem.selected
+                        Accessible.onPressAction: root.navigate(modelData.key)
                         Keys.onReturnPressed: root.navigate(modelData.key)
                         Keys.onEnterPressed: root.navigate(modelData.key)
                         Keys.onSpacePressed: root.navigate(modelData.key)
@@ -259,8 +456,11 @@ Kirigami.ApplicationWindow {
                 id: pageLoader
                 objectName: "pageLoader"
                 anchors.fill: parent
-                // 引导显示期间不加载主界面页面（低占用）；离开引导后再按当前导航加载。
-                active: !root.onboardingNeeded
+                // 只在游戏启动后的隐藏策略生效时释放可恢复的首页、下载页；
+                // 普通最小化和正在编辑设置的页面不受影响，控制器及任务保持常驻。
+                readonly property bool suspended: !!root.appController && !!root.appController.hiddenByPolicy
+                    && (root.currentNav === "home" || root.currentNav === "download")
+                active: !root.onboardingNeeded && !suspended
                 source: root.onboardingNeeded || root.pageLoadPending ? "" : root.currentPageSource
             }
 
@@ -357,9 +557,69 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // 关闭确认对话框：说明文案与按钮动作都来自 AppController；组件独立可复用。
-    QuitConfirmDialog {
-        id: quitConfirmDialog
-        controller: root.appController
+    // 子窗口创建失败时的明确提示（不静默失败）。
+    Rectangle {
+        objectName: "windowErrorBanner"
+        visible: root.windowError.length > 0
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: windowErrorLabel.implicitHeight + Kirigami.Units.smallSpacing * 2
+        color: Kirigami.Theme.negativeBackgroundColor
+        border.width: 1
+        border.color: Kirigami.Theme.negativeTextColor
+        z: 5
+        QQC2.Label {
+            id: windowErrorLabel
+            objectName: "windowErrorLabel"
+            anchors.fill: parent
+            anchors.margins: Kirigami.Units.smallSpacing
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.WordWrap
+            color: Kirigami.Theme.negativeTextColor
+            text: root.windowError
+        }
+    }
+
+    // 未使用时不创建弹窗。首次归并提示和手动打开经同一个请求入口。
+    Loader {
+        id: directoryLoader
+        readonly property var controller: typeof gameDirectory !== "undefined" ? gameDirectory : null
+        readonly property bool offerMigration: !!controller && controller.needsMigration
+            && root.visible && !root.onboardingNeeded
+        property bool prompted: false
+        active: false
+        source: "GameDirectoryDialog.qml"
+        readonly property QQC2.Dialog popup: item as QQC2.Dialog
+        function promptOnce() {
+            if (offerMigration && !prompted && !controller.busy) {
+                prompted = true
+                controller.requestChange()
+            }
+        }
+        Component.onCompleted: Qt.callLater(promptOnce)
+        onOfferMigrationChanged: if (offerMigration) Qt.callLater(promptOnce)
+        function releaseClosed() {
+            if (popup && !popup.visible && !controller.busy) active = false
+        }
+        Connections {
+            target: directoryLoader.controller
+            function onChangeRequested() {
+                directoryLoader.prompted = true
+                directoryLoader.active = true
+                if (directoryLoader.popup) directoryLoader.popup.open()
+            }
+        }
+        Connections {
+            target: directoryLoader.item
+            function onClosed() { Qt.callLater(directoryLoader.releaseClosed) }
+        }
+    }
+
+    // 确认是否显示由控制器决定，取消后释放整个弹窗。
+    Loader {
+        active: !!root.appController && !!root.appController.quitDialogVisible
+        sourceComponent: QuitConfirmDialog { controller: root.appController }
     }
 }

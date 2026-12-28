@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""QML 重写后的界面测量（真实 KDE Wayland 会话）：首帧 attach 代理、--measure-startup、空闲 RSS/CPU。
+"""QML 界面测量（KDE Wayland 会话）：首帧 attach 代理、--measure-startup、空闲 RSS/PSS/CPU。
 
 用法：
   scripts/measure-ui-rewrite.py attach  --bin <app> [--runs 5] [--cold]
   scripts/measure-ui-rewrite.py startup --bin <app> [--runs 7] [--cold]
-  scripts/measure-ui-rewrite.py idle    --bin <app> --page home|download --render hardware|software [--runs 3]
+  scripts/measure-ui-rewrite.py idle    --bin <app> --page home|download --render default|hardware|software [--runs 3]
 
 口径：
 - attach：正常启动（带 WAYLAND_DEBUG=1），取首个 wl_surface.attach 的 UTC 墙钟时间戳与启动前 UTC 墙钟之差（含 Qt 初始化、QML 外壳、首帧提交）。
 - startup：启动器 --measure-startup 打印的 first frame（首个 frameSwapped；比 attach 略晚，不是同一口径）。
-- idle：启动后稳定 8 s 取 RSS；再间隔 10 s 读 /proc/<pid>/stat 得 CPU%；软件渲染通过 render.json lowFootprint=true。
+- idle：启动后等待 8 秒，测随后 10 秒的 CPU 并在末尾读取 RSS/PSS。默认不预置渲染偏好，可单独指定硬件或软件。
 只依赖 Python 标准库；不修改真实 HOME/XDG 配置（临时目录 + 复制 kdeglobals）。
 """
 import argparse
@@ -32,7 +32,7 @@ FRAME_RE = re.compile(r'first frame: ([0-9.]+) ms')
 CLK_TCK = os.sysconf('SC_CLK_TCK')
 
 
-def make_home(copy_kde=True, low_footprint=False):
+def make_home(copy_kde=True, render='default'):
     home = tempfile.mkdtemp(prefix='launcher-measure-')
     os.makedirs(os.path.join(home, '.config', 'kdedefaults'), exist_ok=True)
     os.makedirs(os.path.join(home, '.local', 'share', 'Local Launcher'), exist_ok=True)
@@ -46,9 +46,9 @@ def make_home(copy_kde=True, low_footprint=False):
              'downloadSourceMode': 0, 'proxyMode': 0, 'schema': 2}
     with open(os.path.join(home, '.local', 'share', 'Local Launcher', 'setup.json'), 'w') as f:
         json.dump(setup, f)
-    if low_footprint:
+    if render != 'default':
         with open(os.path.join(home, '.local', 'share', 'Local Launcher', 'render.json'), 'w') as f:
-            json.dump({'schema': 1, 'lowFootprint': True}, f)
+            json.dump({'schema': 1, 'lowFootprint': render == 'software'}, f)
     return home
 
 
@@ -108,6 +108,17 @@ def rss_kib(status):
         return int(status.get('VmRSS', '0').split()[0])
     except Exception:
         return None
+
+
+def pss_kib(pid):
+    try:
+        with open('/proc/%d/smaps_rollup' % pid) as f:
+            for line in f:
+                if line.startswith('Pss:'):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return None
 
 
 def cpu_ticks(pid):
@@ -195,7 +206,8 @@ def cmd_idle(args):
     binpath = os.path.abspath(args.bin)
     rows = []
     for i in range(args.runs):
-        home = make_home(low_footprint=(args.render == 'software'))
+        home = make_home(render=args.render)
+        proc = None
         try:
             extra_env = dict(item.split('=', 1) for item in args.env)
             proc = subprocess.Popen([binpath, '--start-page', args.page], env=base_env(home, extra_env),
@@ -203,29 +215,32 @@ def cmd_idle(args):
             time.sleep(8.0)
             st1 = read_status(proc.pid)
             t1 = cpu_ticks(proc.pid)
+            start = time.monotonic()
             ct1 = int(st1.get('voluntary_ctxt_switches', '0')) if st1 else 0
             time.sleep(10.0)
             st2 = read_status(proc.pid)
             t2 = cpu_ticks(proc.pid)
+            elapsed = time.monotonic() - start
             ct2 = int(st2.get('voluntary_ctxt_switches', '0')) if st2 else 0
-            if not st2 or t1 is None or t2 is None:
-                print('run %d: process exited early' % (i + 1))
-                terminate(proc)
-                continue
-            cpu_pct = (t2 - t1) / float(CLK_TCK) / 10.0 * 100.0
-            row = {'rss': rss_kib(st2), 'anon': int(st2.get('RssAnon', '0').split()[0]),
+            if proc.poll() is not None or not rss_kib(st2) or t1 is None or t2 is None:
+                raise SystemExit('run %d: process exited early or sample unavailable' % (i + 1))
+            cpu_pct = (t2 - t1) / float(CLK_TCK) / elapsed * 100.0
+            row = {'rss': rss_kib(st2), 'pss': pss_kib(proc.pid), 'anon': int(st2.get('RssAnon', '0').split()[0]),
                    'file': int(st2.get('RssFile', '0').split()[0]), 'shmem': int(st2.get('RssShmem', '0').split()[0]),
                    'threads': int(st2.get('Threads', '0')), 'cpu_pct': cpu_pct,
                    'ctxt': ct2 - ct1}
             rows.append(row)
-            print('run %d: rss=%d KiB anon=%d file=%d shmem=%d threads=%d cpu=%.2f%% ctxt=%d' % (
-                i + 1, row['rss'], row['anon'], row['file'], row['shmem'], row['threads'], row['cpu_pct'], row['ctxt']))
-            terminate(proc)
+            print('run %d: rss=%d KiB pss=%s KiB anon=%d file=%d shmem=%d threads=%d cpu=%.2f%% ctxt=%d' % (
+                i + 1, row['rss'], row['pss'], row['anon'], row['file'], row['shmem'], row['threads'], row['cpu_pct'], row['ctxt']))
         finally:
+            if proc is not None:
+                terminate(proc)
             shutil.rmtree(home, ignore_errors=True)
     if rows:
-        print('idle page=%s render=%s: n=%d rss_median=%d KiB cpu_median=%.2f%%' % (
-            args.page, args.render, len(rows), median([r['rss'] for r in rows]), median([r['cpu_pct'] for r in rows])))
+        pss = [r['pss'] for r in rows if r['pss'] is not None]
+        print('idle page=%s render=%s: n=%d rss_median=%d KiB pss_median=%s KiB cpu_median=%.2f%%' % (
+            args.page, args.render, len(rows), median([r['rss'] for r in rows]),
+            median(pss) if pss else 'n/a', median([r['cpu_pct'] for r in rows])))
 
 
 def main():
@@ -233,7 +248,7 @@ def main():
     sub = parser.add_subparsers(dest='mode', required=True)
     p = sub.add_parser('attach'); p.add_argument('--bin', required=True); p.add_argument('--runs', type=int, default=5); p.add_argument('--cold', action='store_true')
     p = sub.add_parser('startup'); p.add_argument('--bin', required=True); p.add_argument('--runs', type=int, default=7); p.add_argument('--cold', action='store_true')
-    p = sub.add_parser('idle'); p.add_argument('--bin', required=True); p.add_argument('--page', default='home'); p.add_argument('--render', default='hardware'); p.add_argument('--runs', type=int, default=3); p.add_argument('--env', action='append', default=[], help='额外环境变量 KEY=VALUE，可重复')
+    p = sub.add_parser('idle'); p.add_argument('--bin', required=True); p.add_argument('--page', default='home'); p.add_argument('--render', choices=('default', 'hardware', 'software'), default='default'); p.add_argument('--runs', type=int, default=3); p.add_argument('--env', action='append', default=[], help='额外环境变量 KEY=VALUE，可重复')
     args = parser.parse_args()
     {'attach': cmd_attach, 'startup': cmd_startup, 'idle': cmd_idle}[args.mode](args)
 

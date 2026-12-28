@@ -22,8 +22,9 @@ QQC2.Dialog {
     closePolicy: QQC2.Popup.CloseOnEscape
     width: Math.min(Kirigami.Units.gridUnit * 36,
                     parent ? parent.width - Kirigami.Units.gridUnit * 4 : Kirigami.Units.gridUnit * 36)
-    height: Math.min(Kirigami.Units.gridUnit * 38,
-                     parent ? parent.height - Kirigami.Units.gridUnit * 4 : Kirigami.Units.gridUnit * 38)
+    header: null
+    height: Math.min(implicitHeight,
+                                      parent ? parent.height - Kirigami.Units.gridUnit * 3 : implicitHeight)
     padding: Kirigami.Units.largeSpacing
 
     signal installRequested()
@@ -52,18 +53,22 @@ QQC2.Dialog {
     }
 
     contentItem: ColumnLayout {
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.largeSpacing
 
         Kirigami.Heading {
             objectName: "installConfirmTitle"
             Layout.fillWidth: true
             level: 2
             text: root.title
+            wrapMode: Text.Wrap
             color: Kirigami.Theme.textColor
         }
 
         QQC2.ScrollView {
             id: confirmScroll
+            objectName: "confirmScroll"
+            implicitHeight: body.implicitHeight
+            rightPadding: QQC2.ScrollBar.vertical.implicitWidth + Kirigami.Units.smallSpacing
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -71,13 +76,14 @@ QQC2.Dialog {
             QQC2.ScrollBar.vertical.policy: QQC2.ScrollBar.AsNeeded
 
             ColumnLayout {
+                id: body
                 width: confirmScroll.availableWidth
-                spacing: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.largeSpacing
 
                 QQC2.Label {
                     objectName: "confirmVersionLabel"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     text: root.textOf("versionText", "—")
                     font.bold: true
                     color: Kirigami.Theme.textColor
@@ -86,40 +92,41 @@ QQC2.Dialog {
                 // 安装位置与来源策略
                 QQC2.Label {
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
                     text: "下载源：" + root.textOf("sourceModeName", "—")
                 }
                 QQC2.Label {
                     objectName: "confirmSourcePolicyLabel"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.neutralTextColor
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.textColor
                     text: root.textOf("sourcePolicyText", "")
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
-                    text: "安装位置：" + root.textOf("gameRoot", "—")
+                    objectName: "confirmGameRootLabel"
+                    text: "游戏目录（安装位置）：" + root.textOf("gameRoot", "—")
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
                     text: "加载器：" + root.textOf("loaderText", "无（只安装原版）")
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.neutralTextColor
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.textColor
                     visible: root.textOf("loaderNote", "") !== ""
                     text: root.textOf("loaderNote", "")
                 }
                 QQC2.Label {
                     objectName: "confirmOptiFineLabel"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
                     text: root.info.optiFineEnabled
                           ? ("OptiFine：" + root.textOf("optiFineDisplay", "—")
@@ -131,7 +138,7 @@ QQC2.Dialog {
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
                     text: "Java：" + root.textOf("javaText", "—")
                 }
@@ -150,7 +157,7 @@ QQC2.Dialog {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.leftMargin: Kirigami.Units.smallSpacing
                         anchors.rightMargin: Kirigami.Units.smallSpacing
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         font.bold: true
                         color: Kirigami.Theme.textColor
                         text: "预计下载 " + root.textOf("expectedDownloadText", "0 B")
@@ -173,7 +180,7 @@ QQC2.Dialog {
                         required property var modelData
                         objectName: "confirmGroup_" + modelData.key
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
                         text: modelData.summaryText || ""
                     }
@@ -184,7 +191,7 @@ QQC2.Dialog {
         QQC2.Label {
             objectName: "confirmErrorLabel"
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             visible: root.errorText !== ""
             color: Kirigami.Theme.negativeTextColor
             text: root.errorText

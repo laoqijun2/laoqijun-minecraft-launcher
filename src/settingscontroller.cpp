@@ -59,12 +59,10 @@ QString lowFootprintRenderPath()
 bool loadLowFootprintRender()
 {
     QFile file(lowFootprintRenderPath());
-    if (!file.open(QIODevice::ReadOnly)) return false;
-    const auto document = QJsonDocument::fromJson(file.readAll());
-    if (!document.isObject()) return false;
-    const auto root = document.object();
-    if (root.value("schema").toInt() != kRenderSchema) return false;
-    return root.value("lowFootprint").toBool(false);
+    if (!file.open(QIODevice::ReadOnly)) return true;
+    const auto root = QJsonDocument::fromJson(file.readAll()).object();
+    if (root.value("schema").toInt() != kRenderSchema) return true;
+    return root.value("lowFootprint").toBool(true);
 }
 
 bool saveLowFootprintRender(bool enabled, QString *error)
@@ -470,6 +468,57 @@ void SettingsController::setAutoDownloadJava(bool enabled)
                                 : QString("已保存：自动下载 Java（关闭）。"));
 }
 
+// ---- 启动前检查全局开关 ----
+
+void SettingsController::setVerifyGame(bool enabled)
+{
+    if (m_verifyGame == enabled) {
+        // 即使内存值相同也重新落盘，避免上次写入失败后界面与文件不一致。
+        const auto stored = loadGlobalChecks();
+        if (stored.verifyGame == enabled) {
+            reportSaved("checks", enabled ? QStringLiteral("已保存：验证游戏文件完整性（开启）。")
+                                          : QStringLiteral("已保存：验证游戏文件完整性（关闭）。"));
+            return;
+        }
+    }
+    GlobalCheckSettings checks = loadGlobalChecks();
+    checks.verifyGame = enabled;
+    QString error;
+    if (!saveGlobalChecks(checks, &error)) {
+        reportError("checks", QStringLiteral("验证游戏文件完整性设置未能保存：%1").arg(error));
+        return;
+    }
+    m_verifyGame = enabled;
+    emit checkSettingsChanged();
+    emit changed();
+    reportSaved("checks", enabled ? QStringLiteral("已保存：验证游戏文件完整性（开启）。")
+                                  : QStringLiteral("已保存：验证游戏文件完整性（关闭）。"));
+}
+
+void SettingsController::setVerifyJava(bool enabled)
+{
+    if (m_verifyJava == enabled) {
+        const auto stored = loadGlobalChecks();
+        if (stored.verifyJava == enabled) {
+            reportSaved("checks", enabled ? QStringLiteral("已保存：验证 Java 版本兼容性（开启）。")
+                                          : QStringLiteral("已保存：验证 Java 版本兼容性（关闭）。"));
+            return;
+        }
+    }
+    GlobalCheckSettings checks = loadGlobalChecks();
+    checks.verifyJava = enabled;
+    QString error;
+    if (!saveGlobalChecks(checks, &error)) {
+        reportError("checks", QStringLiteral("验证 Java 版本兼容性设置未能保存：%1").arg(error));
+        return;
+    }
+    m_verifyJava = enabled;
+    emit checkSettingsChanged();
+    emit changed();
+    reportSaved("checks", enabled ? QStringLiteral("已保存：验证 Java 版本兼容性（开启）。")
+                                  : QStringLiteral("已保存：验证 Java 版本兼容性（关闭）。"));
+}
+
 // ---- 低占用模式 ----
 
 void SettingsController::setLowFootprintRender(bool enabled)
@@ -530,6 +579,10 @@ void SettingsController::refresh()
     m_autoDetectJava = setup.autoDetectJava;
     m_autoDownloadJava = setup.autoDownloadJava;
 
+    const auto checks = loadGlobalChecks();
+    m_verifyGame = checks.verifyGame;
+    m_verifyJava = checks.verifyJava;
+
     m_lowFootprint = loadLowFootprintRender();
 
     updateColorScheme();
@@ -543,6 +596,7 @@ void SettingsController::refresh()
     emit windowPreferenceChanged();
     emit confirmOnCloseChanged();
     emit javaPathChanged();
+    emit checkSettingsChanged();
     emit lowFootprintChanged();
     emit changed();
 }

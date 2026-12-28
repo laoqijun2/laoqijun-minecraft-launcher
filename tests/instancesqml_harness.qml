@@ -6,6 +6,8 @@ Kirigami.ApplicationWindow {
     id: window
     width: 1040
     height: 720
+    // 可见窗口才会执行布局/抛光；真实列表的委托创建与几何相关测试需要它。
+    visible: true
     property string pageSource: ""
     Loader {
         id: loader

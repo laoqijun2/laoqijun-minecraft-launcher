@@ -95,7 +95,31 @@ void DownloadController::setCatalogSetup(const CatalogSetup &setup)
 
 void DownloadController::setInstallSetup(const InstallSetup &setup)
 {
+    const bool rootChanged = setup.gameRoot != m_installSetup.gameRoot;
+    if (rootChanged && m_installing) return;
     m_installSetup = setup;
+    if (rootChanged) {
+        // 重试和逐文件恢复都携带上一次安装的绝对路径，不能写回备份。
+        m_hasLastRequest = false;
+        m_lastRequest = InstallRequest{};
+        m_recoveries.clear();
+        m_installState = QStringLiteral("idle");
+        m_installError.clear();
+        m_installRecoveryActions.clear();
+        m_installNotes.clear();
+        m_pausedFiles.clear();
+        m_installGated = false;
+        m_installResultMap.clear();
+        m_installSummaryText.clear();
+        m_installStatusText.clear();
+        m_lastResult = InstallResult{};
+        m_lastProgress = DownloadProgress{};
+        m_progressPhase.clear();
+        emit installStateChanged();
+        emit progressChanged();
+        resetPreviewState();
+        if (refreshPreview()) return;
+    }
     // 安装位置/系统 Java 变化会影响确认数据与分组里的 Java 可复用判断。
     updateInstallGroups();
     updateConfirmation();
@@ -1618,16 +1642,14 @@ bool DownloadController::install()
     // 新的一次安装：沿用玩家已选择的逐文件恢复方式与元数据换源授权；成功后清空。
     m_lastRequest = buildInstallRequest();
     m_hasLastRequest = true;
-    startInstall(m_lastRequest);
-    return true;
+    return startInstall(m_lastRequest);
 }
 
 bool DownloadController::retryInstall()
 {
     if (m_installing || !m_hasLastRequest) return false;
     // 重试同一份安装清单：只补未完成项，已校验内容复用；取消后的重试从断点续传。
-    startInstall(m_lastRequest);
-    return true;
+    return startInstall(m_lastRequest);
 }
 
 void DownloadController::cancel()
@@ -1695,8 +1717,15 @@ void DownloadController::failInstall(const QString &reason)
     updateInstallAvailability();
 }
 
-void DownloadController::startInstall(const InstallRequest &request)
+bool DownloadController::startInstall(const InstallRequest &request)
 {
+    if (m_directoryCheck) {
+        const auto error = m_directoryCheck();
+        if (!error.isEmpty()) {
+            failInstall(error);
+            return false;
+        }
+    }
     ++m_installEpoch;
     const quint64 epoch = m_installEpoch;
     auto cancel = std::make_shared<DownloadCancel>();
@@ -1750,6 +1779,7 @@ void DownloadController::startInstall(const InstallRequest &request)
     });
     // installVersion 自身已返回后台任务的结果；进度由进度泵从共享快照回传。
     watcher->setFuture(::installVersion(run, progress));
+    return true;
 }
 
 void DownloadController::startProgressPump(const std::shared_ptr<InstallProgressState> &state,

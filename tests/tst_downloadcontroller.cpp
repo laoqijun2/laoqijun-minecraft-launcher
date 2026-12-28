@@ -1291,6 +1291,33 @@ private slots:
         QCOMPARE(sample.network.downloadUrls.size(), downloadsBefore);
     }
 
+    void changedDirectoryDropsOldRetryAndInstallsIntoDisplayedRoot()
+    {
+        Sample sample;
+        sample.network.corruptTimes.insert(sample.libraryUrl, 2);
+        auto setup = sample.installSetup();
+        DownloadController c(sample.catalogSetup(), setup);
+        c.setDownloadOptions(quickOptions(1));
+        c.loadCatalog();
+        QVERIFY(waitFor([&] { return c.previewReady(); }));
+        QVERIFY(c.install());
+        QVERIFY(waitFor([&] { return c.installState() == "failed"; }, 15000));
+
+        QTemporaryDir other;
+        QVERIFY(other.isValid());
+        setup.gameRoot = other.filePath("我的游戏");
+        c.setInstallSetup(setup);
+        QVERIFY(!c.retryInstall());
+        QVERIFY(c.installResult().isEmpty());
+        QVERIFY(waitFor([&] { return c.previewReady() && c.installReady(); }));
+        QCOMPARE(c.confirmation().value("gameRoot").toString(), setup.gameRoot);
+        QVERIFY(c.install());
+        QVERIFY(waitFor([&] { return c.installState() == "succeeded"; }, 15000));
+        const QString lib = "libraries/com/example/example/1.0/example-1.0.jar";
+        QCOMPARE(readFile(setup.gameRoot + "/" + lib), sample.library);
+        QVERIFY(!QFileInfo::exists(sample.managedFile(lib)));
+    }
+
     void installFailureReportsErrorAndRetryRecovers()
     {
         Sample sample;

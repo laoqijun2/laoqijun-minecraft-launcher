@@ -258,7 +258,10 @@ void AppController::showMainWindow()
 {
     if (!m_mainWindow)
         return;
-    m_hiddenByPolicy = false;
+    if (m_hiddenByPolicy) {
+        m_hiddenByPolicy = false;
+        emit hiddenByPolicyChanged();
+    }
     m_mainWindow->show();
     m_mainWindow->raise();
     m_mainWindow->requestActivate();
@@ -271,6 +274,7 @@ void AppController::hideAll()
     // 记住主窗口因策略被隐藏，恢复模式（Restore）时还原它。
     m_hiddenByPolicy = true;
     m_mainWindow->hide();
+    emit hiddenByPolicyChanged();
 }
 
 void AppController::restoreActive()
@@ -280,7 +284,6 @@ void AppController::restoreActive()
         return;
     if (!m_hiddenByPolicy)
         return;
-    m_hiddenByPolicy = false;
     showMainWindow();
 }
 

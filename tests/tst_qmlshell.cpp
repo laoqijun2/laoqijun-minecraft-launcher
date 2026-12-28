@@ -4,6 +4,8 @@
 //    确认对话框、进度/取消续传/失败恢复/完成后启动入口、其他下载占位；
 //  - 安装流程走真实 DownloadController::installVersion（真实下载引擎），仅网络取数用假 CatalogFetch/DownloadFetch。
 #include "appcontroller.h"
+#include "gamedirectorycontroller.h"
+#include "instances.h"
 #include "downloadcontroller.h"
 #include "installgroups.h"
 #include "onboarding.h"
@@ -21,6 +23,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -512,6 +515,131 @@ class QmlShellTests : public QObject {
 
 private slots:
     // ---------------------------------------------------------------- 外壳：导航与按需加载
+    void gameDirectoryPromptMovesSavesAndFeedsDownload()
+    {
+        IsolatedHome home;
+        Sample sample;
+        const auto index = sample.temp.filePath("instances.json");
+        const auto legacy = sample.temp.filePath("instances");
+        const auto oldGame = sample.temp.filePath("game");
+        const auto version = oldGame + "/versions/old";
+        const auto target = sample.temp.filePath("新游戏 目录");
+        writeFile(version + "/old.jar", "old client");
+        InstanceStore store(index, legacy);
+        const auto original = store.create({version, "旧实例", sample.systemJava + "/bin/java"});
+        QVERIFY(original.isValid());
+        writeFile(original.savesDirectory() + "/world/level.dat", "world");
+        GameDirectoryController directory(index);
+        QVERIFY(directory.needsMigration());
+        sample.installRoot = oldGame;
+        DownloadController downloads(sample.catalogSetup(), sample.installSetup());
+        downloads.setDownloadOptions(quickOptions(0));
+        downloads.setDirectoryCheck([&directory] { return directory.installationError(); });
+        connect(&directory, &GameDirectoryController::directoryChanged, &downloads, [&] {
+            auto setup = downloads.installSetup();
+            setup.gameRoot = directory.path();
+            downloads.setInstallSetup(setup);
+        });
+        AppController app(sample.temp.filePath("quit.json"));
+        OnboardingController onboarding;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("gameDirectory", &directory);
+        auto *root = loadShell(engine, &app, &downloads, &onboarding, false);
+        QVERIFY(root);
+        auto *window = qobject_cast<QWindow *>(root);
+        QVERIFY(window);
+        window->resize(760, 560);
+        QTRY_VERIFY(find(root, "gameDirectoryDialog"));
+        auto *dialog = find(root, "gameDirectoryDialog");
+        QTRY_VERIFY(objVisible(dialog));
+        QVERIFY(invokeNoArg(find(dialog, "cancelGameDirectory"), "click"));
+        QTRY_VERIFY(!find(root, "gameDirectoryDialog"));
+        QVERIFY(!QFileInfo::exists(target));
+        QVERIFY(directory.needsMigration());
+        QTRY_VERIFY(find(root, "page-home"));
+        QCOMPARE(objText(find(root, "managedGamePath")), oldGame);
+        QVERIFY(invokeNoArg(find(root, "changeGameDirectory"), "click"));
+        QTRY_VERIFY(objVisible(find(root, "gameDirectoryDialog")));
+        dialog = find(root, "gameDirectoryDialog");
+        auto *field = find(dialog, "gameDirectoryTarget");
+        QVERIFY(field && field->setProperty("text", target));
+        QVERIFY(invokeNoArg(find(dialog, "confirmGameDirectory"), "click"));
+        QTRY_VERIFY(!directory.busy());
+        QVERIFY2(directory.error().isEmpty(), qPrintable(directory.error()));
+        QTRY_VERIFY(!find(root, "gameDirectoryDialog"));
+        QCOMPARE(objText(find(root, "managedGamePath")), target);
+        InstanceStore restored(index);
+        QCOMPARE(restored.selected().versionDirectory, target + "/versions/old");
+        QCOMPARE(restored.selected().directory, target + "/instances/" + original.id);
+        QCOMPARE(readFile(restored.selected().savesDirectory() + "/world/level.dat"), QByteArray("world"));
+        QCOMPARE(readFile(original.savesDirectory() + "/world/level.dat"), QByteArray("world"));
+        app.navigate("download");
+        QTRY_VERIFY(find(root, "page-download"));
+        QTRY_VERIFY(downloads.previewReady() && downloads.installReady());
+        QCOMPARE(objText(find(root, "managedGamePath")), target);
+        QCOMPARE(downloads.confirmation().value("gameRoot").toString(), target);
+        QVERIFY(downloads.install());
+        QTRY_COMPARE_WITH_TIMEOUT(downloads.installState(), QString("succeeded"), 15000);
+        QVERIFY(QFileInfo::exists(target + "/versions/1.20.1/1.20.1.jar"));
+        QVERIFY(!QFileInfo::exists(oldGame + "/versions/1.20.1/1.20.1.jar"));
+        QVERIFY(QDir().rename(target, target + "-offline"));
+        QVERIFY(!downloads.install());
+        QVERIFY(downloads.installError().contains("游戏目录不可用"));
+        QVERIFY(!QFileInfo::exists(target));
+    }
+
+    void folderSelectionDoesNotMoveGamesUntilConfirmed()
+    {
+        IsolatedHome home;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto index = temp.filePath("instances.json");
+        GameDirectoryController directory(index);
+        const auto current = directory.path();
+        const auto selected = current + QStringLiteral("/中文 #1 (100%)");
+        QVERIFY(QDir().mkpath(selected));
+        AppController app(temp.filePath("quit.json"));
+        OnboardingController onboarding;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("gameDirectory", &directory);
+        QObject *root = loadShell(engine, &app, nullptr, &onboarding, false);
+        auto *window = qobject_cast<QWindow *>(root);
+        QVERIFY(window);
+        window->resize(760, 560);
+        directory.requestChange();
+        QTRY_VERIFY(objVisible(find(root, "gameDirectoryDialog")));
+        QVERIFY(!find(root, "folderPicker"));
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(invokeNoArg(find(root, "gameDirectoryBrowseButton"), "click"));
+            QTRY_VERIFY(objVisible(find(root, "folderPicker")));
+            QTRY_VERIFY(find(root, "folderPickerName0"));
+            QTRY_COMPARE(objText(find(root, "folderPickerName0")), QFileInfo(selected).fileName());
+            auto *list = qobject_cast<QQuickItem *>(find(root, "folderPickerList"));
+            QVERIFY(list);
+            list->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_Down);
+            QTRY_VERIFY(objVisible(find(root, "folderPickerSelectedBadge0")));
+            if (i == 0) QTest::keyClick(window, Qt::Key_Escape);
+            else QVERIFY(invokeNoArg(find(root, "folderPickerConfirmButton"), "click"));
+            QTRY_VERIFY(!find(root, "folderPicker"));
+            QVERIFY(objVisible(find(root, "gameDirectoryDialog")));
+            QCOMPARE(objText(find(root, "gameDirectoryTarget")), i == 0 ? current : selected);
+            QCOMPARE(directory.path(), current);
+            QVERIFY(!QFileInfo::exists(index));
+        }
+        // 回填的是空目录，再次浏览必须停在此处，不能误回退到上级，也不能自动开始归并。
+        QVERIFY(invokeNoArg(find(root, "gameDirectoryBrowseButton"), "click"));
+        QTRY_VERIFY(objVisible(find(root, "folderPicker")));
+        QTRY_COMPARE(find(root, "folderPicker")->property("currentFolder").toString(), selected);
+        QTRY_VERIFY(objVisible(find(root, "folderPickerEmpty")));
+        QVERIFY(invokeNoArg(find(root, "folderPickerCancelButton"), "click"));
+        QTRY_VERIFY(!find(root, "folderPicker"));
+        QCOMPARE(objText(find(root, "gameDirectoryTarget")), selected);
+        QVERIFY(invokeNoArg(find(root, "cancelGameDirectory"), "click"));
+        QTRY_VERIFY(!find(root, "gameDirectoryDialog"));
+        QVERIFY(!QFileInfo::exists(index));
+    }
+
     void shellNavigationAndLazyLoading()
     {
         IsolatedHome home;
@@ -519,9 +647,19 @@ private slots:
         AppController app(dir.path() + "/quit.json");
         app.setPersistConfirmOnClose(false);
         OnboardingController onboarding;
+        GameDirectoryController directory(dir.filePath("instances.json"));
         QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("gameDirectory", &directory);
         QObject *root = loadShell(engine, &app, nullptr, &onboarding, false);
         QVERIFY2(root, "Main.qml failed to load");
+        QVERIFY(!find(root, "gameDirectoryDialog"));
+        QSignalSpy requested(&directory, &GameDirectoryController::changeRequested);
+        directory.requestChange();
+        QCOMPARE(requested.count(), 1);
+        QTRY_VERIFY(objVisible(find(root, "gameDirectoryDialog")));
+        QCOMPARE(objText(find(root, "gameDirectoryTarget")), directory.path());
+        QVERIFY(invokeNoArg(find(root, "cancelGameDirectory"), "click"));
+        QTRY_VERIFY(!find(root, "gameDirectoryDialog"));
         auto *window = qobject_cast<QWindow *>(root);
         QVERIFY(window);
         QCOMPARE(root->property("objectName").toString(), QString("appWindow"));
@@ -559,6 +697,16 @@ private slots:
         QVERIFY(find(root, "searchField"));
         QVERIFY(find(root, "sourceStatusLabel"));
         QVERIFY(find(root, "autoInstallButton"));
+
+        // 隐藏后恢复策略只释放视图，导航目标仍由外壳持有。
+        app.hideAll();
+        QTRY_VERIFY(!window->isVisible());
+        QTRY_VERIFY(!find(root, "page-download"));
+        QCOMPARE(root->property("currentNav").toString(), QString("download"));
+        app.restoreActive();
+        QTRY_VERIFY(window->isVisible());
+        QTRY_VERIFY(find(root, "page-download"));
+        QVERIFY(find(root, "versionList"));
 
         // 再点设置：下载页被卸载（切走即释放），设置页或占位出现。
         QVERIFY2(clickItem(root, "nav-settings"), "无法点击 nav-settings");
@@ -670,15 +818,15 @@ private slots:
         QVERIFY2(root, "Main.qml failed to load");
         auto *window = qobject_cast<QWindow *>(root);
         QVERIFY(window);
-        QObject *dialog = find(root, "quitConfirmDialog");
-        QVERIFY(dialog);
-        QCOMPARE(dialog->property("title").toString(), QString("退出启动器"));
-        QCOMPARE(objVisible(dialog), false);
+        QVERIFY(!find(root, "quitConfirmDialog"));
 
         // 点窗口关闭：onClosing 拦截并调 requestClose，不直接退出；弹窗显示说明。
         window->close();
         QTRY_COMPARE(app.quitDialogVisible(), true);
         QCOMPARE(app.quitting(), false);
+        QObject *dialog = find(root, "quitConfirmDialog");
+        QVERIFY(dialog);
+        QCOMPARE(dialog->property("title").toString(), QString("退出启动器"));
         QTRY_VERIFY(objVisible(dialog));
         QVERIFY(objText(find(root, "quitDescriptionLabel")).contains("确定要退出启动器吗？"));
         QObject *cancelButton = find(root, "quitCancelButton");
@@ -690,17 +838,17 @@ private slots:
         // 「取消」：弹窗关闭、任务继续、窗口保留。
         QVERIFY(invokeNoArg(cancelButton, "clicked"));
         QTRY_COMPARE(app.quitDialogVisible(), false);
-        QTRY_VERIFY(!objVisible(dialog));
+        QTRY_VERIFY(!find(root, "quitConfirmDialog"));
         QCOMPARE(app.quitting(), false);
         QVERIFY(window->isVisible());
 
         // 直接调用 requestClose → 弹窗 → cancelClose：同样只关弹窗。
         app.requestClose();
         QTRY_COMPARE(app.quitDialogVisible(), true);
-        QTRY_VERIFY(objVisible(dialog));
+        QTRY_VERIFY(objVisible(find(root, "quitConfirmDialog")));
         app.cancelClose();
         QTRY_COMPARE(app.quitDialogVisible(), false);
-        QTRY_VERIFY(!objVisible(dialog));
+        QTRY_VERIFY(!find(root, "quitConfirmDialog"));
 
         // 有在途任务时说明文案列出任务；确认后取消任务、detach 游戏并退出。
         int cancelled = 0;
@@ -714,17 +862,17 @@ private slots:
         QSignalSpy quitSpy(&app, &AppController::quitRequested);
         window->close();
         QTRY_COMPARE(app.quitDialogVisible(), true);
-        QTRY_VERIFY(objVisible(dialog));
+        QTRY_VERIFY(objVisible(find(root, "quitConfirmDialog")));
         QTRY_VERIFY(objText(find(root, "quitDescriptionLabel")).contains("下载或安装（1.20.1）"));
         QVERIFY(objText(find(root, "quitDescriptionLabel")).contains("已下载的部分会保留"));
-        QVERIFY(invokeNoArg(confirmButton, "clicked"));
+        QVERIFY(invokeNoArg(find(root, "quitConfirmButton"), "clicked"));
         QTRY_COMPARE(app.quitting(), true);
         QCOMPARE(cancelled, 1);
         QCOMPARE(detached, 1);
         QCOMPARE(quitSpy.count(), 1);
         QCOMPARE(app.activeTaskCount(), 0);
         QTRY_COMPARE(app.quitDialogVisible(), false);
-        QTRY_VERIFY(!objVisible(dialog));
+        QTRY_VERIFY(!find(root, "quitConfirmDialog"));
 
         // 退出流程开始后关闭窗口被接受：不再弹确认、不再拦截。
         window->close();
@@ -792,6 +940,9 @@ private slots:
         QQmlApplicationEngine engine;
         QObject *root = loadShell(engine, &app, &downloads, &onboarding, false);
         QVERIFY2(root, "Main.qml failed to load");
+        auto *window = qobject_cast<QWindow *>(root);
+        QVERIFY(window);
+        window->resize(1920, 1080);
 
         // 点导航进入下载页：此时才加载版本清单（首帧不读网络）。
         QCOMPARE(downloads.catalogLoaded(), false);
@@ -818,6 +969,11 @@ private slots:
         QTRY_VERIFY(find(root, "versionRow_1.20.1"));
         QVERIFY(find(root, "versionRow_24w14a") == nullptr);
         QCOMPARE(objText(find(root, "versionRowLabel_1.20.1")), QString("1.20.1"));
+        auto *bar = qobject_cast<QQuickItem *>(find(root, "versionScrollBar"));
+        auto *tag = qobject_cast<QQuickItem *>(find(root, "versionTagLabel_1.20.1"));
+        QVERIFY(tag && bar);
+        QTRY_VERIFY(bar->width() > 0 && tag->width() > 0);
+        QVERIFY(tag->mapToItem(bar, QPointF(tag->width(), 0)).x() < 0);
         QCOMPARE(objText(find(root, "versionTagLabel_1.20.1")), QString("正式版"));
         QCOMPARE(objText(find(root, "versionDateLabel_1.20.1")), QString("2023-06-12"));
         QCOMPARE(objText(find(root, "versionLatestLabel_1.20.1")), QString("最新正式版"));
@@ -876,6 +1032,10 @@ private slots:
         QVERIFY(clickItem(root, "versionRow_1.21-rc1"));
         QTRY_COMPARE(downloads.selectedVersionId(), QString("1.21-rc1"));
         QCOMPARE(downloads.autoVersion(), QString());
+        QObject *versionCombo = find(root, "autoVersionCombo");
+        QVERIFY(versionCombo);
+        QCOMPARE(versionCombo->property("currentIndex").toInt(), -1);
+        QVERIFY(versionCombo->property("displayText").toString().contains("1.21-rc1"));
         QCOMPARE(find(root, "versionRow_1.21-rc1")->property("selected").toBool(), true);
         QTRY_VERIFY(objVisible(find(root, "previewErrorCard")));
         QVERIFY(objText(find(root, "previewErrorLabel")).contains("无法读取版本详情"));
@@ -932,7 +1092,7 @@ private slots:
         }
         QTRY_VERIFY(find(root, "installButton")->property("enabled").toBool());
 
-        // 其他下载：四张占位卡片；模组卡片可跳到模组页，其余显示「即将提供」。
+        // 其他下载：四张入口卡片；模组跳到模组页，整合包打开「导入整合包」，资源包与光影包仍为「即将提供」占位。
         QVERIFY(find(root, "otherDownload_mods"));
         QVERIFY(find(root, "otherDownload_modpacks"));
         QVERIFY(find(root, "otherDownload_resourcepacks"));
@@ -941,9 +1101,25 @@ private slots:
         QCOMPARE(objText(find(root, "otherDownloadName_modpacks")), QString("整合包"));
         QCOMPARE(objText(find(root, "otherDownloadName_resourcepacks")), QString("资源包"));
         QCOMPARE(objText(find(root, "otherDownloadName_shaders")), QString("光影包"));
-        QCOMPARE(objText(find(root, "otherDownloadHint_modpacks")), QString("即将提供"));
+        QCOMPARE(objText(find(root, "otherDownloadHint_modpacks")), QString("导入整合包"));
         QCOMPARE(objText(find(root, "otherDownloadHint_resourcepacks")), QString("即将提供"));
         QCOMPARE(objText(find(root, "otherDownloadHint_shaders")), QString("即将提供"));
+        // 整合包占位已接入导入：点击打开添加实例窗口的「导入整合包」页签（窗口由主窗口动态管理，关闭即清理）。
+        QVERIFY(clickItem(root, "otherDownload_modpacks"));
+        QWindow *packWizard = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((packWizard = [&]() -> QWindow * {
+            for (auto *w : QGuiApplication::topLevelWindows()) {
+                if (w->isVisible() && w->objectName() == QString("newInstanceWindow"))
+                    return w;
+            }
+            return nullptr;
+        }()) != nullptr, 5000);
+        QCOMPARE(packWizard->property("currentTab").toString(), QString("pack"));
+        QPointer<QWindow> packWizardGuard(packWizard);
+        packWizard->close();
+        QTRY_VERIFY(packWizardGuard.isNull());
+        // 主下载页未被弹窗替换，仍可继续操作。
+        QTRY_VERIFY(find(root, "page-download") != nullptr);
         QSignalSpy navSpy(&app, &AppController::navigationRequested);
         QVERIFY(clickItem(root, "otherDownload_mods"));
         QTRY_COMPARE(navSpy.count(), 1);
@@ -1049,6 +1225,12 @@ private slots:
         QVERIFY(objVisible(find(root, "optiFineGuidanceLabel")));
         QVERIFY(objVisible(find(root, "optiFinePageUrlLabel")));
         QVERIFY(objText(find(root, "optiFinePageUrlLabel")).contains(QString("optifine.net")));
+        auto *guidance = qobject_cast<QQuickItem *>(find(root, "optiFineGuidanceLabel"));
+        auto *url = qobject_cast<QQuickItem *>(find(root, "optiFinePageUrlLabel"));
+        QVERIFY(guidance && url);
+        QTRY_VERIFY(guidance->height() > 0 && url->height() > 0);
+        QVERIFY(guidance->property("contentWidth").toReal() <= guidance->width() + 1);
+        QTRY_VERIFY(guidance->mapToItem(url, QPointF(0, guidance->height())).y() < 0);
         QVERIFY(waitFor([&] { return !downloads.installReady(); }, 5000));
         QTRY_VERIFY(!find(root, "installButton")->property("enabled").toBool());
         QVERIFY(objVisible(find(root, "installBlockedLabel")));
@@ -1092,6 +1274,7 @@ private slots:
         IsolatedHome home;
         QTemporaryDir dir;
         Sample sample;
+        sample.installRoot += "/" + QString(180, QLatin1Char('x'));
         sample.network.slowTimes.insert(sample.clientUrl, 1);
         sample.network.slowTotalMs.insert(sample.clientUrl, 1200);
         DownloadController downloads(sample.catalogSetup(), sample.installSetup());
@@ -1102,10 +1285,22 @@ private slots:
         QQmlApplicationEngine engine;
         QObject *root = loadShell(engine, &app, &downloads, &onboarding, false);
         QVERIFY2(root, "Main.qml failed to load");
+        auto *window = qobject_cast<QWindow *>(root);
+        QVERIFY(window);
+        window->resize(760, 560);
         app.navigate("download");
         QTRY_VERIFY(find(root, "page-download") != nullptr);
         QVERIFY(waitFor([&] { return downloads.previewReady(); }, 15000));
+        auto *list = qobject_cast<QQuickItem *>(find(root, "versionList"));
+        auto *details = qobject_cast<QQuickItem *>(find(root, "detailScroll"));
+        QVERIFY(list && details);
+        QTRY_VERIFY(list->height() > 0 && details->height() > 0);
+        QVERIFY(list->mapToItem(details, QPointF(0, list->height())).y() < 0);
+        QVERIFY(find(root, "page-download")->property("contentHeight").toReal() > window->height());
 
+        // 未打开前不创建确认和进度弹窗。
+        QVERIFY(!find(root, "installConfirmDialog"));
+        QVERIFY(!find(root, "installProgressDialog"));
         // 点击自动安装卡片「安装」→ 打开确认对话框（尚未开始安装）。
         QObject *autoInstallButton = find(root, "autoInstallButton");
         QVERIFY(autoInstallButton);
@@ -1116,6 +1311,28 @@ private slots:
         QTRY_VERIFY(objVisible(confirmDialog));
         QCOMPARE(confirmDialog->property("title").toString(), QString("确认安装"));
         QCOMPARE(objText(find(root, "installConfirmTitle")), QString("确认安装"));
+        auto *location = qobject_cast<QQuickItem *>(find(root, "confirmGameRootLabel"));
+        QVERIFY(location);
+        QVERIFY(objText(location).contains(QString("游戏目录（安装位置）")));
+        QVERIFY(objText(location).contains(sample.installRoot));
+        QTRY_VERIFY(location->property("lineCount").toInt() > 1);
+        QVERIFY(location->property("contentWidth").toReal() <= location->width() + 1);
+        auto *scroll = qobject_cast<QQuickItem *>(find(root, "confirmScroll"));
+        auto *start = qobject_cast<QQuickItem *>(find(root, "confirmInstallButton"));
+        QVERIFY(scroll && start);
+        QVERIFY(scroll->height() <= scroll->property("contentHeight").toReal() + 1);
+        // 模拟更受限的可用高度，按钮留在滚动区之外。
+        // 组件按需创建，Qt 在打开动画完成后才确定可用尺寸。
+        QTRY_VERIFY(confirmDialog->property("opened").toBool());
+        const auto originalHeight = window->height();
+        const auto originalMinimum = window->minimumHeight();
+        window->setMinimumHeight(300);
+        window->resize(window->width(), 345);
+        QTRY_VERIFY(scroll->height() > 0 && scroll->property("contentHeight").toReal() > scroll->height());
+        QVERIFY(scroll->mapToItem(start, QPointF(0, scroll->height())).y() <= 0);
+        QVERIFY(start->mapToScene(QPointF(0, start->height())).y() <= window->height());
+        window->setMinimumHeight(originalMinimum);
+        window->resize(window->width(), originalHeight);
         QCOMPARE(downloads.installing(), false);
         QCOMPARE(objText(find(root, "confirmVersionLabel")), QString("1.20.1（正式版）"));
         QVERIFY(objText(find(root, "confirmSummaryLabel")).contains(QString("预计下载")));
@@ -1132,20 +1349,26 @@ private slots:
 
         // 「取消」先验证：弹窗关闭、未开始安装；再次打开后点「开始安装」。
         QVERIFY(invokeNoArg(find(root, "cancelInstallConfirmButton"), "clicked"));
-        QTRY_VERIFY(!objVisible(confirmDialog));
+        QTRY_VERIFY(!find(root, "installConfirmDialog"));
         QCOMPARE(downloads.installing(), false);
         QCOMPARE(downloads.installState(), QString("idle"));
         QVERIFY(invokeNoArg(autoInstallButton, "clicked"));
+        confirmDialog = find(root, "installConfirmDialog");
+        QVERIFY(confirmDialog);
         QTRY_VERIFY(objVisible(confirmDialog));
         QVERIFY(invokeNoArg(find(root, "confirmInstallButton"), "clicked"));
         QTRY_VERIFY(downloads.installing());
-        QTRY_VERIFY(!objVisible(confirmDialog));
+        QTRY_VERIFY(!find(root, "installConfirmDialog"));
         QObject *progressDialog = find(root, "installProgressDialog");
         QVERIFY(progressDialog);
         QTRY_VERIFY(objVisible(progressDialog));
         QCOMPARE(progressDialog->property("title").toString(), QString("正在安装 1.20.1"));
         QCOMPARE(objText(find(root, "installProgressTitle")), QString("正在安装 1.20.1"));
         QVERIFY(find(root, "installProgressBar"));
+        auto *progress = qobject_cast<QQuickItem *>(find(root, "progressScroll"));
+        QVERIFY(progress);
+        QTRY_VERIFY(progress->height() > 0);
+        QVERIFY(progress->mapToScene(QPointF(0, progress->height())).y() < window->height());
         QVERIFY(find(root, "progressPhaseLabel"));
         QVERIFY(find(root, "cancelInstallButton"));
 
@@ -1200,16 +1423,18 @@ private slots:
 
         // 关闭进度对话框：结果保留，下载页「查看安装结果」可重新打开，不轮询。
         QVERIFY(invokeNoArg(find(root, "closeProgressButton"), "clicked"));
-        QTRY_VERIFY(!objVisible(progressDialog));
+        QTRY_VERIFY(!find(root, "installProgressDialog"));
         QObject *showProgress = find(root, "showProgressButton");
         QVERIFY(showProgress);
         QTRY_VERIFY(objVisible(showProgress));
         QCOMPARE(objText(showProgress), QString("查看安装结果"));
         QVERIFY(invokeNoArg(showProgress, "clicked"));
+        progressDialog = find(root, "installProgressDialog");
+        QVERIFY(progressDialog);
         QTRY_VERIFY(objVisible(progressDialog));
         QVERIFY(objVisible(find(root, "launchGameButton")));
         QVERIFY(invokeNoArg(find(root, "closeProgressButton"), "clicked"));
-        QTRY_VERIFY(!objVisible(progressDialog));
+        QTRY_VERIFY(!find(root, "installProgressDialog"));
     }
 
     // ---------------------------------------------------------------- 下载页：失败恢复 → 重试成功 → 启动游戏回首页
@@ -1272,6 +1497,119 @@ private slots:
         QTRY_COMPARE(root->property("currentNav").toString(), QString("home"));
         QTRY_VERIFY(find(root, "page-download") == nullptr);
         QVERIFY(find(root, "page-home") != nullptr || objVisible(find(root, "pagePlaceholder")));
+    }
+
+    // 主窗口动态管理新建实例窗口与实例管理窗口：单个新建窗口、按 id 唯一管理窗口、closing 清理、
+    // 窗口打开不阻塞主界面切换、主窗口真正关闭时一并关闭受管子窗口。
+    void instanceWindowsManagedByMain()
+    {
+        IsolatedHome home;
+        QTemporaryDir dir;
+        AppController app(dir.path() + "/quit.json");
+        app.setPersistConfirmOnClose(false);
+        OnboardingController onboarding;
+        GameDirectoryController directory(dir.filePath("instances.json"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("gameDirectory", &directory);
+        QObject *root = loadShell(engine, &app, nullptr, &onboarding, false);
+        QVERIFY2(root, "Main.qml failed to load");
+        auto *main = qobject_cast<QWindow *>(root);
+        QVERIFY(main);
+        main->show();
+        QTRY_VERIFY(main->isVisible());
+        const auto findWindow = [](const QString &objectName) -> QWindow * {
+            for (auto *w : QGuiApplication::topLevelWindows()) {
+                if (w->isVisible() && w->objectName() == objectName)
+                    return w;
+            }
+            return nullptr;
+        };
+        const auto findInstanceWindow = [](const QString &id) -> QWindow * {
+            for (auto *w : QGuiApplication::topLevelWindows()) {
+                if (w->isVisible() && w->objectName() == QString("instanceWindow")
+                        && w->property("instanceId").toString() == id)
+                    return w;
+            }
+            return nullptr;
+        };
+
+        // 1) 添加实例窗口：按需创建；初始页签按调用参数传入；已打开时不重复创建，切页签并置前。
+        QVERIFY(QMetaObject::invokeMethod(root, "openNewInstanceWindow", Q_ARG(QVariant, "pack")));
+        QWindow *wizard = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((wizard = findWindow("newInstanceWindow")) != nullptr, 5000);
+        QCOMPARE(wizard->property("initialTab").toString(), QString("pack"));
+        QCOMPARE(wizard->property("currentTab").toString(), QString("pack"));
+        QVERIFY(QMetaObject::invokeMethod(root, "openNewInstanceWindow", Q_ARG(QVariant, "custom")));
+        QTest::qWait(80);
+        int wizardCount = 0;
+        for (auto *w : QGuiApplication::topLevelWindows()) {
+            if (w->objectName() == "newInstanceWindow" && w->isVisible())
+                ++wizardCount;
+        }
+        QCOMPARE(wizardCount, 1);
+        QCOMPARE(wizard->property("currentTab").toString(), QString("custom"));
+        // 窗口打开时主窗口仍可切换页面（不阻塞、不模态）。
+        QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, "download")));
+        QTRY_VERIFY(find(root, "page-download") != nullptr);
+        // 窗口自行 close()；主窗口经 closing 清理引用与组件，窗口对象被销毁。
+        QPointer<QWindow> wizardGuard(wizard);
+        wizard->close();
+        QTRY_VERIFY(wizardGuard.isNull());
+        QVERIFY(root->property("newInstanceWindow").isNull());
+
+        // 页面到主窗口的软连接：实例页顶部「添加实例」直接打开新建窗口（默认自定义页签）。
+        QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, "instances")));
+        QTRY_VERIFY(find(root, "page-instances") != nullptr);
+        QVERIFY(invokeNoArg(find(root, "addInstanceButton"), "clicked"));
+        QWindow *wizard2 = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((wizard2 = findWindow("newInstanceWindow")) != nullptr, 5000);
+        QCOMPARE(wizard2->property("currentTab").toString(), QString("custom"));
+        QPointer<QWindow> wizard2Guard(wizard2);
+        wizard2->close();
+        QTRY_VERIFY(wizard2Guard.isNull());
+
+        // 2) 实例管理窗口：每个 id 只开一个；不同 id 可并存；重复打开同一 id 复用；不依赖主窗口选中项。
+        QVERIFY(QMetaObject::invokeMethod(root, "openInstanceWindow", Q_ARG(QVariant, "id-a")));
+        QWindow *first = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((first = findInstanceWindow("id-a")) != nullptr, 5000);
+        QCOMPARE(first->property("instanceId").toString(), QString("id-a"));
+        QVERIFY(QMetaObject::invokeMethod(root, "openInstanceWindow", Q_ARG(QVariant, "id-b")));
+        QWindow *second = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((second = findInstanceWindow("id-b")) != nullptr, 5000);
+        QVERIFY(second != first);
+        QVERIFY(QMetaObject::invokeMethod(root, "openInstanceWindow", Q_ARG(QVariant, "id-a")));
+        QTest::qWait(80);
+        int aCount = 0;
+        for (auto *w : QGuiApplication::topLevelWindows()) {
+            if (w->objectName() == "instanceWindow" && w->property("instanceId").toString() == "id-a"
+                    && w->isVisible())
+                ++aCount;
+        }
+        QCOMPARE(aCount, 1);
+        QCOMPARE(findInstanceWindow("id-a"), first);
+        // 关闭一个：其对象销毁、另一个不受影响；同一 id 再开得到新窗口。
+        QPointer<QWindow> firstGuard(first);
+        first->close();
+        QTRY_VERIFY(firstGuard.isNull());
+        QTRY_VERIFY(findInstanceWindow("id-b") == second);
+        QVERIFY(QMetaObject::invokeMethod(root, "openInstanceWindow", Q_ARG(QVariant, "id-a")));
+        QWindow *again = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((again = findInstanceWindow("id-a")) != nullptr, 5000);
+        QVERIFY(again != second);
+
+        // 3) 主窗口真正关闭时一并关闭受管子窗口；退出确认仍走 AppController 流程。
+        QPointer<QWindow> secondGuard(second);
+        QPointer<QWindow> againGuard(again);
+        main->close();
+        QTRY_COMPARE(app.quitDialogVisible(), true);
+        QTRY_VERIFY(second->isVisible());
+        QVERIFY(invokeNoArg(find(root, "quitConfirmButton"), "clicked"));
+        QTRY_COMPARE(app.quitting(), true);
+        // 退出确认通过后主窗口真正关闭：onClosing 接受关闭并一并关闭受管子窗口（退出逻辑仍走 AppController）。
+        main->close();
+        QTRY_VERIFY(secondGuard.isNull());
+        QTRY_VERIFY(againGuard.isNull());
+        QCOMPARE(app.quitting(), true);
     }
 };
 

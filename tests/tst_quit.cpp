@@ -594,10 +594,8 @@ private slots:
         QObject *root = engine.rootObjects().first();
         auto *window = qobject_cast<QWindow *>(root);
         QVERIFY(window);
-        QObject *dialog = root->findChild<QObject *>("quitConfirmDialog");
-        QVERIFY(dialog);
-        QCOMPARE(dialog->property("title").toString(), QString("退出启动器"));
-        QCOMPARE(dialog->property("visible").toBool(), false);
+        // 确认框按需加载：关闭触发前不应存在。
+        QVERIFY(!root->findChild<QObject *>("quitConfirmDialog"));
 
         int cancelled = 0;
         QString taskId;
@@ -614,6 +612,10 @@ private slots:
         QTRY_COMPARE(controller.quitDialogVisible(), true);
         QCOMPARE(controller.quitting(), false);
         QCOMPARE(quitSpy.count(), 0);
+        // 触发显示后才定位确认框：不预先持有懒加载对象。
+        QObject *dialog = nullptr;
+        QTRY_VERIFY((dialog = root->findChild<QObject *>("quitConfirmDialog")) != nullptr);
+        QCOMPARE(dialog->property("title").toString(), QString("退出启动器"));
         QTRY_VERIFY(dialog->property("visible").toBool());
         QObject *description = root->findChild<QObject *>("quitDescriptionLabel");
         QVERIFY(description);
@@ -626,18 +628,30 @@ private slots:
         QCOMPARE(confirmButton->property("text").toString(), QString("退出启动器"));
         QCOMPARE(cancelButton->property("text").toString(), QString("取消"));
 
-        // 「取消」：确认框关闭，任务继续，窗口保留。
+        // 「取消」：确认框关闭并卸载，任务继续，窗口保留。
         QMetaObject::invokeMethod(cancelButton, "clicked");
         QTRY_COMPARE(controller.quitDialogVisible(), false);
-        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(!root->findChild<QObject *>("quitConfirmDialog"));
         QCOMPARE(controller.quitting(), false);
         QCOMPARE(cancelled, 0);
         QCOMPARE(controller.activeTaskCount(), 1);
         QVERIFY(window->isVisible());
 
-        // 再次关闭并点击「退出启动器」：取消任务、detach 游戏并退出。
+        // 再次关闭：确认框重新创建，重新定位弹窗与按钮，不沿用已销毁的指针。
         window->close();
         QTRY_COMPARE(controller.quitDialogVisible(), true);
+        dialog = nullptr;
+        QTRY_VERIFY((dialog = root->findChild<QObject *>("quitConfirmDialog")) != nullptr);
+        QCOMPARE(dialog->property("title").toString(), QString("退出启动器"));
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        confirmButton = nullptr;
+        cancelButton = nullptr;
+        confirmButton = root->findChild<QObject *>("quitConfirmButton");
+        cancelButton = root->findChild<QObject *>("quitCancelButton");
+        QVERIFY(confirmButton && cancelButton);
+        QCOMPARE(confirmButton->property("text").toString(), QString("退出启动器"));
+        QCOMPARE(cancelButton->property("text").toString(), QString("取消"));
+        // 点击「退出启动器」：取消任务、detach 游戏并退出。
         QMetaObject::invokeMethod(confirmButton, "clicked");
         QTRY_COMPARE(controller.quitting(), true);
         QCOMPARE(cancelled, 1);
@@ -645,11 +659,12 @@ private slots:
         QCOMPARE(quitSpy.count(), 1);
         QCOMPARE(controller.activeTaskCount(), 0);
         QTRY_COMPARE(controller.quitDialogVisible(), false);
-        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(!root->findChild<QObject *>("quitConfirmDialog"));
 
         // 退出流程开始后关闭窗口应被接受：不再弹确认、不再拦截。
         window->close();
         QCoreApplication::processEvents();
+        QVERIFY(!root->findChild<QObject *>("quitConfirmDialog"));
         QCOMPARE(controller.quitDialogVisible(), false);
         QCOMPARE(quitSpy.count(), 1);
     }
@@ -672,8 +687,8 @@ private slots:
         QObject *root = engine.rootObjects().first();
         auto *window = qobject_cast<QWindow *>(root);
         QVERIFY(window);
-        QObject *dialog = root->findChild<QObject *>("quitConfirmDialog");
-        QVERIFY(dialog);
+        // 关闭确认禁用：按需加载的确认框在关闭前后都不应创建。
+        QVERIFY(!root->findChild<QObject *>("quitConfirmDialog"));
 
         int cancelled = 0;
         QString taskId;
@@ -688,7 +703,7 @@ private slots:
         window->close();
         QTRY_COMPARE(controller.quitting(), true);
         QCOMPARE(controller.quitDialogVisible(), false);
-        QCOMPARE(dialog->property("visible").toBool(), false);
+        QVERIFY(!root->findChild<QObject *>("quitConfirmDialog"));
         QCOMPARE(cancelled, 1);
         QCOMPARE(detached, 1);
         QCOMPARE(quitSpy.count(), 1);

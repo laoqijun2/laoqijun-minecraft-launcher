@@ -1,5 +1,6 @@
 #include "instancescontroller.h"
 #include "catalog.h"
+#include "checksettings.h"
 #include "diagnostics.h"
 #include "instances.h"
 #include "onboarding.h"
@@ -92,6 +93,29 @@ QString capturedArgument(const QString &capture, const QString &option)
     const int index = args.indexOf(option);
     return index < 0 ? QString() : args.value(index + 1);
 }
+
+// 隔离应用数据目录（checks.json 等全局检查开关），测试结束恢复环境，不碰真实用户配置。
+struct TempEnvHome {
+    QTemporaryDir dir;
+    QByteArray oldHome;
+    QByteArray oldXdg;
+    bool hadHome = false;
+    bool hadXdg = false;
+    TempEnvHome()
+    {
+        hadHome = qEnvironmentVariableIsSet("HOME");
+        hadXdg = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        oldHome = qgetenv("HOME");
+        oldXdg = qgetenv("XDG_DATA_HOME");
+        qputenv("HOME", dir.path().toUtf8());
+        qputenv("XDG_DATA_HOME", (dir.path() + "/share").toUtf8());
+    }
+    ~TempEnvHome()
+    {
+        if (hadHome) qputenv("HOME", oldHome); else qunsetenv("HOME");
+        if (hadXdg) qputenv("XDG_DATA_HOME", oldXdg); else qunsetenv("XDG_DATA_HOME");
+    }
+};
 
 InstancesControllerOptions optionsFor(const Sample &sample, const QString &instancesFile)
 {
@@ -717,6 +741,45 @@ private slots:
     }
 
     // 重启恢复上次实例并自动检查；失效实例不自动使用；迟到自动检查不覆盖新选择。
+    void installedVersionUsesCurrentGameDirectoryAndSurvivesRestart()
+    {
+        Sample sample;
+        sample.complete();
+        const auto index = sample.temp.filePath("instances.json");
+        auto options = optionsFor(sample, index);
+        options.instancesRoot.clear();
+        InstancesController controller(options);
+        const auto java = sample.java + "/bin/java";
+        controller.onVersionInstalled(sample.version, java);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        const QString first = controller.currentInstanceId();
+        QVERIFY(!first.isEmpty());
+        QCOMPARE(controller.currentInstanceDirectory(), sample.game + "/instances/" + first);
+        sample.put(controller.currentInstanceDirectory() + "/saves/original", "old save");
+        controller.onVersionInstalled(sample.version, java);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.instanceCount(), 1);
+        const auto target = sample.temp.filePath("moved");
+        InstanceStore store(index);
+        QString error;
+        QVERIFY2(store.relocate(target, &error), qPrintable(error));
+        controller.reloadGameDirectory();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.gamePath(), target + "/versions/1.20.1");
+        QCOMPARE(controller.currentInstanceDirectory(), target + "/instances/" + first);
+        QVERIFY(QFileInfo::exists(controller.currentInstanceDirectory() + "/saves/original"));
+        QVERIFY(controller.createInstance("第二个"));
+        QCOMPARE(controller.instanceCount(), 2);
+        const auto second = controller.currentInstanceId();
+        QVERIFY(second != first);
+        InstancesController restarted(options);
+        QCOMPARE(restarted.currentInstanceDirectory(), target + "/instances/" + second);
+        QCOMPARE(restarted.gamePath(), target + "/versions/1.20.1");
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.ready(), 5000);
+        QVERIFY(restarted.selectInstance(first));
+        QCOMPARE(restarted.currentInstanceDirectory(), target + "/instances/" + first);
+    }
+
     void restoreSelectionAndInvalidRestore()
     {
         // 有效选择：构造控制器即恢复游戏目录、Java 与实例，并在首帧后自动检查。
@@ -781,6 +844,376 @@ private slots:
             QCOMPARE(controller.gamePath(), other.version);
             QCOMPARE(controller.badgeText(), QString("等待检查"));
         }
+    }
+
+    // 直接按 id 启动：不依赖首页手动检查；一次至多一个；运行/停止/切换实例不串目录。
+    void directLaunchWithoutManualCheckAndOneRunningAtATime()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("甲");
+        const auto first = store.create(request);
+        request.name = QStringLiteral("乙");
+        const auto second = store.create(request);
+        QVERIFY(first.isValid() && second.isValid());
+        InstancesController controller(options);
+        // 未经过手动检查：旧入口不可启动，但直接启动仍按设置执行检查并启动。
+        QVERIFY(!controller.ready());
+        QVERIFY(!controller.canLaunch());
+        QVERIFY(controller.launchInstance(first.id));
+        QCOMPARE(controller.runningInstanceId(), first.id);
+        // 至多运行一个：准备/运行期间拒绝第二个实例，不改变运行目标。
+        QVERIFY(!controller.launchInstance(second.id));
+        QVERIFY2(controller.actionError().contains("一次只能运行一个"), qPrintable(controller.actionError()));
+        QCOMPARE(controller.runningInstanceId(), first.id);
+        QVERIFY(!controller.stopInstance(second.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), first.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QCOMPARE(controller.runningInstanceId(), first.id);
+        // 停止指定实例后释放运行槽；其他 id 不能停止它。
+        QVERIFY(controller.stopInstance(first.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!controller.stopInstance(first.id));
+        // 再启动同版本的另一个实例：使用它自己的实例目录。
+        QVERIFY(QFile::remove(capture + "/args.txt"));
+        QVERIFY(controller.launchInstance(second.id));
+        QCOMPARE(controller.runningInstanceId(), second.id);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), second.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(second.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+        QVERIFY(controller.runningInstanceId().isEmpty());
+    }
+
+    // 启动时按有效检查开关执行：关闭完整性验证真实跳过校验但仍保留最低启动条件。
+    void launchInstanceHonorsEffectiveCheckSwitches()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("校验");
+        const auto instance = store.create(request);
+        QVERIFY(instance.isValid());
+        InstancesController controller(options);
+
+        // 资源内容损坏（大小相同、SHA1 不符）：默认开启完整性验证时启动失败且不创建进程。
+        sample.put(sample.game + "/assets/objects/a9/a9993e364706816aba3e25717850c26c9cd0d89d", "bad");
+        QVERIFY(controller.launchInstance(instance.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("failed"), 8000);
+        QVERIFY2(controller.launchFailureReason().contains("内容校验未通过"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+
+        // 关闭全局「验证游戏文件完整性」后立即生效：同一损坏内容不再阻止启动。
+        GlobalCheckSettings checks;
+        checks.verifyGame = false;
+        QVERIFY(saveGlobalChecks(checks));
+        controller.revalidateCheckSettings();
+        QVERIFY(controller.launchInstance(instance.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), instance.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(instance.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+
+        // 关闭验证仍保留最低启动条件：缺少库文件继续报告并阻止启动。
+        QVERIFY(QFile::remove(capture + "/args.txt"));
+        QVERIFY(QFile::remove(sample.game + "/libraries/core.jar"));
+        QVERIFY(controller.launchInstance(instance.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("failed"), 8000);
+        QVERIFY2(controller.launchFailureReason().contains("core.jar"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+    }
+
+    // 同版多实例 + 实例 Java 指定：开启 Java 版本验证阻止版本不符；全局总开关与实例本地覆盖即时生效并记住本地值。
+    void launchInstanceJavaOverrideAndGlobalMasterSwitch()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture17 = sample.temp.filePath("capture17");
+        sample.scriptJava(capture17, 2);
+        // 第二个假 Java：版本 8、本机架构，记录自己收到的参数。
+        const auto capture8 = sample.temp.filePath("capture8");
+        QVERIFY(QDir().mkpath(capture8));
+        const auto jdk8 = sample.temp.filePath("jdk8");
+        const auto java8 = jdk8 + "/bin/java";
+        const QByteArray java8Script = "#!/bin/sh\n"
+            "printf '%s\\n' \"$@\" > " + capture8.toUtf8() + "/args.txt\n"
+            "printf 'Setting user: legacy\\n'\n"
+            "printf 'Created: 1024x512x4 minecraft:textures/atlas/blocks.png-atlas\\n'\n"
+            "sleep 2\n";
+        sample.put(java8, java8Script);
+        QVERIFY(QFile::setPermissions(java8, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                             | QFileDevice::ExeOwner));
+        sample.put(jdk8 + "/release", "JAVA_VERSION=\"1.8.0_202\"\nOS_ARCH=\""
+                                        + QSysInfo::currentCpuArchitecture().toUtf8() + "\"\n");
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("旧版 Java");
+        const auto legacy = store.create(request);
+        request.name = QStringLiteral("新版 Java");
+        const auto modern = store.create(request);
+        QVERIFY(legacy.isValid() && modern.isValid());
+        QVERIFY(store.designateJava(legacy.id, java8));
+        QVERIFY(store.select(modern.id));
+        InstancesController controller(options);
+
+        // 默认：游戏要求 Java 17，旧版 Java 8 被阻止，且不会使用任何 Java 启动。
+        QVERIFY(!controller.launchInstance(legacy.id));
+        QVERIFY2(controller.launchFailureReason().contains("游戏需要 Java 17"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(!QFileInfo::exists(capture8 + "/args.txt"));
+        QVERIFY(!QFileInfo::exists(capture17 + "/args.txt"));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+
+        // 全局关闭 Java 版本验证（总开关）：跟随全局的实例立即放行，使用实例指定的 Java 8。
+        GlobalCheckSettings checks;
+        checks.verifyJava = false;
+        QVERIFY(saveGlobalChecks(checks));
+        controller.revalidateCheckSettings();
+        QVERIFY(controller.launchInstance(legacy.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture8 + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture8, "--gameDir"), legacy.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(legacy.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+
+        // 全局重新开启；实例改为自定并记住 verifyJava=false：按本地值放行。
+        QVERIFY(saveGlobalChecks(GlobalCheckSettings{}));
+        QVERIFY(controller.updateInstance(legacy.id, QVariantMap{{QStringLiteral("useGlobalChecks"), false},
+                                                               {QStringLiteral("verifyJava"), false}}));
+        controller.revalidateCheckSettings();
+        QVERIFY(QFile::remove(capture8 + "/args.txt"));
+        QVERIFY(controller.launchInstance(legacy.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture8 + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture8, "--gameDir"), legacy.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(legacy.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+
+        // 改回跟随全局（本地值仍被记住）：全局开启时重新按版本验证阻止；再切回自定仍按记住的 false 放行。
+        QVERIFY(controller.updateInstance(legacy.id, QVariantMap{{QStringLiteral("useGlobalChecks"), true}}));
+        QVERIFY(!controller.launchInstance(legacy.id));
+        QVERIFY2(controller.launchFailureReason().contains("游戏需要 Java 17"),
+                 qPrintable(controller.launchFailureReason()));
+        const auto stored = controller.instanceDetails(legacy.id);
+        QVERIFY(stored.value(QStringLiteral("useGlobalChecks")).toBool());
+        QVERIFY(!stored.value(QStringLiteral("verifyJava")).toBool()); // 本地值保留
+        QVERIFY(controller.updateInstance(legacy.id, QVariantMap{{QStringLiteral("useGlobalChecks"), false}}));
+        QVERIFY(QFile::remove(capture8 + "/args.txt"));
+        QVERIFY(controller.launchInstance(legacy.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture8 + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture8, "--gameDir"), legacy.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(legacy.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+    }
+
+    // 直接启动固定目标：准备期间改选其他同版实例不影响目标；检查/设置变化使结果失效时不启动。
+    void directLaunchPinsTargetAcrossSelectionAndSettingChanges()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("目标甲");
+        const auto first = store.create(request);
+        request.name = QStringLiteral("目标乙");
+        const auto second = store.create(request);
+        QVERIFY(first.isValid() && second.isValid());
+        InstancesController controller(options);
+
+        // 检查挂起时改选另一个同版本实例：直接启动仍以原 id 为目标，不取消也不串目录。
+        auto pending = std::make_shared<DeferredCheck>();
+        std::atomic_bool started{false};
+        controller.setOptionsReadinessCheck([pending, &started](const QString &, const QString &,
+                                                              const ReadinessOptions &) {
+            started.store(true);
+            return pending->future;
+        });
+        QVERIFY(controller.launchInstance(first.id));
+        QTRY_VERIFY_WITH_TIMEOUT(started.load(), 5000);
+        QVERIFY(controller.selectInstance(second.id));
+        QCOMPARE(controller.runningInstanceId(), first.id);
+        pending->finish(readyReport(sample));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), first.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QCOMPARE(controller.runningInstanceId(), first.id);
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QVERIFY(controller.stopInstance(first.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+
+        // 检查挂起期间全局检查开关变化：结果失效，取消准备，迟到结果不会启动进程。
+        QVERIFY(QFile::remove(capture + "/args.txt"));
+        auto stale = std::make_shared<DeferredCheck>();
+        started.store(false);
+        controller.setOptionsReadinessCheck([stale, &started](const QString &, const QString &,
+                                                           const ReadinessOptions &) {
+            started.store(true);
+            return stale->future;
+        });
+        QVERIFY(controller.launchInstance(first.id));
+        QTRY_VERIFY_WITH_TIMEOUT(started.load(), 5000);
+        GlobalCheckSettings off;
+        off.verifyGame = false;
+        QVERIFY(saveGlobalChecks(off));
+        controller.revalidateCheckSettings();
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QCOMPARE(controller.launchState(), QString("idle"));
+        stale->finish(readyReport(sample));
+        QTest::qWait(150);
+        QVERIFY2(!QFileInfo::exists(capture + "/args.txt"), "失效的检查结果不得启动进程");
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QCOMPARE(controller.launchState(), QString("idle"));
+    }
+
+    // 实例详情与局部更新：分组/图标/备注/名称/Java 指定/检查开关；模型角色与加载器标签不反向。
+    void instanceDetailsUpdateAndModelRoles()
+    {
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("原实例");
+        request.group = QStringLiteral("冒险");
+        request.icon = QStringLiteral("grass");
+        const auto created = store.create(request);
+        QVERIFY(created.isValid());
+        InstancesController controller(options);
+        QSignalSpy changedSpy(&controller, &InstancesController::instancesChanged);
+
+        const auto details = controller.instanceDetails(created.id);
+        QCOMPARE(details.value("id").toString(), created.id);
+        QCOMPARE(details.value("name").toString(), QString("原实例"));
+        QCOMPARE(details.value("group").toString(), QString("冒险"));
+        QCOMPARE(details.value("icon").toString(), QString("grass"));
+        QCOMPARE(details.value("directory").toString(), created.directory);
+        QCOMPARE(details.value("versionDirectory").toString(), QDir(sample.version).absolutePath());
+        QCOMPARE(details.value("gameVersion").toString(), QString("1.20.1"));
+        // 原版实例的加载器标签是「原版」，不是空白或把加载器版本判断写反。
+        QCOMPARE(details.value("loaderText").toString(), QString("原版"));
+        QCOMPARE(details.value("javaChoice").toString(), QString());
+        QVERIFY(details.value("javaText").toString().contains("跟随检查结果"));
+        QCOMPARE(details.value("notes").toString(), QString());
+        QCOMPARE(details.value("useGlobalChecks").toBool(), true);
+        QCOMPARE(details.value("verifyGame").toBool(), true);
+        QCOMPARE(details.value("verifyJava").toBool(), true);
+        QVERIFY(controller.instanceDetails(QStringLiteral("missing")).isEmpty());
+
+        // 局部更新：只给 notes 时其他字段保持；解析出的布尔值兼容字符串。
+        QVERIFY(controller.updateInstance(created.id, QVariantMap{{QStringLiteral("notes"), QStringLiteral("我的备注")}}));
+        QCOMPARE(controller.instanceDetails(created.id).value("name").toString(), QString("原实例"));
+        QCOMPARE(controller.instanceDetails(created.id).value("group").toString(), QString("冒险"));
+        QCOMPARE(controller.instanceDetails(created.id).value("notes").toString(), QString("我的备注"));
+        QVERIFY(changedSpy.count() >= 1);
+
+        const auto java = sample.java + "/bin/java";
+        const QVariantMap values{
+            {QStringLiteral("name"), QStringLiteral("改名实例")},
+            {QStringLiteral("group"), QStringLiteral("生存")},
+            {QStringLiteral("icon"), QStringLiteral("pickaxe")},
+            {QStringLiteral("notes"), QStringLiteral("第一行\n第二行")},
+            {QStringLiteral("useGlobalChecks"), false},
+            {QStringLiteral("verifyGame"), QStringLiteral("false")},
+            {QStringLiteral("verifyJava"), 0},
+            {QStringLiteral("javaChoice"), java},
+        };
+        QVERIFY(controller.updateInstance(created.id, values));
+        const auto updated = controller.instanceDetails(created.id);
+        QCOMPARE(updated.value("name").toString(), QString("改名实例"));
+        QCOMPARE(updated.value("group").toString(), QString("生存"));
+        QCOMPARE(updated.value("icon").toString(), QString("pickaxe"));
+        QCOMPARE(updated.value("notes").toString(), QString("第一行\n第二行"));
+        QCOMPARE(updated.value("useGlobalChecks").toBool(), false);
+        QCOMPARE(updated.value("verifyGame").toBool(), false);
+        QCOMPARE(updated.value("verifyJava").toBool(), false);
+        QCOMPARE(updated.value("javaChoice").toString(), QFileInfo(java).absoluteFilePath());
+        QVERIFY(updated.value("javaText").toString().contains("已指定"));
+        QCOMPARE(controller.currentInstanceName(), QString("改名实例"));
+        QVERIFY(controller.currentInstanceJavaText().contains("已指定"));
+        // 模型角色：groupName 与 instanceIcon 供实例列表/管理窗口分组和图标。
+        const auto index = controller.model()->index(0);
+        QCOMPARE(controller.model()->data(index, InstancesModel::GroupNameRole).toString(), QString("生存"));
+        QCOMPARE(controller.model()->data(index, InstancesModel::InstanceIconRole).toString(), QString("pickaxe"));
+        QCOMPARE(controller.model()->data(index, InstancesModel::NameRole).toString(), QString("改名实例"));
+        QCOMPARE(controller.model()->roleNames().value(InstancesModel::GroupNameRole), QByteArray("groupName"));
+        QCOMPARE(controller.model()->roleNames().value(InstancesModel::InstanceIconRole), QByteArray("instanceIcon"));
+        // 局部覆盖持久化：重新读取实例索引后仍在。
+        InstanceStore reloaded(options.instancesFile, options.instancesRoot);
+        const auto persisted = reloaded.instance(created.id);
+        QCOMPARE(persisted.useGlobalChecks, false);
+        QCOMPARE(persisted.verifyGame, false);
+        QCOMPARE(persisted.verifyJava, false);
+        QCOMPARE(persisted.notes, QString("第一行\n第二行"));
+        QCOMPARE(persisted.javaChoice, QFileInfo(java).absoluteFilePath());
+
+        // 空串取消 Java 指定；非法名称/备注被拒绝且保留原值。
+        QVERIFY(controller.updateInstance(created.id, QVariantMap{{QStringLiteral("javaChoice"), QString()}}));
+        QCOMPARE(controller.instanceDetails(created.id).value("javaChoice").toString(), QString());
+        QVERIFY(controller.currentInstanceJavaText().contains("跟随检查结果"));
+        QVERIFY(!controller.updateInstance(created.id, QVariantMap{{QStringLiteral("name"), QStringLiteral("  ")}}));
+        QVERIFY2(controller.actionError().contains("实例名"), qPrintable(controller.actionError()));
+        QVERIFY(!controller.updateInstance(created.id, QVariantMap{{QStringLiteral("notes"), QString(10001, 'x')}}));
+        QVERIFY(!controller.updateInstance(created.id, QVariantMap{{QStringLiteral("icon"), QStringLiteral("a/b")}}));
+        QVERIFY(!controller.updateInstance(created.id, QVariantMap{{QStringLiteral("javaChoice"), sample.temp.filePath("nope/java")}}));
+        QVERIFY(!controller.updateInstance(QStringLiteral("missing"), QVariantMap{{QStringLiteral("name"), QStringLiteral("x")}}));
+        const auto unchanged = controller.instanceDetails(created.id);
+        QCOMPARE(unchanged.value("name").toString(), QString("改名实例"));
+        QCOMPARE(unchanged.value("notes").toString(), QString("第一行\n第二行"));
+        QCOMPARE(unchanged.value("icon").toString(), QString("pickaxe"));
     }
 
     // 版本清单提示：后台读取并更新最新正式版/最新快照；失败保留错误说明。

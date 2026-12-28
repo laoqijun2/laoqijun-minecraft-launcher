@@ -554,18 +554,22 @@ private slots:
         QCOMPARE(restarted.javaPath(), QString());
     }
 
-    // 低占用模式：render.json 的 lowFootprint，默认 false，重启生效提示，独立于 setup.json。
+    // 省内存为默认值，已保存的硬件选择在重启后保留。
     void lowFootprintRenderPersists()
     {
         TempHome home;
         QVERIFY(lowFootprintRenderPath().endsWith("/render.json"));
         QCOMPARE(lowFootprintRenderPath(),
                  QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/render.json");
-        QCOMPARE(loadLowFootprintRender(), false);
+        QCOMPARE(loadLowFootprintRender(), true);
         SettingsController settings;
-        QCOMPARE(settings.lowFootprintRender(), false);
+        QCOMPARE(settings.lowFootprintRender(), true);
         QSignalSpy spy(&settings, &SettingsController::lowFootprintChanged);
 
+        settings.setLowFootprintRender(false);
+        QCOMPARE(settings.lowFootprintRender(), false);
+        QCOMPARE(loadLowFootprintRender(), false);
+        QCOMPARE(SettingsController().lowFootprintRender(), false);
         settings.setLowFootprintRender(true);
         QCOMPARE(settings.lowFootprintRender(), true);
         QCOMPARE(loadLowFootprintRender(), true);
@@ -585,11 +589,67 @@ private slots:
         QCOMPARE(loadLowFootprintRender(), false);
         QVERIFY(restarted.statusText().contains("重启"));
 
-        // 损坏的 render.json 回落到默认 false，不阻止启动。
+        // 损坏的 render.json 回落到默认 true，不阻止启动。
         QVERIFY(writeFile(lowFootprintRenderPath(), "{broken"));
-        QCOMPARE(loadLowFootprintRender(), false);
+        QCOMPARE(loadLowFootprintRender(), true);
         SettingsController corrupted;
-        QCOMPARE(corrupted.lowFootprintRender(), false);
+        QCOMPARE(corrupted.lowFootprintRender(), true);
+    }
+
+    // 启动前检查的全局开关：默认开、即时持久化、与自动检测/下载 Java 独立，损坏文件回落默认开。
+    void verifySwitchesPersistAndStayIndependent()
+    {
+        TempHome home;
+        SettingsController settings;
+        QCOMPARE(settings.verifyGame(), true);
+        QCOMPARE(settings.verifyJava(), true);
+        QSignalSpy spy(&settings, &SettingsController::checkSettingsChanged);
+        settings.setVerifyGame(false);
+        QCOMPARE(settings.verifyGame(), false);
+        QCOMPARE(settings.verifyJava(), true);
+        QVERIFY(settings.statusText().contains(QStringLiteral("完整性")));
+        QCOMPARE(settings.lastSection(), QStringLiteral("checks"));
+        QCOMPARE(readJson(appDataPath(QStringLiteral("checks.json"))).value(QStringLiteral("verifyGame")).toBool(true), false);
+        QCOMPARE(readJson(appDataPath(QStringLiteral("checks.json"))).value(QStringLiteral("verifyJava")).toBool(false), true);
+        settings.setVerifyJava(false);
+        QCOMPARE(settings.verifyJava(), false);
+        QCOMPARE(settings.verifyGame(), false);
+        QVERIFY(spy.count() >= 2);
+        // Java 自动检测/下载是独立设置：改检查开关不碰它们，改它们不碰检查开关。
+        QCOMPARE(settings.autoDetectJava(), true);
+        QCOMPARE(settings.autoDownloadJava(), true);
+        settings.setAutoDetectJava(false);
+        settings.setAutoDownloadJava(false);
+        QCOMPARE(settings.verifyGame(), false);
+        QCOMPARE(settings.verifyJava(), false);
+        QCOMPARE(loadGlobalChecks().verifyGame, false);
+        QCOMPARE(loadGlobalChecks().verifyJava, false);
+        settings.setVerifyGame(true);
+        QCOMPARE(readJson(appDataPath(QStringLiteral("checks.json"))).value(QStringLiteral("verifyGame")).toBool(false), true);
+        QCOMPARE(readJson(appDataPath(QStringLiteral("checks.json"))).value(QStringLiteral("verifyJava")).toBool(true), false);
+        QCOMPARE(settings.autoDetectJava(), false);
+        QCOMPARE(settings.autoDownloadJava(), false);
+        SettingsController restarted;
+        QCOMPARE(restarted.verifyGame(), true);
+        QCOMPARE(restarted.verifyJava(), false);
+        QCOMPARE(restarted.autoDetectJava(), false);
+        QCOMPARE(restarted.autoDownloadJava(), false);
+        // 旧/损坏/未知 schema 的 checks.json 回落到默认两项开启。
+        QVERIFY(writeFile(appDataPath(QStringLiteral("checks.json")), "{broken"));
+        SettingsController corrupted;
+        QCOMPARE(corrupted.verifyGame(), true);
+        QCOMPARE(corrupted.verifyJava(), true);
+        QVERIFY(writeFile(appDataPath(QStringLiteral("checks.json")),
+                          "{\"schema\":99,\"verifyGame\":false,\"verifyJava\":false}"));
+        SettingsController wrongSchema;
+        QCOMPARE(wrongSchema.verifyGame(), true);
+        QCOMPARE(wrongSchema.verifyJava(), true);
+        // 外部写入后 refresh 重读。
+        QVERIFY(writeFile(appDataPath(QStringLiteral("checks.json")),
+                          "{\"schema\":1,\"verifyGame\":false,\"verifyJava\":true}"));
+        SettingsController refreshed;
+        QCOMPARE(refreshed.verifyGame(), false);
+        QCOMPARE(refreshed.verifyJava(), true);
     }
 
     // 重新运行首次运行引导：只发 onboardingRequested 信号，不直接操作界面。

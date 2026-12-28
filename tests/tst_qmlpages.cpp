@@ -19,7 +19,11 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QPalette>
+#include <QProcess>
 #include <QSet>
+#include <QScopeGuard>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrlQuery>
@@ -183,15 +187,12 @@ private:
 // 页面在真实窗口（Loader + visible Window）里加载：与外壳一致，Repeater/布局/焦点等行为可测。
 QObject *openPage(QQmlApplicationEngine &engine, const QString &source, const QString &pageName)
 {
-    auto *wrapper = new QQmlComponent(&engine);
     const QByteArray qml = "import QtQuick\nimport org.kde.kirigami as Kirigami\nKirigami.ApplicationWindow { visible: true; width: 960; height: 720; Loader { anchors.fill: parent; source: '"
         + source.toUtf8() + "' } }";
-    wrapper->setData(qml, QUrl("qrc:/qmlpages_wrapper.qml"));
-    QObject *window = wrapper->create();
-    if (!window) {
-        qWarning("wrapper errors: %s", qPrintable(wrapper->errorString()));
-        return nullptr;
-    }
+    // 让引擎持有根窗口，测试结束后先销毁窗口，再销毁 Kirigami 单例。
+    engine.loadData(qml, QUrl("qrc:/qmlpages_wrapper.qml"));
+    if (engine.rootObjects().isEmpty()) return nullptr;
+    QObject *window = engine.rootObjects().constFirst();
     QCoreApplication::processEvents();
     QObject *page = window->findChild<QObject *>(pageName);
     if (!page) qWarning("page %s not found in window", qPrintable(pageName));
@@ -586,7 +587,11 @@ private slots:
         // 低占用模式：立即写 render.json，显示当前状态与重启生效提示。
         auto *lowFootprint = root->findChild<QObject *>("lowFootprintCheck");
         QVERIFY(lowFootprint);
-        QCOMPARE(lowFootprint->property("checked").toBool(), false);
+        QCOMPARE(lowFootprint->property("checked").toBool(), true);
+        clickCheck(lowFootprint, false);
+        QTRY_COMPARE(settings.lowFootprintRender(), false);
+        QCOMPARE(loadLowFootprintRender(), false);
+        QTRY_VERIFY(textOf(root, "lowFootprintStateLabel").contains("硬件渲染"));
         clickCheck(lowFootprint, true);
         QTRY_COMPARE(settings.lowFootprintRender(), true);
         QCOMPARE(loadLowFootprintRender(), true);
@@ -879,7 +884,8 @@ private slots:
     // 页面设计约束：无写死颜色、无 QSS/console.log、根 objectName 与关键 objectName 存在、无持续动画。
     void pagesFollowDesignConstraints()
     {
-        const QStringList pages = {"AccountsPage.qml", "SettingsPage.qml", "ModsPage.qml"};
+        const QStringList pages = {"AccountsPage.qml", "SettingsPage.qml", "ModsPage.qml",
+                                   "HomePage.qml", "InstancesPage.qml", "DownloadPage.qml"};
         for (const QString &name : pages) {
             QString path = "qml/pages/" + name;
             if (!QFileInfo::exists(path)) path = "../../qml/pages/" + name;
@@ -897,7 +903,9 @@ private slots:
                      qPrintable(path + " 含持续动画"));
             QVERIFY2(source.contains("import org.kde.kirigami as Kirigami"), qPrintable(path));
             QVERIFY2(source.contains("typeof accounts") || source.contains("typeof settings")
-                         || source.contains("typeof mods"),
+                         || source.contains("typeof mods") || source.contains("typeof instances")
+                         || source.contains("typeof downloads") || source.contains("typeof creator")
+                         || source.contains("typeof packs") || source.contains("typeof app"),
                      qPrintable(path + " 缺少上下文属性 typeof 守卫"));
             QVERIFY2(source.contains("Kirigami.Theme."), qPrintable(path));
         }
@@ -928,6 +936,158 @@ private slots:
                                  "startModsButton", "previewCard", "resultCard", "modFileDialog"}) {
             QVERIFY2(modsSource.contains(QString("\"") + name + "\""), name);
         }
+
+        // 首页/实例页/下载页：关键 objectName 与「检查区已移除、整合包导入已接入」约束。
+        const auto readPage = [](const QString &name) {
+            QString path = "qml/pages/" + name;
+            if (!QFileInfo::exists(path)) path = "../../qml/pages/" + name;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) return QString();
+            return QString::fromUtf8(file.readAll());
+        };
+        const QString homeSource = readPage("HomePage.qml");
+        QVERIFY(!homeSource.isEmpty());
+        for (const char *name : {"page-home", "launchButton", "homeInstanceCombo", "homeEmptyState", "homeIdentity",
+                                 "openPackImportButton", "homeEmptyPackButton", "openImportButton",
+                                 "copyDiagnosticsButton", "diagnosticsText", "launchFailureReason", "launchSuggestion",
+                                 "openAccountsButton", "openInstanceFolderButton"}) {
+            QVERIFY2(homeSource.contains(QString("\"") + name + "\""), name);
+        }
+        for (const char *gone : {"checkButton", "homeBadge", "gamePathField", "javaPathField", "issuesToggleButton", "homeVersionInfo", "homeJavaInfo"}) {
+            QVERIFY2(!homeSource.contains(QString("\"") + gone + "\""), gone);
+        }
+        QVERIFY(homeSource.contains("GameDirectoryBar"));
+        QVERIFY(homeSource.contains("openNewInstanceWindow"));
+
+        const QString instancesSource = readPage("InstancesPage.qml");
+        QVERIFY(!instancesSource.isEmpty());
+        for (const char *name : {"page-instances", "addInstanceButton", "importButton", "instancesList",
+                                 "launchInstanceButton", "deleteInstanceButton", "openFolderButton",
+                                 "deleteInstanceDialog", "emptyAddInstanceButton", "emptyDownloadButton"}) {
+            QVERIFY2(instancesSource.contains(QString("\"") + name + "\""), name);
+        }
+        // 单击选中、双击/管理按钮打开实例管理；右下角启动调用 launchInstance(id)；不再有页内检查/新建表单。
+        QVERIFY(instancesSource.contains("launchInstance(id)") || instancesSource.contains("launchInstance(page.selectedId)"));
+        QVERIFY(instancesSource.contains("openInstanceWindow"));
+        QVERIFY(instancesSource.contains("handleRowClick"));
+        for (const char *gone : {"checkButton", "createInstanceButton", "newInstanceNameField", "selectInstanceButton", "instancesCurrentJava"}) {
+            QVERIFY2(!instancesSource.contains(QString("\"") + gone + "\""), gone);
+        }
+
+        const QString downloadSource = readPage("DownloadPage.qml");
+        QVERIFY(!downloadSource.isEmpty());
+        QVERIFY(downloadSource.contains("key: \"modpacks\""));
+        QVERIFY(downloadSource.contains("导入整合包"));
+        QVERIFY(downloadSource.contains("openNewInstanceWindow"));
+
+        // 独立窗口（主窗口按需创建）：同样遵循主题语义色、无写死颜色/持续动画，并提供生命周期入口。
+        const auto readDialog = [](const QString &name) {
+            QString path = "qml/dialogs/" + name;
+            if (!QFileInfo::exists(path)) path = "../../qml/dialogs/" + name;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) return QString();
+            return QString::fromUtf8(file.readAll());
+        };
+        const QString wizardSource = readDialog("NewInstanceWindow.qml");
+        QVERIFY(!wizardSource.isEmpty());
+        QVERIFY(wizardSource.contains("QQC2.ApplicationWindow"));
+        QVERIFY(wizardSource.contains("property string initialTab"));
+        QVERIFY(wizardSource.contains("function open("));
+        QVERIFY(wizardSource.contains("function setTab("));
+        QVERIFY(wizardSource.contains("\"newInstanceWindow\""));
+        QVERIFY(wizardSource.contains("typeof creator") && wizardSource.contains("typeof packs"));
+        QVERIFY(wizardSource.contains("Kirigami.Theme."));
+        const QString manageSource = readDialog("InstanceWindow.qml");
+        QVERIFY(!manageSource.isEmpty());
+        QVERIFY(manageSource.contains("QQC2.ApplicationWindow"));
+        QVERIFY(manageSource.contains("required property string instanceId"));
+        QVERIFY(manageSource.contains("\"instanceWindow\""));
+        QVERIFY(manageSource.contains("typeof instances") && manageSource.contains("typeof instanceFiles"));
+        QVERIFY(manageSource.contains("instanceDetails") && manageSource.contains("launchInstance"));
+        QVERIFY(manageSource.contains("Kirigami.Theme."));
+        for (const QString &source : {wizardSource, manageSource}) {
+            const QRegularExpression hexColor("#[0-9a-fA-F]{6}\\b");
+            QVERIFY2(!hexColor.match(source).hasMatch(), "窗口 QML 含写死颜色");
+            QVERIFY2(!source.contains("Qt.rgba"), "窗口 QML 含 Qt.rgba");
+            QVERIFY2(!source.contains("console.log"), "窗口 QML 含 console.log");
+            QVERIFY2(!source.contains("NumberAnimation") && !source.contains("Behavior on"), "窗口 QML 含持续动画");
+        }
+    }
+
+    void appearanceChangesExistingControls()
+    {
+        for (const QString &name : {QString("BreezeDark"), QString("BreezeLight")}) {
+            if (QStandardPaths::locate(QStandardPaths::GenericDataLocation,
+                                       "color-schemes/" + name + ".colors").isEmpty())
+                QSKIP("Breeze color schemes not installed");
+        }
+        // 独立进程模拟真实启动，避免不同 QQmlEngine 之间复用 Kirigami 单例。
+        if (!qEnvironmentVariableIsSet("LAUNCHER_THEME_TEST_CHILD")) {
+            QTemporaryDir config;
+            QVERIFY(config.isValid());
+            const auto dark = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
+                                                     "color-schemes/BreezeDark.colors");
+            QVERIFY(QFile::copy(dark, config.filePath("kdeglobals")));
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("XDG_CONFIG_HOME", config.path());
+            env.insert("LAUNCHER_THEME_TEST_CHILD", "1");
+            QProcess child;
+            child.setProcessEnvironment(env);
+            child.setProcessChannelMode(QProcess::MergedChannels);
+            child.start(QCoreApplication::applicationFilePath(), {QTest::currentTestFunction()});
+            QVERIFY(child.waitForFinished());
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+                     child.readAll().constData());
+            return;
+        }
+        kde_theme::applyDesktopIntegration(qGuiApp);
+        const auto reset = qScopeGuard([] { kde_theme::applyAppearanceOverride("system"); });
+        const auto original = QGuiApplication::palette();
+        kde_theme::applyAppearanceOverride("light"); // 启动时先应用，再创建 QML
+        QQmlApplicationEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"QML(
+import QtQuick
+import QtQuick.Controls
+import org.kde.kirigami as K
+ApplicationWindow {
+    width: 320; height: 240
+    Rectangle { id: side; color: K.Theme.backgroundColor
+        Text { id: title; text: "Title"; color: K.Theme.textColor }
+    }
+    TextField { id: field; text: "Text" }
+    Button { id: button; text: "Button" }
+    property color sidebar: side.color
+    property color heading: title.color
+    property color inputText: field.color
+    property color base: field.palette.base
+    property color buttonText: button.palette.buttonText
+    property color buttonBg: button.palette.button
+}
+)QML", QUrl());
+        QScopedPointer<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        const auto contrast = [&](const char *text, const char *background, bool dark) {
+            const QColor fg = window->property(text).value<QColor>();
+            const QColor bg = window->property(background).value<QColor>();
+            return fg.isValid() && bg.isValid()
+                && (fg.lightness() - bg.lightness()) * (dark ? 1 : -1) > 100;
+        };
+        const auto verifyColors = [&](bool dark) {
+            QTRY_VERIFY(contrast("heading", "sidebar", dark));
+            QTRY_VERIFY(contrast("heading", "color", dark));
+            QTRY_VERIFY(contrast("inputText", "base", dark));
+            QTRY_VERIFY(contrast("buttonText", "buttonBg", dark));
+        };
+        verifyColors(false);
+        kde_theme::applyAppearanceOverride("dark");
+        verifyColors(true);
+        kde_theme::applyAppearanceOverride("light");
+        verifyColors(false);
+        kde_theme::applyAppearanceOverride("system");
+        QTRY_COMPARE(QGuiApplication::palette(), original);
+        QTRY_COMPARE(window->property("color").value<QColor>(), original.window().color());
+        verifyColors(true);
     }
 };
 

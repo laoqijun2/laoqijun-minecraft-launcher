@@ -23,6 +23,11 @@
 // 时全部命中才算匹配。搜索时命中分区自动展开、空分区隐藏；搜索期间对分区头的折叠操作
 // 只影响本次搜索，不改写用户原来的折叠状态；清空搜索后恢复用户折叠状态。
 // 分区内保持清单顺序（新 -> 旧），分区按固定顺序：正式版、快照版、远古版本、愚人节版本、其他。
+// 类型过滤（供新建实例窗口等按类型筛选；缺省为空 = 全部，不改变下载页原有行为）：
+// 过滤键 release（正式版）、snapshot（快照，含预发布/候选）、beta、alpha、old（全部远古）、
+// aprilfools（愚人节）、experimental（实验/未知类型，含 other 别名）。
+// 过滤生效时命中的分区默认自动展开，折叠操作只影响本次过滤，不改写用户折叠记忆；
+// 搜索期间过滤不生效（搜索覆盖全部类型），清空搜索后恢复所选过滤。
 class VersionListModel : public QAbstractListModel {
     Q_OBJECT
     // 清单中的版本总数（不受搜索影响）。
@@ -37,6 +42,8 @@ class VersionListModel : public QAbstractListModel {
     Q_PROPERTY(bool catalogEmpty READ catalogEmpty NOTIFY changed)
     // 是否正在搜索（搜索词非空）。
     Q_PROPERTY(bool searchActive READ searchActive NOTIFY changed)
+    // 当前类型过滤键（空 = 全部）。搜索期间仍保留所选过滤，清空搜索后恢复生效。
+    Q_PROPERTY(QStringList typeFilter READ typeFilter NOTIFY changed)
 
 public:
     enum Roles {
@@ -74,6 +81,12 @@ public:
     Q_INVOKABLE void setInstalledVersions(const QStringList &ids);
     Q_INVOKABLE void setInstalledVersion(const QString &id, bool installed);
 
+    // 设置类型过滤键（见类注释）；空列表或含 all 表示全部。未知键忽略；重复键去重。
+    Q_INVOKABLE void setTypeFilter(const QStringList &keys);
+    // 过滤是否正在生效（非空且当前不在搜索中）。
+    Q_INVOKABLE bool filterActive() const { return m_typeFilter.size() > 0 && m_search.size() == 0; }
+    QStringList typeFilter() const { return m_typeFilter; }
+
     int versionCount() const { return m_entries.size(); }
     int visibleVersionCount() const { return m_visibleVersions; }
     QString search() const { return m_search; }
@@ -101,6 +114,7 @@ private:
         VersionClassification classification;
         QString releaseDate;
         QString searchText;  // 小写的搜索匹配文本（版本号 + 类型词 + 别名）
+        QStringList typeKeys;  // 类型过滤键：release / snapshot / alpha / beta / aprilfools / experimental
     };
     struct Row {
         bool header = false;
@@ -111,6 +125,7 @@ private:
     };
 
     bool matches(const Entry &entry, const QStringList &tokens) const;
+    bool matchesType(const Entry &entry) const;
     bool partitionExpanded(VersionPartition partition) const;
     void rebuild();
     QString formatReleaseDate(const QString &releaseTime) const;
@@ -120,6 +135,7 @@ private:
     QSet<int> m_userExpanded;    // 用户在无搜索状态下的展开分区
     QHash<int, bool> m_searchExpanded;  // 搜索期间的临时展开状态（未记录时默认展开）
     QSet<QString> m_installed;
+    QStringList m_typeFilter;  // 空 = 全部；按过滤键筛选版本
     QString m_latestRelease;
     QString m_latestSnapshot;
     QString m_search;
