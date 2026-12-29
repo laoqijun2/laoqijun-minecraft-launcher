@@ -41,14 +41,22 @@ Item {
         }
         return count
     }
-    // 已勾选、来自远程且缺件的条目数：只有这些能手动选择本地文件补齐（replaceFile 只处理 remote 条目），
+    // 已勾选、尚待手动补齐的条目数：远程缺件 + 未随包的版本组件（核心补丁/核心替换/OptiFine）。
+    // 只有这些能手动选择本地文件补齐（replaceFile 只处理无 source 的 remote/组件条目），
     // 未补齐前不允许开始导入。包内缺件（local=true）不能手选替换：请重新检查来源，或取消勾选跳过；
     // 非必需的远程缺件也可取消勾选跳过。
+    function entryNeedsFile(entry) {
+        if (!entry || entry.selected !== true || entry.local !== false)
+            return false
+        if (root.entryNeedsRepair(entry))
+            return true
+        return root.entryIsComponent(entry) && String(entry.replacement || "").trim().length === 0
+    }
     readonly property int pendingRepairCount: {
         var list = root.entryList || []
         var count = 0
         for (var i = 0; i < list.length; ++i) {
-            if (list[i] && list[i].selected === true && list[i].local === false && root.entryNeedsRepair(list[i]))
+            if (root.entryNeedsFile(list[i]))
                 ++count
         }
         return count
@@ -147,10 +155,30 @@ Item {
         return !!entry && entry.required === true && entry.local === false
     }
 
-    // 只有远程条目（local=false，source 为空）能通过 replaceFile 手选本地文件补齐；
-    // 包内缺件不能手选替换，应重新检查来源或取消勾选跳过。
+    // 只有无 source 的条目（远程条目与版本组件，local=false）能通过 replaceFile 手选本地文件补齐；
+    // 版本组件即使尚未尝试导入也应直接提供「补齐文件…」；包内缺件不能手选替换，应重新检查来源或取消勾选跳过。
     function entryRepairable(entry) {
-        return !!entry && entry.local === false && root.entryNeedsRepair(entry)
+        return !!entry && entry.local === false
+            && (root.entryNeedsRepair(entry) || root.entryIsComponent(entry))
+    }
+
+    // 版本组件（核心补丁 / 核心替换 / OptiFine 安装包）：未随包时由玩家手选匹配的本地
+    // 文件补齐，不能取消勾选；随包补丁可取消勾选以禁用。普通远程与本文件规则不变。
+    function entryComponentKind(entry) {
+        return String(entry && entry.componentKind || "").trim().toLowerCase()
+    }
+
+    function entryIsComponent(entry) {
+        var kind = root.entryComponentKind(entry)
+        return kind === "patch" || kind === "replacement" || kind === "optifine"
+    }
+
+    function entryComponentLabel(entry) {
+        var kind = root.entryComponentKind(entry)
+        if (kind === "patch") return "核心补丁"
+        if (kind === "replacement") return "客户端替换 JAR"
+        if (kind === "optifine") return "OptiFine 安装包"
+        return "版本组件"
     }
 
     function entryTitle(entry) {
@@ -171,6 +199,11 @@ Item {
             return "缺件"
         if (String(entry && entry.replacement || "").trim().length > 0)
             return "已补齐"
+        var kind = root.entryComponentKind(entry)
+        if (kind === "patch" && entry && entry.local === true)
+            return "随包补丁"
+        if (root.entryIsComponent(entry))
+            return "待补齐"
         if (entry && entry.local === true)
             return "包内文件"
         return "远程下载"
@@ -188,6 +221,7 @@ Item {
         if (!entry)
             return ""
         var replacement = String(entry.replacement || "").trim()
+        var kind = root.entryComponentKind(entry)
         if (root.entryNeedsRepair(entry)) {
             var message = String(entry.error || "").trim()
             if (entry.local === true) {
@@ -195,6 +229,14 @@ Item {
                 if (message.length === 0)
                     message = "包内缺少此文件。"
                 return message + " 请重新检查整合包来源，或取消勾选跳过这一项。"
+            }
+            if (root.entryIsComponent(entry)) {
+                // 版本组件缺件：必须手选匹配的本地文件补齐，不能跳过。
+                if (message.length === 0)
+                    message = "缺少" + root.entryComponentLabel(entry) + "所需的本地文件。"
+                if (replacement.length > 0)
+                    return message + "（当前选择：" + replacement + "）未通过校验时可点「更换文件…」重新选择，再点「开始导入」重试。"
+                return message + " 请点「补齐文件…」选择匹配的本地文件，再点「开始导入」重试。"
             }
             // 远程条目缺件（含缺少 CurseForge API Key、作者禁止自动分发等）：可手选本地文件补齐。
             if (message.length === 0)
@@ -206,7 +248,19 @@ Item {
         if (entry.local === true) {
             if (replacement.length > 0)
                 return "使用本地文件补齐：" + replacement
+            if (kind === "patch")
+                return "随包核心补丁：导入时校验哈希并写入实例组件缓存，不会当作普通游戏文件复制；取消勾选表示不启用此补丁。"
             return "随整合包提供，无需联网。"
+        }
+        if (root.entryIsComponent(entry)) {
+            if (replacement.length > 0)
+                return "使用本地文件补齐：" + replacement
+            if (kind === "patch")
+                return "整合包未随包提供此核心补丁，需要选择文件名与 SHA-256 一致的本地补丁 JAR；导入时会再次校验，不会当作普通模组复制。"
+            if (kind === "replacement")
+                return "整合包未随包提供客户端替换 JAR，需要选择 SHA-256 一致的本地文件；它只在本实例合成客户端时作为覆盖基底。"
+            if (kind === "optifine")
+                return "整合包未随包提供 OptiFine 安装包；请选择与清单游戏版本、构建匹配的官方安装包，导入时按原安装流程核对并安装。"
         }
         var platform = String(entry.platform || "").trim()
         var project = String(entry.projectId || "").trim()
@@ -239,12 +293,12 @@ Item {
         if (!root.previewReady)
             return ""
         if (root.pendingRepairCount > 0)
-            return "有 " + root.pendingRepairCount + " 个已勾选的缺件尚未补齐（远程项）：请点「补齐文件…」选择对应的本地文件后再开始导入；不需要的项可取消勾选跳过。"
+            return "有 " + root.pendingRepairCount + " 个已勾选的缺件尚未补齐（含版本组件）：请点「补齐文件…」选择匹配的本地文件后再开始导入；版本组件必须补齐，普通远程项不需要的可取消勾选跳过。"
         if (root.localMissingCount > 0)
             return "有 " + root.localMissingCount + " 个已勾选的包内文件缺少：请重新检查整合包来源，或取消勾选跳过这些项。"
         if (root.selectedCount === 0)
             return "未勾选任何内容：只创建游戏版本与加载器，不复制文件。"
-        return "勾选要导入的内容；远程缺件可点「补齐文件…」手动选择本地文件；包内缺件请重新检查来源。"
+        return "勾选要导入的内容；远程缺件可点「补齐文件…」手动选择本地文件；版本组件（核心补丁/核心替换/OptiFine）缺件必须补齐；包内缺件请重新检查来源。"
     }
 
     function selectionHintColor() {
@@ -345,7 +399,7 @@ Item {
             return
         }
         if (root.pendingRepairCount > 0) {
-            root.localError = "还有 " + root.pendingRepairCount + " 个已勾选的缺件未补齐（远程项），请先点「补齐文件…」选择本地文件，或取消勾选跳过不需要的项。"
+            root.localError = "还有 " + root.pendingRepairCount + " 个已勾选的缺件未补齐（含版本组件），请先点「补齐文件…」选择匹配的本地文件；版本组件必须补齐，普通远程项不需要的可取消勾选跳过。"
             return
         }
         if (root.effectiveName.length === 0) {

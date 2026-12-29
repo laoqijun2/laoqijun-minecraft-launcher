@@ -37,6 +37,7 @@
 #include <QWindow>
 
 #include <functional>
+#include <memory>
 
 namespace {
 
@@ -99,47 +100,61 @@ QJsonObject downloadEntry(const QUrl &url, const QByteArray &content, const QStr
 
 // 假网络：版本清单/版本描述/加载器元数据走 catalogFetch，游戏文件走 downloadFetch。
 // 支持慢速下载（用于在途进度与取消续传）、校验损坏（用于失败恢复）与 Range 续传。
-class FakeNet {
-public:
+// 后台取数（QtConcurrent）可能晚于 Sample 结束才收尾：取数回调捕获由 shared_ptr 持有的共享状态，
+// 不在回调里保存 FakeNet 的裸 this；Sample/FakeNet 析构后仍在途的取数只访问这份状态，不会悬空。
+struct FakeNetState {
     mutable QMutex mutex;
     QHash<QString, QByteArray> bodies;
     mutable QHash<QString, int> slowTimes;
     mutable QHash<QString, int> slowTotalMs;
     mutable QHash<QString, int> corruptTimes;
     mutable QHash<QString, QVector<qint64>> resumeOffsets;
+};
+
+class FakeNet {
+public:
+    std::shared_ptr<FakeNetState> state = std::make_shared<FakeNetState>();
+    QMutex &mutex = state->mutex;
+    QHash<QString, QByteArray> &bodies = state->bodies;
+    QHash<QString, int> &slowTimes = state->slowTimes;
+    QHash<QString, int> &slowTotalMs = state->slowTotalMs;
+    QHash<QString, int> &corruptTimes = state->corruptTimes;
+    QHash<QString, QVector<qint64>> &resumeOffsets = state->resumeOffsets;
 
     CatalogFetch catalogFetch() const
     {
-        return [this](const QUrl &url, QByteArray *body, QString *error) {
+        const auto shared = state;
+        return [shared](const QUrl &url, QByteArray *body, QString *error) {
             const auto key = url.toString();
-            QMutexLocker lock(&mutex);
-            if (!bodies.contains(key)) {
+            QMutexLocker lock(&shared->mutex);
+            if (!shared->bodies.contains(key)) {
                 *error = QString("HTTP 404：") + key;
                 return false;
             }
-            *body = bodies.value(key);
+            *body = shared->bodies.value(key);
             return true;
         };
     }
 
     DownloadFetch downloadFetch() const
     {
-        return [this](const QUrl &url, const DownloadResume &resume, DownloadResponse *response,
-                      QString *error) {
+        const auto shared = state;
+        return [shared](const QUrl &url, const DownloadResume &resume, DownloadResponse *response,
+                        QString *error) {
             const auto key = url.toString();
             int slowLeft = 0;
             QByteArray content;
             {
-                QMutexLocker lock(&mutex);
-                resumeOffsets[key].append(resume.offset);
-                slowLeft = slowTimes.value(key);
-                if (slowLeft > 0) slowTimes[key] = slowLeft - 1;
-                content = bodies.value(key);
+                QMutexLocker lock(&shared->mutex);
+                shared->resumeOffsets[key].append(resume.offset);
+                slowLeft = shared->slowTimes.value(key);
+                if (slowLeft > 0) shared->slowTimes[key] = slowLeft - 1;
+                content = shared->bodies.value(key);
             }
             const QByteArray etag = QByteArray("etag-") + key.toUtf8();
             if (slowLeft > 0 && !content.isEmpty()) {
                 // 慢速下载：分步上报在途字节；取消时返回已收前缀，供引擎保留 .part 断点。
-                const int totalMs = slowTotalMs.value(key, 1200);
+                const int totalMs = shared->slowTotalMs.value(key, 1200);
                 const int steps = 6;
                 for (int step = 1; step <= steps; ++step) {
                     QThread::msleep(static_cast<unsigned long>(totalMs / steps));
@@ -163,15 +178,15 @@ public:
                 response->totalSize = content.size();
                 return true;
             }
-            if (!bodies.contains(key)) {
+            if (!shared->bodies.contains(key)) {
                 *error = QString("HTTP 404：") + key;
                 return false;
             }
             {
-                QMutexLocker lock(&mutex);
-                const int corrupt = corruptTimes.value(key);
+                QMutexLocker lock(&shared->mutex);
+                const int corrupt = shared->corruptTimes.value(key);
                 if (corrupt > 0) {
-                    corruptTimes[key] = corrupt - 1;
+                    shared->corruptTimes[key] = corrupt - 1;
                     content = QByteArray(content.size(), 'z');
                 }
             }

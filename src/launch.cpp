@@ -1,7 +1,10 @@
 #include "launch.h"
 
+#include "componentjars.h"
+#include "componentstate.h"
 #include "gameruntime.h"
 #include "legacy.h"
+#include "lwjglcomponents.h"
 #include "versionmeta.h"
 #include "zip.h"
 
@@ -14,6 +17,7 @@
 #include <QJsonObject>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -90,6 +94,181 @@ bool usesInstallerBootstrapper(const QJsonObject &data)
             return true;
     }
     return false;
+}
+
+// 受管组合 OptiFine 模组（Forge/NeoForge 组合）：组件缓存 blobs/<optiFineHash>.jar 是
+// 权威内容，mods/<optiFineMod> 是加载器实际读取的位置。启用的 OptiFine 必须让 mods 里
+// 存在内容一致的受管文件，否则 OptiFine 会静默不生效；禁用或未启用时，受管文件不能
+// 继续留在 mods 里被加载器加载。只动当前实例自己的 mods 与缓存，不碰其他实例与
+// 玩家自己的模组；同名不同内容的文件视为冲突，不覆盖。
+QString fileSha256(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file)) return {};
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+bool syncManagedOptiFineMod(const components::Plan &plan, const QString &instanceDirectory,
+                            QString *error)
+{
+    if (plan.optiFineMod.size() == 0 || plan.optiFineHash.size() == 0) return true;
+    const auto pureName = !plan.optiFineMod.contains('/') && !plan.optiFineMod.contains('\\')
+        && plan.optiFineMod != QStringLiteral(".") && plan.optiFineMod != QStringLiteral("..");
+    static const QRegularExpression lowerHex64(QStringLiteral("^[a-f0-9]{64}$"));
+    if (!pureName || plan.optiFineMod != QFileInfo(plan.optiFineMod).fileName()
+        || !lowerHex64.match(plan.optiFineHash).hasMatch()) {
+        *error = QStringLiteral("OptiFine 受管组合模组的记录无效（文件名或 SHA256 格式不正确），"
+                                "请重新应用组件后再启动。");
+        return false;
+    }
+    // 路径边界：只写、只删本实例目录内的普通文件。实例目录、mods、组件缓存目录或
+    // 受管文件任何一层是符号链接/非目录/非普通文件时拒绝，避免借链接写到或删到实例外。
+    const auto instanceRoot = QDir::cleanPath(instanceDirectory);
+    if (instanceDirectory.size() == 0 || instanceRoot.size() == 0) {
+        *error = QStringLiteral("实例目录不可用，未改动模组文件。");
+        return false;
+    }
+    const QFileInfo instanceInfo(instanceRoot);
+    if (!instanceInfo.isDir() || instanceInfo.isSymLink()) {
+        *error = QStringLiteral("实例目录不可用（不是目录或为符号链接），未改动模组文件：%1")
+                     .arg(instanceDirectory);
+        return false;
+    }
+    const auto modsDir = QDir(instanceRoot).filePath(QStringLiteral("mods"));
+    const QFileInfo modsInfo(modsDir);
+    if (modsInfo.isSymLink() || (modsInfo.exists() && !modsInfo.isDir())) {
+        *error = QStringLiteral("实例的 mods 目录不可用（为符号链接或不是目录），未改动模组文件：%1")
+                     .arg(modsDir);
+        return false;
+    }
+    for (const auto &relative : {QStringLiteral(".launcher"),
+                                 QStringLiteral(".launcher/components"),
+                                 QStringLiteral(".launcher/components/blobs")}) {
+        const auto path = QDir(instanceRoot).filePath(relative);
+        const QFileInfo info(path);
+        if (info.isSymLink() || (info.exists() && !info.isDir())) {
+            *error = QStringLiteral("实例的组件缓存目录不可用（为符号链接或不是目录），未改动模组文件：%1")
+                         .arg(path);
+            return false;
+        }
+    }
+    const auto target = QDir(modsDir).filePath(plan.optiFineMod);
+    const QFileInfo targetInfo(target);
+    if (targetInfo.isSymLink()) {
+        *error = QStringLiteral("实例 mods 中的受管组合模组 %1 是符号链接；为避免写入或删除实例目录外的文件，"
+                                "已取消启动。").arg(plan.optiFineMod);
+        return false;
+    }
+    const auto blob = components::artifactPath(instanceRoot, plan.optiFineHash);
+    const QFileInfo blobInfo(blob);
+    if (blobInfo.isSymLink() || (blobInfo.exists() && !blobInfo.isFile())) {
+        *error = QStringLiteral("实例的受管组合模组缓存不是普通文件（为符号链接或非普通文件），"
+                                "未使用该缓存，已取消启动。");
+        return false;
+    }
+    const auto enabled = plan.optiFine.size() > 0 && plan.disabledOptiFine != plan.optiFine;
+    if (enabled) {
+        if (targetInfo.exists()) {
+            if (!targetInfo.isFile()) {
+                *error = QStringLiteral("实例 mods 中的受管组合模组路径 %1 不是普通文件，未覆盖玩家内容。")
+                             .arg(plan.optiFineMod);
+                return false;
+            }
+            if (fileSha256(target) == plan.optiFineHash) return true;
+            *error = QStringLiteral("实例启用了 OptiFine %1，但 mods 目录中已有同名文件 %2，"
+                                    "内容与受管组合模组不一致；为避免加载错误内容或覆盖玩家文件，"
+                                    "已取消启动。请先移走或改名该文件，或重新应用组件后再启动。")
+                         .arg(plan.optiFine, plan.optiFineMod);
+            return false;
+        }
+        if (blob.size() == 0 || !blobInfo.isFile()) {
+            *error = QStringLiteral("实例启用了 OptiFine %1，但受管组合模组缓存缺失（%2…）；"
+                                    "请重新应用 OptiFine 组件或重新安装该组合后再启动。")
+                         .arg(plan.optiFine, plan.optiFineHash.left(12));
+            return false;
+        }
+        if (fileSha256(blob) != plan.optiFineHash) {
+            *error = QStringLiteral("实例的受管组合模组缓存已损坏（内容与记录的 SHA256 不一致）；"
+                                    "请重新应用 OptiFine 组件或重新安装该组合后再启动。");
+            return false;
+        }
+        if (!QDir().mkpath(modsDir) || QFileInfo(modsDir).isSymLink()) {
+            *error = QStringLiteral("无法创建实例 mods 目录 %1").arg(modsDir);
+            return false;
+        }
+        QFile input(blob);
+        if (!input.open(QIODevice::ReadOnly)) {
+            *error = QStringLiteral("无法读取受管组合模组缓存 %1：%2").arg(blob, input.errorString());
+            return false;
+        }
+        QSaveFile output(target);
+        if (!output.open(QIODevice::WriteOnly)) {
+            *error = QStringLiteral("无法写入受管组合模组 %1：%2").arg(target, output.errorString());
+            return false;
+        }
+        // 分块复制，不把整份模组读入内存；按实际写入的字节累计 SHA256，提交前核对
+        // 写入内容与记录的受管哈希一致，失败时 QSaveFile 不替换目标文件。
+        const auto sourceSize = input.size();
+        QCryptographicHash copied(QCryptographicHash::Sha256);
+        QByteArray buffer;
+        buffer.resize(64 * 1024);
+        qint64 total = 0;
+        bool copyOk = sourceSize >= 0;
+        while (copyOk) {
+            const auto got = input.read(buffer.data(), buffer.size());
+            if (got < 0 || (got == 0 && input.error() != QFileDevice::NoError)) {
+                copyOk = false;
+                break;
+            }
+            if (got == 0) break;
+            qint64 offset = 0;
+            while (offset < got) {
+                const auto wrote = output.write(buffer.constData() + offset, got - offset);
+                if (wrote <= 0) {
+                    copyOk = false;
+                    break;
+                }
+                offset += wrote;
+            }
+            if (!copyOk) break;
+            copied.addData(buffer.constData(), got);
+            total += got;
+        }
+        const auto copiedHash = QString::fromLatin1(copied.result().toHex());
+        if (!copyOk || total != sourceSize || copiedHash != plan.optiFineHash) {
+            const auto reason = output.errorString();
+            output.cancelWriting();
+            *error = QStringLiteral("写入受管组合模组 %1 时校验失败（写入内容与记录的 SHA256 不一致）：%2")
+                         .arg(target, reason);
+            return false;
+        }
+        if (!output.commit()) {
+            const auto reason = output.errorString();
+            output.cancelWriting();
+            *error = QStringLiteral("无法写入受管组合模组 %1：%2").arg(target, reason);
+            return false;
+        }
+        if (fileSha256(target) != plan.optiFineHash) {
+            QFile::remove(target);
+            *error = QStringLiteral("受管组合模组写入 %1 后内容校验不一致，已移除本次写入的文件。")
+                         .arg(target);
+            return false;
+        }
+        return true;
+    }
+    // 未启用或已禁用：受管文件若仍在 mods 里会被加载器加载，需要移出；缓存保留供再次启用。
+    // 只删除内容哈希与受管记录一致的普通文件；玩家自己的同名文件、符号链接和实例外文件不动。
+    if (targetInfo.exists() && targetInfo.isFile() && fileSha256(target) == plan.optiFineHash) {
+        if (!QFile::remove(target)) {
+            *error = QStringLiteral("OptiFine 组件未启用，但无法移出 mods 中的受管组合模组 %1；"
+                                    "请检查文件权限后重试，或重新应用组件。")
+                         .arg(target);
+            return false;
+        }
+    }
+    return true;
 }
 
 enum class NativesPreparation { Ready, Failed, Cancelled };
@@ -423,33 +602,64 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
     };
     if (cancelled()) return aborted();
 
-    const QDir version(request.versionDirectory);
+    // 版本组件方案：方案里的版本目录是应用组件后的生效目录；旧调用没有方案时
+    // 退回请求里的版本目录，原版启动行为保持不变。
+    const auto componentPlan = request.components;
+    const auto versionDirectory = componentPlan.versionDirectory.size() == 0
+        ? request.versionDirectory
+        : componentPlan.versionDirectory;
+    const QDir version(versionDirectory);
     if (!version.exists())
-        return failed(QStringLiteral("找不到版本文件夹 %1").arg(request.versionDirectory));
+        return failed(QStringLiteral("找不到版本文件夹 %1").arg(versionDirectory));
     const auto versionId = version.dirName();
     mcmeta::LayeredVersion layered;
     QString error;
     if (!mcmeta::resolveVersion(version.absolutePath(), &layered, &error))
         return failed(error);
     if (cancelled()) return aborted();
-    const auto data = layered.data;
+    const auto gameRoot = mcmeta::gameRootFor(version.absolutePath());
+    if (gameRoot.isEmpty())
+        return failed(QStringLiteral("无法确定游戏根目录，请选择 versions 目录下的版本文件夹"));
+    // 应用 LWJGL 组件：在运行架构与依赖库计算之前把版本元数据里的 LWJGL 换成目标
+    // 版本库（空 = 随版本，不改动）；之后重新计算架构与依赖，原生库也按新结果解压。
+    auto data = layered.data;
+    // 目标版本与版本当前生效的 LWJGL 相同时无需替换（例如记录里仍写着当前版本）。
+    if (componentPlan.lwjgl.trimmed().size() > 0
+        && componentPlan.lwjgl.trimmed() != components::lwjglVersion(data)) {
+        QString lwjglError;
+        if (!components::applyLwjgl(&data, gameRoot, componentPlan.lwjgl.trimmed(), &lwjglError)) {
+            if (cancelled()) return aborted();
+            return failed(QStringLiteral("无法应用 LWJGL 组件 %1：%2\n请把 LWJGL 改回「随版本」，"
+                                         "或选择本机可用的同代兼容版本后再启动。")
+                              .arg(componentPlan.lwjgl.trimmed(),
+                                   lwjglError.size() == 0
+                                       ? QStringLiteral("本机没有可用的同代兼容 LWJGL 库")
+                                       : lwjglError));
+        }
+        if (cancelled()) return aborted();
+    }
     // 现代版本只在渲染初始化完成后把图集创建写入日志；旧格式版本只认资源与窗口
     // 初始化之后才会出现的信号，未知旧版没有命中时保守按启动失败处理。
     const auto startMarkers = legacy::usesLegacyArguments(data) ? legacyStartMarkers
                                                                 : modernStartMarkers;
     // resolveVersion 已把继承层合并成可启动的元数据（工单 20），无需再拒绝继承版本。
     // 先确定游戏运行架构：Java、依赖库与原生库都按它核对，同一进程内不混用架构。
+    // 应用 LWJGL 之后重新计算：换入的库参与架构与依赖选择。
     const auto plan = planGameRuntime(data, environment);
     if (!plan.usable())
         return failed(QStringLiteral("没有可用的游戏运行架构：\n%1\n%2")
                           .arg(plan.missing.join('\n'), plan.notes.join('\n')));
     if (cancelled()) return aborted();
-    const auto gameRoot = mcmeta::gameRootFor(version.absolutePath());
-    if (gameRoot.isEmpty())
-        return failed(QStringLiteral("无法确定游戏根目录，请选择 versions 目录下的版本文件夹"));
     const QDir instance(request.instanceDirectory);
     if (!instance.exists() && !QDir().mkpath(request.instanceDirectory))
         return failed(QStringLiteral("无法创建游戏实例目录 %1").arg(request.instanceDirectory));
+    {
+        // 受管组合 OptiFine 模组：按方案补齐或移出实例 mods 下的受管文件，不静默失效或生效。
+        QString modError;
+        if (!syncManagedOptiFineMod(componentPlan, instance.absolutePath(), &modError))
+            return failed(modError);
+        if (cancelled()) return aborted();
+    }
     if (!QFileInfo(request.javaExecutable).isFile())
         return failed(QStringLiteral("找不到 Java 运行时 %1").arg(request.javaExecutable));
     {
@@ -476,13 +686,30 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
     QStringList missing;
     // 客户端 jar 与版本目录同名（旧导入目录的目录名可能与描述里的 id 不同）。
     const auto baseJarName = QFileInfo(layered.baseDirectory).fileName();
-    const auto clientJar = layered.baseDirectory + '/' + baseJarName + ".jar";
+    const auto baseJar = layered.baseDirectory + '/' + baseJarName + ".jar";
     // patched 启动器（Forge/NeoForge）由 BootstrapLauncher 从 library_directory 取
     // 自己的客户端，原版 jar 不进入 classpath；Fabric、Quilt 与 LiteLoader
     // 仍需要原版 jar。
-    if (!usesInstallerBootstrapper(data)) {
-        if (!QFileInfo(clientJar).isFile()) missing << baseJarName + ".jar";
-        classpath << clientJar;
+    const bool bootstrap = usesInstallerBootstrapper(data);
+    const bool mergeClient = components::hasCoreChange(componentPlan);
+    // 声明的核心补丁/替换要合并进原版客户端：BootstrapLauncher 不使用原版客户端，
+    // 合并结果不会进入实际启动，不能静默当作已生效；报明原因并提示切换加载器或移除。
+    if (mergeClient && bootstrap) {
+        const auto loaderName = componentPlan.loader == QStringLiteral("neoforge")
+            ? QStringLiteral("NeoForge")
+            : componentPlan.loader == QStringLiteral("forge")
+                ? QStringLiteral("Forge")
+                : (layered.loaderName.size() > 0 ? layered.loaderName
+                                                 : QStringLiteral("Forge/NeoForge"));
+        return failed(QStringLiteral("实例声明了核心补丁或核心替换，但 %1 的 BootstrapLauncher "
+                                     "使用加载器自己的客户端，原版客户端不在 classpath 中，"
+                                     "这些补丁/替换不会生效。请改用使用原版客户端的加载器"
+                                     "（例如 Fabric 或 Quilt），或禁用/移除这些补丁与替换后再启动。")
+                          .arg(loaderName));
+    }
+    if (!bootstrap) {
+        if (!QFileInfo(baseJar).isFile()) missing << baseJarName + ".jar";
+        classpath << baseJar;
     }
     // 依赖库与原生库都来自同一次架构选择（plan），避免各模块自行解释平台与架构；
     // 旧格式的 natives 映射与 classifiers 也由同一次选择产出。
@@ -511,6 +738,26 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
     if (!missing.isEmpty())
         return failed(QStringLiteral("启动所需文件缺失：%1").arg(missing.join("、")));
     if (cancelled()) return aborted();
+    // 核心补丁与核心替换：合并结果必须取代 classpath 中原有的客户端 JAR（原版或替换），
+    // 共享的原版客户端 JAR 只读不改；合成缓存只写在实例自己的 .launcher/components 下。
+    if (mergeClient) {
+        QString mergedJar;
+        QString mergeError;
+        const auto isCancelled = [&cancel] { return cancel && cancel->isCancelled(); };
+        if (!components::prepareClient(componentPlan, instance.absolutePath(), baseJar, &mergedJar,
+                                       &mergeError, isCancelled)) {
+            if (cancelled()) return aborted();
+            return failed(QStringLiteral("无法准备实例客户端补丁：%1")
+                              .arg(mergeError.size() == 0 ? QStringLiteral("客户端合成失败")
+                                                          : mergeError));
+        }
+        if (cancelled()) return aborted();
+        if (mergedJar.size() == 0 || !QFileInfo(mergedJar).isFile())
+            return failed(QStringLiteral("客户端补丁合并后没有可用的客户端 JAR"));
+        if (classpath.size() == 0 || classpath.first() != baseJar)
+            return failed(QStringLiteral("启动准备内部错误：合并后的客户端无法取代原客户端"));
+        classpath[0] = mergedJar;
+    }
 
     // 原生库按游戏运行架构分目录解压，避免上一次不同架构的 .so/.dll 被混入。
     // 解压先进同级临时目录，全部成功后才替换；失败或取消时保留上一次的原生库与存档。

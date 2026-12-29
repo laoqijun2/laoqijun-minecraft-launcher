@@ -73,3 +73,8 @@ SOURCES += src/instancefiles.cpp
 HEADERS += src/instancefiles.h
 SOURCES += src/gamedirectorycontroller.cpp
 HEADERS += src/gamedirectorycontroller.h
+# 实例组件管理（ComponentManager，含安装会话）：QML 上下文 versionManager / versionInstaller；
+# 组件 JAR 合成与 LWJGL 模块由 components.pri 提供（与 CLI、打包工作流共用，libarchive 只引一次）。
+include(src/components.pri)
+SOURCES += src/componentmanager.cpp src/componentmanagerinstall.cpp
+HEADERS += src/componentmanager.h src/componentmanager_p.h

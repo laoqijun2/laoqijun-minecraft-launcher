@@ -5,6 +5,8 @@ CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TARGET = tst_importcontroller
 INCLUDEPATH += ../src
+# 启动与组件合成（componentjars/lwjglcomponents）共用模块，含 libarchive。
+include(../src/components.pri)
 SOURCES += tst_importcontroller.cpp ../src/importcontroller.cpp ../src/import.cpp \
     ../src/instances.cpp ../src/versionmeta.cpp ../src/zip.cpp ../src/legacy.cpp ../src/loader.cpp \
     ../src/neoforgemeta.cpp ../src/neoforgeinstall.cpp ../src/legacyfabricmeta.cpp ../src/quiltmeta.cpp \

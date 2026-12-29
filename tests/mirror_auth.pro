@@ -6,6 +6,8 @@ CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TARGET = tst_mirror_auth
 INCLUDEPATH += ../src
+# 启动与组件合成（componentjars/lwjglcomponents）共用模块，含 libarchive。
+include(../src/components.pri)
 DEFINES += LAUNCHER_NO_KEYCHAIN
 include(openssl.pri)
 SOURCES += tst_mirror_auth.cpp ../src/accountscontroller.cpp ../src/accounts.cpp \

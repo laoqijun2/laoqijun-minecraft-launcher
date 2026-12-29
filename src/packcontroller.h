@@ -41,6 +41,10 @@ public:
     Q_INVOKABLE bool importPack(const QString &name, const QString &group, const QString &icon);
     Q_INVOKABLE bool prepareExport(const QString &id);
     Q_INVOKABLE void selectExport(int index, bool enabled);
+    // 导出树：对目录递归设置 bundle/manifest/exclude；selectAllExport 全选/全不选。
+    // 补丁只由作者逐项勾选随包，全选不会自动打包补丁；替换与 OptiFine 永不随包。
+    Q_INVOKABLE void setExportMode(int index, const QString &mode);
+    Q_INVOKABLE void selectAllExport(bool enabled);
     Q_INVOKABLE void setModIds(int index, const QString &platform, const QString &projectId, const QString &versionId);
     Q_INVOKABLE bool identifyMods();
     Q_INVOKABLE bool exportPack(const QString &outputUrl, const QString &name, const QString &icon,

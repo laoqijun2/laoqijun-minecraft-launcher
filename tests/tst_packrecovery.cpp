@@ -27,7 +27,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlError>
@@ -41,6 +45,7 @@
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
+#include <zlib.h>
 
 namespace {
 
@@ -306,6 +311,182 @@ bool makePack(LocalGame &g, const QString &name, PackPaths *out, QString *why)
     return true;
 }
 
+
+QString sha256hexR(const QByteArray &data)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
+// 只含 stored 条目的最小合法 JAR：供组件导入测试做真实哈希与结构校验。
+QByteArray storedJarR(const QString &marker)
+{
+    const QByteArray manifest = QByteArrayLiteral("Manifest-Version: 1.0\r\n\r\n");
+    const QList<QPair<QString, QByteArray>> entries{
+        {QStringLiteral("META-INF/MANIFEST.MF"), manifest},
+        {QStringLiteral("patch/") + marker + QStringLiteral(".class"), marker.toUtf8()},
+    };
+    QByteArray out, central;
+    auto u16 = [](QByteArray *b, quint16 v) {
+        b->append(char(v & 0xff));
+        b->append(char((v >> 8) & 0xff));
+    };
+    auto u32 = [](QByteArray *b, quint32 v) {
+        for (int i = 0; i < 4; ++i) b->append(char((v >> (8 * i)) & 0xff));
+    };
+    for (const auto &entry : entries) {
+        const auto name = entry.first.toUtf8();
+        const auto &data = entry.second;
+        const quint32 crc = quint32(crc32(quint32(crc32(0L, Z_NULL, 0)),
+                                          reinterpret_cast<const Bytef *>(data.constData()),
+                                          uInt(data.size())));
+        const quint32 offset = quint32(out.size());
+        u32(&out, 0x04034b50); u16(&out, 20); u16(&out, 0); u16(&out, 0); u16(&out, 0); u16(&out, 0);
+        u32(&out, crc); u32(&out, quint32(data.size())); u32(&out, quint32(data.size()));
+        u16(&out, quint16(name.size())); u16(&out, 0);
+        out.append(name); out.append(data);
+        u32(&central, 0x02014b50); u16(&central, 20); u16(&central, 20); u16(&central, 0); u16(&central, 0);
+        u16(&central, 0); u16(&central, 0); u32(&central, crc); u32(&central, quint32(data.size()));
+        u32(&central, quint32(data.size())); u16(&central, quint16(name.size())); u16(&central, 0);
+        u16(&central, 0); u16(&central, 0); u16(&central, 0); u32(&central, 0); u32(&central, offset);
+        central.append(name);
+    }
+    const quint32 cdOffset = quint32(out.size());
+    out.append(central);
+    u32(&out, 0x06054b50); u16(&out, 0); u16(&out, 0); u16(&out, quint16(entries.size()));
+    u16(&out, quint16(entries.size())); u32(&out, quint32(central.size())); u32(&out, cdOffset); u16(&out, 0);
+    return out;
+}
+
+// 已安装好的独立 OptiFine 1.20.1 + HD_U_I6 夹具（官方安装器产物形态）：组件导入复用该目录。
+bool installOptiFineProfile(LocalGame &g)
+{
+    const auto i6lib = QFINDTESTDATA("fixtures/optifine/OptiFine-1.20.1_HD_U_I6.library.synthetic.jar");
+    const auto lw = QFINDTESTDATA("fixtures/optifine/launchwrapper-of-2.3.synthetic.jar");
+    if (i6lib.isEmpty() || lw.isEmpty()) return false;
+    // 基础 1.20.1 版本描述补齐客户端 SHA1/大小，供 OptiFine 原版核对（与官方安装流程一致）。
+    const QByteArray jarBytes = "abc";
+    const QJsonObject client{
+        {QStringLiteral("sha1"), QString::fromLatin1(QCryptographicHash::hash(jarBytes, QCryptographicHash::Sha1).toHex())},
+        {QStringLiteral("size"), jarBytes.size()}};
+    const QJsonObject baseJson{
+        {QStringLiteral("id"), QStringLiteral("1.20.1")},
+        {QStringLiteral("type"), QStringLiteral("release")},
+        {QStringLiteral("mainClass"), QStringLiteral("example.Main")},
+        {QStringLiteral("downloads"), QJsonObject{{QStringLiteral("client"), client}}},
+        {QStringLiteral("libraries"),
+         QJsonArray{QJsonObject{{QStringLiteral("downloads"),
+                                  QJsonObject{{QStringLiteral("artifact"),
+                                               QJsonObject{{QStringLiteral("path"), QStringLiteral("core.jar")},
+                                                           {QStringLiteral("size"), 3}}}}}}}},
+        {QStringLiteral("assetIndex"), QJsonObject{{QStringLiteral("id"), QStringLiteral("5")}}},
+        {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("game"), QJsonArray{}}, {QStringLiteral("jvm"), QJsonArray{}}}},
+        {QStringLiteral("javaVersion"), QJsonObject{{QStringLiteral("majorVersion"), 17}}},
+    };
+    if (!writeFile(g.version + QStringLiteral("/1.20.1.json"),
+                   QJsonDocument(baseJson).toJson(QJsonDocument::Indented)))
+        return false;
+    const auto id = QStringLiteral("1.20.1-OptiFine_HD_U_I6");
+    const QJsonObject profile{
+        {QStringLiteral("id"), id}, {QStringLiteral("inheritsFrom"), QStringLiteral("1.20.1")},
+        {QStringLiteral("type"), QStringLiteral("release")},
+        {QStringLiteral("mainClass"), QStringLiteral("net.minecraft.launchwrapper.Launch")},
+        {QStringLiteral("libraries"),
+         QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("optifine:OptiFine:1.20.1_HD_U_I6")}},
+                    QJsonObject{{QStringLiteral("name"), QStringLiteral("optifine:launchwrapper-of:2.3")}}}},
+        {QStringLiteral("arguments"),
+         QJsonObject{{QStringLiteral("game"), QJsonArray{QStringLiteral("--tweakClass"), QStringLiteral("optifine.OptiFineTweaker")}},
+                     {QStringLiteral("jvm"), QJsonArray{}}}},
+    };
+    return writeFile(g.game + QStringLiteral("/versions/") + id + '/' + id + QStringLiteral(".json"),
+                     QJsonDocument(profile).toJson(QJsonDocument::Indented))
+        && writeFile(g.game + QStringLiteral("/versions/") + id + '/' + id + QStringLiteral(".jar"),
+                     QByteArrayLiteral("abc"))
+        && writeFile(g.game + QStringLiteral("/libraries/optifine/OptiFine/1.20.1_HD_U_I6/OptiFine-1.20.1_HD_U_I6.jar"),
+                     readBytes(i6lib))
+        && writeFile(g.game + QStringLiteral("/libraries/optifine/launchwrapper-of/2.3/launchwrapper-of-2.3.jar"),
+                     readBytes(lw));
+}
+
+struct ComponentPackPaths {
+    QString name;
+    QString archive;
+    QString hashAlpha, hashBeta, hashReplacement;
+    QString manualPatchJar, wrongPatchJar;
+    QString replacementJar, wrongReplacementJar;
+    QString optiFineInstaller, wrongOptiFineInstaller;
+    QByteArray config;
+};
+
+// 构造带组件的真实 LQJ 归档：随包补丁 alpha 在 data/.lqj-patches/；未随包补丁 beta、
+// 替换 JAR 与 OptiFine 只在 components= 里记录，需玩家手选匹配的本地文件。
+bool makeComponentPack(LocalGame &g, const QString &name, ComponentPackPaths *out, QString *why)
+{
+    out->name = name;
+    out->config = QByteArrayLiteral("enable=true\n");
+    const auto jarAlpha = storedJarR(QStringLiteral("alpha"));
+    const auto jarBeta = storedJarR(QStringLiteral("beta"));
+    const auto jarReplacement = storedJarR(QStringLiteral("replacement"));
+    const auto jarWrongBeta = storedJarR(QStringLiteral("wrong-beta"));
+    const auto jarWrongReplacement = storedJarR(QStringLiteral("wrong-replacement"));
+    out->hashAlpha = sha256hexR(jarAlpha);
+    out->hashBeta = sha256hexR(jarBeta);
+    out->hashReplacement = sha256hexR(jarReplacement);
+    out->archive = g.temp.filePath(QStringLiteral("component-pack.7z"));
+    out->manualPatchJar = g.temp.filePath(QStringLiteral("picked/beta.jar"));
+    out->wrongPatchJar = g.temp.filePath(QStringLiteral("picked/wrong-beta.jar"));
+    out->replacementJar = g.temp.filePath(QStringLiteral("picked/client-repl.jar"));
+    out->wrongReplacementJar = g.temp.filePath(QStringLiteral("picked/wrong-repl.jar"));
+    out->optiFineInstaller = g.temp.filePath(QStringLiteral("picked/OptiFine_1.20.1_HD_U_I6.jar"));
+    out->wrongOptiFineInstaller = g.temp.filePath(QStringLiteral("picked/OptiFine_1.20.1_HD_U_I5.jar"));
+    const auto i6 = QFINDTESTDATA("fixtures/optifine/OptiFine_1.20.1_HD_U_I6.synthetic.jar");
+    const auto i5 = QFINDTESTDATA("fixtures/optifine/OptiFine_1.20.1_HD_U_I5.synthetic.jar");
+    if (i6.isEmpty() || i5.isEmpty()) {
+        *why = QStringLiteral("缺少 OptiFine 测试夹具");
+        return false;
+    }
+    if (!writeFile(out->manualPatchJar, jarBeta) || !writeFile(out->wrongPatchJar, jarWrongBeta)
+        || !writeFile(out->replacementJar, jarReplacement)
+        || !writeFile(out->wrongReplacementJar, jarWrongReplacement)
+        || !writeFile(out->optiFineInstaller, readBytes(i6))
+        || !writeFile(out->wrongOptiFineInstaller, readBytes(i5))) {
+        *why = QStringLiteral("无法写入待补齐的本地组件文件");
+        return false;
+    }
+    const QString root = g.temp.filePath(QStringLiteral("component-src"));
+    const QString blob = root + QStringLiteral("/.launcher/components/blobs/") + out->hashAlpha
+        + QStringLiteral(".jar");
+    if (!writeFile(root + QStringLiteral("/config/example.toml"), out->config)
+        || !writeFile(blob, jarAlpha)) {
+        *why = QStringLiteral("无法写入组件整合包源目录");
+        return false;
+    }
+    const QString plan = QStringLiteral(
+        "{\"schema\":1,\"patches\":["
+        "{\"hash\":\"%1\",\"name\":\"alpha.jar\",\"enabled\":true,\"bundled\":true},"
+        "{\"hash\":\"%2\",\"name\":\"beta.jar\",\"enabled\":true,\"bundled\":false}],"
+        "\"replacement\":{\"hash\":\"%3\",\"name\":\"client-repl.jar\",\"enabled\":true},"
+        "\"optiFine\":\"HD_U_I6\"}")
+        .arg(out->hashAlpha, out->hashBeta, out->hashReplacement);
+    packs::Manifest manifest;
+    manifest.format = QStringLiteral("LQJ");
+    manifest.name = name;
+    manifest.icon = QStringLiteral("applications-games");
+    manifest.description = QStringLiteral("组件导入：随包补丁 + 手选补丁/替换/OptiFine");
+    manifest.version = QStringLiteral("1.0.0");
+    manifest.minecraft = QStringLiteral("1.20.1");
+    manifest.loader = QStringLiteral("none");
+    manifest.componentPlan = plan;
+    packs::Context ctx;
+    if (!packs::writeLqj(root, manifest, QStringList{QStringLiteral("config")}, out->archive, ctx, why,
+                         QMap<QString, QString>{{out->hashAlpha, blob}}))
+        return false;
+    if (!readBytes(out->archive).startsWith(QByteArray::fromHex("377abcaf271c"))) {
+        *why = QStringLiteral("组件测试包不是 7z 归档");
+        return false;
+    }
+    return true;
+}
+
 struct PaneEnv {
     LocalGame g;
     PackPaths pack;
@@ -319,6 +500,12 @@ struct PaneEnv {
     {
         if (!makePack(g, packName, &pack, why))
             return false;
+        return openPane(why);
+    }
+
+    // 组件导入测试：包已由 makeComponentPack 生成并填入 pack，只负责装入同一 QML 外壳。
+    bool openPane(QString *why)
+    {
         controller.setSetup(g.setup);
         controller.setGuard([] { return QString(); });
         engine.rootContext()->setContextProperty(QStringLiteral("packs"), &controller);
@@ -442,6 +629,7 @@ private slots:
     void missingRemoteShowsUsableRepairButtonAndBlocksContinue();
     void wrongHashIsRejectedAndCorrectHashCreatesIndependentInstance();
     void uncheckedLocalSavesAreNotCopiedAfterRepair();
+    void componentsNeedManualFilesAndImportWithPlan();
 };
 
 void PackRecoveryTest::initTestCase()
@@ -741,6 +929,173 @@ void PackRecoveryTest::uncheckedLocalSavesAreNotCopiedAfterRepair()
     QVERIFY2(!savesCopied, "未勾选的本地存档不应复制到新实例");
     QVERIFY2(readBytes(env.pack.archive).startsWith(QByteArray::fromHex("377abcaf271c")), "测试包应保持为 7z/LQJ 归档");
 }
+
+// 组件导入（真实 PackController + PackImportPane.qml）：
+//  - 随包补丁在预览里标为「随包补丁」，不提示手选；未随包的补丁/替换/OptiFine 标为「待补齐」，
+//    直接显示「补齐文件…」，必须补齐才能开始导入，且不能取消勾选、不提示取消勾选跳过；
+//  - 选择错误文件（错 hash / 错误 OptiFine 构建）由真实控制器在准备阶段拒绝，保留缺件原因，
+//    不创建实例；换成正确文件后导入成功，组件方案（含随包补丁）写入实例索引与缓存。
+void PackRecoveryTest::componentsNeedManualFilesAndImportWithPlan()
+{
+    PaneEnv env;
+    QString why;
+    ComponentPackPaths cp;
+    QVERIFY2(makeComponentPack(env.g, QStringLiteral("组件恢复包"), &cp, &why), qPrintable(why));
+    env.pack.name = cp.name;
+    env.pack.archive = cp.archive;
+    QVERIFY2(installOptiFineProfile(env.g), "无法准备已安装的 OptiFine 夹具");
+    QVERIFY2(env.openPane(&why), qPrintable(why));
+    QObject *field = findDeep(env.root, QStringLiteral("packSourceField"));
+    QVERIFY2(field, "找不到整合包来源输入框");
+    field->setProperty("text", cp.archive);
+    QObject *inspect = findDeep(env.root, QStringLiteral("packInspectButton"));
+    QVERIFY2(inspect && click(inspect), "检查整合包按钮不可用");
+    QVERIFY2(waitIdle(env.controller), "读取组件整合包超时");
+    QVERIFY2(env.controller.error().isEmpty(), qPrintable(env.controller.error()));
+    QVERIFY2(waitEntries(env, 15000), "预览条目未在 QML 中呈现");
+    const QVariantList entries = env.controller.entries();
+    QCOMPARE(entries.size(), 5);
+    auto findEntry = [](const QVariantList &list, const QString &kind, const QString &title, const QString &path) {
+        for (int i = 0; i < list.size(); ++i) {
+            const auto row = list.at(i).toMap();
+            if (row.value(QStringLiteral("componentKind")).toString() != kind) continue;
+            if (!title.isEmpty() && row.value(QStringLiteral("title")).toString() != title) continue;
+            if (!path.isEmpty() && row.value(QStringLiteral("path")).toString() != path) continue;
+            return i;
+        }
+        return -1;
+    };
+    const int alpha = findEntry(entries, QStringLiteral("patch"), QString(),
+                                QStringLiteral(".lqj-patches/") + cp.hashAlpha + QStringLiteral(".jar"));
+    const int beta = findEntry(entries, QStringLiteral("patch"), QStringLiteral("beta.jar"), QString());
+    const int repl = findEntry(entries, QStringLiteral("replacement"), QStringLiteral("client-repl.jar"), QString());
+    const int opti = findEntry(entries, QStringLiteral("optifine"), QStringLiteral("OptiFine HD U I6 安装包"), QString());
+    QVERIFY2(alpha >= 0 && beta >= 0 && repl >= 0 && opti >= 0, "预览缺少组件条目");
+    QCOMPARE(entries.at(alpha).toMap().value(QStringLiteral("local")).toBool(), true);
+    QCOMPARE(entries.at(alpha).toMap().value(QStringLiteral("selected")).toBool(), true);
+    QCOMPARE(entries.at(beta).toMap().value(QStringLiteral("local")).toBool(), false);
+    QCOMPARE(entries.at(beta).toMap().value(QStringLiteral("required")).toBool(), true);
+    dumpState(env, QStringLiteral("E: 组件预览"));
+
+    // 随包补丁：标为随包补丁、可取消勾选（禁用）；说明它不会当普通文件复制。
+    QTRY_COMPARE(textOf(env.root, stateName(alpha)), QStringLiteral("随包补丁"));
+    QVERIFY2(textOf(env.root, detailName(alpha)).contains(QStringLiteral("随包核心补丁")),
+             qPrintable(textOf(env.root, detailName(alpha))));
+    QVERIFY2(enabledOf(env.root, checkName(alpha)), "随包补丁应可取消勾选以禁用");
+    QVERIFY2(checkedOf(env.root, checkName(alpha)), "随包补丁默认应勾选（启用）");
+
+    // 未随包组件：预览即显示待补齐与「补齐文件…」，必须补齐前不能开始导入；不能取消勾选。
+    for (int index : {beta, repl, opti}) {
+        QTRY_COMPARE(textOf(env.root, stateName(index)), QStringLiteral("待补齐"));
+        QVERIFY2(!enabledOf(env.root, checkName(index)), "未随包组件必须补齐，不能取消勾选");
+        QVERIFY2(checkedOf(env.root, checkName(index)), "未随包组件初始应勾选");
+        QObject *repair = waitForObject(env.root, repairName(index));
+        QVERIFY2(repair, "未随包组件行未呈现补齐按钮");
+        QVERIFY2(shownOf(env.root, repairName(index)), "未随包组件的补齐按钮应可见");
+        QVERIFY2(enabledOf(env.root, repairName(index)), "未随包组件的补齐按钮应可用");
+        QCOMPARE(textOf(env.root, repairName(index)), QStringLiteral("补齐文件…"));
+        QVERIFY2(!textOf(env.root, detailName(index)).contains(QStringLiteral("取消勾选")),
+                 qPrintable(QStringLiteral("版本组件缺件不能提示取消勾选跳过：") + textOf(env.root, detailName(index))));
+    }
+    QVERIFY2(textOf(env.root, detailName(beta)).contains(QStringLiteral("SHA-256")),
+             qPrintable(textOf(env.root, detailName(beta))));
+    QVERIFY2(textOf(env.root, detailName(repl)).contains(QStringLiteral("客户端替换")),
+             qPrintable(textOf(env.root, detailName(repl))));
+    QVERIFY2(textOf(env.root, detailName(opti)).contains(QStringLiteral("OptiFine 安装包")),
+             qPrintable(textOf(env.root, detailName(opti))));
+    QVERIFY2(!enabledOf(env.root, QStringLiteral("packImportButton")), "组件未补齐前不应允许开始导入");
+    QVERIFY2(textOf(env.root, QStringLiteral("packSelectionHint")).contains(QStringLiteral("版本组件")),
+             qPrintable(textOf(env.root, QStringLiteral("packSelectionHint"))));
+
+    // 选择错误文件：预览先显示已补齐并允许点导入，真实控制器在准备阶段拒绝。
+    QVERIFY2(applyReplacement(env, beta, cp.wrongPatchJar), "选择错误补丁文件失败");
+    QVERIFY2(applyReplacement(env, repl, cp.wrongReplacementJar), "选择错误替换文件失败");
+    QVERIFY2(applyReplacement(env, opti, cp.wrongOptiFineInstaller), "选择错误 OptiFine 文件失败");
+    QTRY_COMPARE(textOf(env.root, stateName(beta)), QStringLiteral("已补齐"));
+    QTRY_COMPARE(textOf(env.root, stateName(repl)), QStringLiteral("已补齐"));
+    QTRY_COMPARE(textOf(env.root, stateName(opti)), QStringLiteral("已补齐"));
+    QTRY_VERIFY(enabledOf(env.root, QStringLiteral("packImportButton")));
+    dumpState(env, QStringLiteral("E: 选择错误组件文件后"));
+    QVERIFY2(click(findDeep(env.root, QStringLiteral("packImportButton"))), "错误文件后无法点击「开始导入」");
+    QVERIFY2(waitIdle(env.controller), "错误组件文件导入等待超时");
+    dumpState(env, QStringLiteral("E: 错误组件文件导入失败后"));
+    QVERIFY2(env.controller.error().contains(QStringLiteral("3 个文件未能取得")), qPrintable(env.controller.error()));
+    QVERIFY2(env.controller.error().contains(QStringLiteral("手动补齐")), qPrintable(env.controller.error()));
+    QVERIFY2(!env.controller.error().contains(QStringLiteral("找不到游戏版本目录")), qPrintable(env.controller.error()));
+    const QVariantList afterFail = env.controller.entries();
+    QCOMPARE(afterFail.size(), 5);
+    QVERIFY2(afterFail.at(beta).toMap().value(QStringLiteral("missing")).toBool(), "错误补丁应标记缺件");
+    QVERIFY2(afterFail.at(repl).toMap().value(QStringLiteral("missing")).toBool(), "错误替换应标记缺件");
+    QVERIFY2(afterFail.at(opti).toMap().value(QStringLiteral("missing")).toBool(), "错误 OptiFine 应标记缺件");
+    QVERIFY2(afterFail.at(beta).toMap().value(QStringLiteral("error")).toString().contains(QStringLiteral("SHA-256 校验失败")),
+             qPrintable(afterFail.at(beta).toMap().value(QStringLiteral("error")).toString()));
+    QVERIFY2(afterFail.at(repl).toMap().value(QStringLiteral("error")).toString().contains(QStringLiteral("SHA-256 校验失败")),
+             qPrintable(afterFail.at(repl).toMap().value(QStringLiteral("error")).toString()));
+    QVERIFY2(afterFail.at(opti).toMap().value(QStringLiteral("error")).toString().contains(QStringLiteral("不匹配")),
+             qPrintable(afterFail.at(opti).toMap().value(QStringLiteral("error")).toString()));
+    for (int index : {beta, repl, opti}) {
+        QTRY_COMPARE(textOf(env.root, stateName(index)), QStringLiteral("缺件"));
+        QVERIFY2(shownOf(env.root, repairName(index)), "校验失败后组件行应继续呈现补齐/更换按钮");
+        QCOMPARE(textOf(env.root, repairName(index)), QStringLiteral("更换文件…"));
+        QVERIFY2(enabledOf(env.root, repairName(index)), "校验失败后组件行补齐按钮应可用");
+        QVERIFY2(!textOf(env.root, detailName(index)).contains(QStringLiteral("取消勾选")),
+                 qPrintable(QStringLiteral("版本组件缺件不能提示取消勾选跳过：") + textOf(env.root, detailName(index))));
+    }
+    QVERIFY2(textOf(env.root, detailName(beta)).contains(QStringLiteral("SHA-256 校验失败")),
+             qPrintable(textOf(env.root, detailName(beta))));
+    QVERIFY2(textOf(env.root, detailName(opti)).contains(QStringLiteral("不匹配")),
+             qPrintable(textOf(env.root, detailName(opti))));
+    QVERIFY2(!enabledOf(env.root, QStringLiteral("packImportButton")), "错件未更换前不应允许继续导入");
+    QVERIFY2(!hasInstanceNamed(cp.name), "校验失败不应创建实例");
+
+    // 重新选择正确文件：通过真实校验并创建独立实例，组件方案写入实例索引。
+    QVERIFY2(applyReplacement(env, beta, cp.manualPatchJar), "选择正确补丁文件失败");
+    QVERIFY2(applyReplacement(env, repl, cp.replacementJar), "选择正确替换文件失败");
+    QVERIFY2(applyReplacement(env, opti, cp.optiFineInstaller), "选择正确 OptiFine 文件失败");
+    QTRY_COMPARE(textOf(env.root, stateName(beta)), QStringLiteral("已补齐"));
+    QTRY_COMPARE(textOf(env.root, stateName(repl)), QStringLiteral("已补齐"));
+    QTRY_COMPARE(textOf(env.root, stateName(opti)), QStringLiteral("已补齐"));
+    QTRY_VERIFY(enabledOf(env.root, QStringLiteral("packImportButton")));
+    QSignalSpy importedSpy(&env.controller, &PackController::imported);
+    QVERIFY2(click(findDeep(env.root, QStringLiteral("packImportButton"))), "补齐后无法点击「开始导入」");
+    QVERIFY2(waitIdle(env.controller), "组件补齐后的导入等待超时");
+    dumpState(env, QStringLiteral("E: 组件补齐导入完成后"));
+    QVERIFY2(env.controller.error().isEmpty(), qPrintable(QStringLiteral("补齐正确组件后导入失败：") + env.controller.error()));
+    QTRY_COMPARE(importedSpy.count(), 1);
+    const QString importedId = importedSpy.at(0).at(0).toString();
+    QVERIFY2(!importedId.isEmpty(), "导入成功信号未携带实例 ID");
+    QTRY_COMPARE(env.pane->property("importedInstanceId").toString(), importedId);
+    QTRY_COMPARE(textOf(env.root, QStringLiteral("packStatusText")), QStringLiteral("导入完成"));
+
+    InstanceStore verify;
+    QVERIFY(verify.load());
+    const GameInstance created = verify.instance(importedId);
+    QVERIFY2(created.isValid(), "未找到导入创建的新实例");
+    QCOMPARE(created.name, cp.name);
+    QCOMPARE(created.versionDirectory, env.g.game + QStringLiteral("/versions/1.20.1-OptiFine_HD_U_I6"));
+    QCOMPARE(created.components.minecraft, QStringLiteral("1.20.1"));
+    QCOMPARE(created.components.loader, QStringLiteral("none"));
+    QCOMPARE(created.components.patches.size(), 2);
+    QCOMPARE(created.components.patches.at(0).hash, cp.hashAlpha);
+    QCOMPARE(created.components.patches.at(0).name, QStringLiteral("alpha.jar"));
+    QVERIFY(created.components.patches.at(0).enabled);
+    QCOMPARE(created.components.patches.at(1).hash, cp.hashBeta);
+    QCOMPARE(created.components.patches.at(1).name, QStringLiteral("beta.jar"));
+    QVERIFY(created.components.patches.at(1).enabled);
+    QCOMPARE(created.components.replacement, cp.hashReplacement);
+    QCOMPARE(created.components.replacementName, QStringLiteral("client-repl.jar"));
+    QVERIFY(created.components.replacementEnabled);
+    QCOMPARE(created.components.optiFine, QStringLiteral("HD_U_I6"));
+    QVERIFY(created.components.optiFineMod.isEmpty());
+    QVERIFY(created.components.optiFineHash.isEmpty());
+    QVERIFY(QFileInfo::exists(created.directory + QStringLiteral("/.launcher/components/blobs/") + cp.hashAlpha + QStringLiteral(".jar")));
+    QVERIFY(QFileInfo::exists(created.directory + QStringLiteral("/.launcher/components/blobs/") + cp.hashBeta + QStringLiteral(".jar")));
+    QVERIFY(QFileInfo::exists(created.directory + QStringLiteral("/.launcher/components/blobs/") + cp.hashReplacement + QStringLiteral(".jar")));
+    QVERIFY(!QFileInfo::exists(created.directory + QStringLiteral("/.lqj-patches")));
+    QVERIFY(QDir(created.directory + QStringLiteral("/mods")).entryList(QDir::Files).isEmpty());
+    QCOMPARE(readBytes(created.directory + QStringLiteral("/config/example.toml")), cp.config);
+}
+
 
 } // namespace
 

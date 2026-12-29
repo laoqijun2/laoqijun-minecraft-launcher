@@ -5,6 +5,8 @@ CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TARGET = tst_instancesqml
 INCLUDEPATH += ../src
+# 启动与组件合成（componentjars/lwjglcomponents）共用模块，含 libarchive。
+include(../src/components.pri)
 SOURCES += tst_instancesqml.cpp ../src/instancescontroller.cpp ../src/importcontroller.cpp \
     ../src/import.cpp ../src/instances.cpp ../src/launch.cpp ../src/readiness.cpp \
     ../src/versionmeta.cpp ../src/zip.cpp ../src/legacy.cpp ../src/loader.cpp \

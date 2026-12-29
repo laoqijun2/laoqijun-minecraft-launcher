@@ -81,3 +81,9 @@ run_suite packui tests/packui.pro tst_packui QT_QPA_PLATFORM=offscreen
 run_suite instancefiles tests/instancefiles.pro tst_instancefiles QT_QPA_PLATFORM=offscreen
 run_suite instancewindows tests/instancewindows.pro tst_instancewindows QT_QPA_PLATFORM=offscreen
 run_suite packrecovery tests/packrecovery.pro tst_packrecovery QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+# 实例组件（本轮新增）：JAR 合成、LWJGL 选择、组件管理/安装会话、版本分区交互、导出树。
+run_suite componentjars tests/componentjars.pro tst_componentjars
+run_suite lwjglcomponents tests/lwjglcomponents.pro tst_lwjglcomponents
+run_suite componentmanager tests/componentmanager.pro tst_componentmanager QT_QPA_PLATFORM=offscreen
+run_suite versionpane tests/versionpane.pro tst_versionpane QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+run_suite exporttree tests/exporttree.pro tst_exporttree

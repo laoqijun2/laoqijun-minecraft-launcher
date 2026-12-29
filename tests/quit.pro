@@ -4,6 +4,8 @@ CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TARGET = tst_quit
 INCLUDEPATH += ../src
+# 启动与组件合成（componentjars/lwjglcomponents）共用模块，含 libarchive。
+include(../src/components.pri)
 SOURCES += tst_quit.cpp ../src/appcontroller.cpp ../src/windowpolicy.cpp \
            ../src/auth.cpp ../src/launch.cpp ../src/gameruntime.cpp \
            ../src/versionmeta.cpp ../src/zip.cpp ../src/legacy.cpp \

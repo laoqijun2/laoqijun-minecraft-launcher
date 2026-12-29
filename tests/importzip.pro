@@ -6,6 +6,8 @@ unix: LIBS += -lz
 win32-msvc: LIBS += zlib.lib
 win32-g++: LIBS += -lz
 INCLUDEPATH += ../src
+# 启动与组件合成（componentjars/lwjglcomponents）共用模块，含 libarchive。
+include(../src/components.pri)
 SOURCES += tst_importzip.cpp ../src/import.cpp ../src/instances.cpp ../src/versionmeta.cpp \
     ../src/zip.cpp ../src/legacy.cpp ../src/loader.cpp ../src/neoforgemeta.cpp ../src/neoforgeinstall.cpp ../src/legacyfabricmeta.cpp ../src/quiltmeta.cpp ../src/forgemeta.cpp ../src/forgeinstall.cpp ../src/liteloadermeta.cpp ../src/launch.cpp ../src/install.cpp ../src/optifinemeta.cpp ../src/download.cpp ../src/java.cpp \
     ../src/catalog.cpp ../src/catalogfetch.cpp ../src/downloadfetch.cpp ../src/gameruntime.cpp ../src/optifineinstall.cpp ../src/optifinecompat.cpp

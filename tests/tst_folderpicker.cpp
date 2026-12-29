@@ -270,6 +270,11 @@ Kirigami.ApplicationWindow {
     visible: true
     width: 960
     height: 720
+    property string stubDirPath: ""
+    property int confirmCount: 0
+    property string confirmPath: ""
+    property int changeRequests: 0
+    property bool requested: false
     property string observedGamePath: instances.gamePath
     QtObject {
         id: instances
@@ -325,6 +330,50 @@ Kirigami.ApplicationWindow {
         function openInstanceFolder() {}
         function copyDiagnosticsToClipboard() {}
         function reset() {}
+    }
+    // 与 Main.qml 一致：首页目录栏经目录控制器请求后，才按需加载并打开 GameDirectoryDialog。
+    QtObject {
+        id: gameDirectory
+        property string path: win.stubDirPath
+        property string defaultPath: win.stubDirPath
+        property bool busy: false
+        property bool needsMigration: false
+        property string error: ""
+        function localPath(url) { return String(url) }
+        function confirm(p) {
+            win.confirmCount = win.confirmCount + 1
+            win.confirmPath = p
+        }
+        function requestChange() { changeRequested() }
+        signal changeRequested()
+        signal directoryChanged()
+    }
+    Loader {
+        id: directoryLoader
+        objectName: "gameDirectoryLoader"
+        readonly property var controller: gameDirectory
+        active: false
+        source: "qrc:/GameDirectoryDialog.qml"
+        readonly property var popup: item
+        function releaseClosed() {
+            if (popup && !popup.visible && !controller.busy)
+                active = false
+        }
+        Connections {
+            target: directoryLoader.popup
+            enabled: directoryLoader.popup !== null
+            function onClosed() { Qt.callLater(directoryLoader.releaseClosed) }
+        }
+    }
+    Connections {
+        target: gameDirectory
+        function onChangeRequested() {
+            win.changeRequests = win.changeRequests + 1
+            win.requested = true
+            directoryLoader.active = true
+            if (directoryLoader.popup)
+                directoryLoader.popup.open()
+        }
     }
     Loader {
         id: pageLoader
@@ -1031,22 +1080,51 @@ void FolderPickerTests::homePagePickerBackfill()
     watchEngine(engine);
     QObject *win = loadWindow(engine, homeWrapper());
     QVERIFY(win);
+    win->setProperty("stubDirPath", fix("/plain"));
     QObject *page = nullptr;
     QTRY_VERIFY((page = findDeep(win, "page-home")) != nullptr);
-    QObject *loader = findIn(win, page, "gameFolderPickerLoader");
-    QVERIFY2(loader, "HomePage 应使用按需 Loader 承载 FolderPicker");
+
+    // 当前首页真实入口：Shared.GameDirectoryBar 的更改目录按钮，经目录控制器请求；
+    // 首页本身不再直接承载选择器，也不存在首页手动 Java 文件选择路径。
+    QObject *change = findIn(win, page, "changeGameDirectory");
+    QVERIFY2(change, "首页目录栏应提供 changeGameDirectory 按钮");
+    QVERIFY2(change->property("enabled").toBool(), "有可用目录时更改目录按钮应可用");
+    QCOMPARE(textOf(win, "managedGamePath"), fix("/plain"));
+    QVERIFY2(!findDeep(win, "folderPicker"), "首页加载后不应实例化选择器");
+    QVERIFY2(loaderItem(win, "gameDirectoryLoader") == nullptr, "请求前不应加载目录对话框");
+    QCOMPARE(win->property("changeRequests").toInt(), 0);
+
+    // 点击真实入口：控制器收到请求后，目录对话框才按需加载并打开。
+    QVERIFY(click(change));
+    QTRY_COMPARE(win->property("changeRequests").toInt(), 1);
+    QObject *dlg = nullptr;
+    QElapsedTimer dlgTimer;
+    dlgTimer.start();
+    while (dlgTimer.elapsed() < 5000 && !(dlg = loaderItem(win, "gameDirectoryLoader")))
+        QTest::qWait(25);
+    QVERIFY2(dlg, "GameDirectoryDialog.qml 应由 Loader 按需加载");
+    QCOMPARE(dlg->property("objectName").toString(), QString("gameDirectoryDialog"));
+    QTRY_VERIFY(dlg->property("opened").toBool());
+    QObject *target = findDeep(win, "gameDirectoryTarget");
+    QVERIFY(target);
+    QTRY_COMPARE(target->property("text").toString(), fix("/plain"));
+    QObject *loader = findIn(win, dlg, "gameDirectoryPickerLoader");
+    QVERIFY2(loader, "GameDirectoryDialog 应使用按需 Loader 承载 FolderPicker");
     QCOMPARE(loader->property("active").toBool(), false);
     QVERIFY(loader->property("item").value<QObject *>() == nullptr);
-    QVERIFY2(!findDeep(win, "folderPicker"), "首页加载后不应实例化选择器");
-    QObject *browse = findDeep(win, "browseGameButton");
-    QVERIFY(browse);
+    QVERIFY2(!findDeep(win, "folderPicker"), "打开目录对话框后、点浏览前不应实例化选择器");
 
+    // 点「浏览…」才加载；选择后只回填目标路径，不确认、不改变首页已托管目录。
+    QObject *browse = findIn(win, dlg, "gameDirectoryBrowseButton");
+    QVERIFY2(browse, "浏览按钮应可定位");
     QVERIFY(click(browse));
     QObject *picker = nullptr;
     QTRY_VERIFY((picker = loader->property("item").value<QObject *>()) != nullptr);
     QTRY_VERIFY(picker->property("opened").toBool());
-    QTRY_VERIFY(!picker->property("currentFolder").toString().isEmpty());
-    QCOMPARE(win->property("observedGamePath").toString(), QString());
+    QTRY_COMPARE(picker->property("currentFolder").toString(), fix("/plain"));
+    QVERIFY2(dlg->property("opened").toBool(), "选择器打开时目录对话框保持打开");
+    QCOMPARE(win->property("confirmCount").toInt(), 0);
+    QCOMPARE(win->property("changeRequests").toInt(), 1);
 
     QObject *field = findDeep(win, "folderPickerPathField");
     QVERIFY(field);
@@ -1056,11 +1134,78 @@ void FolderPickerTests::homePagePickerBackfill()
     QObject *confirm = findDeep(win, "folderPickerConfirmButton");
     QVERIFY(confirm);
     QVERIFY(click(confirm));
-    QVERIFY(waitLoaderEmpty(win, "gameFolderPickerLoader"));
-    QTRY_COMPARE(win->property("observedGamePath").toString(), fix("/中文 空格 目录"));
-    QTRY_COMPARE(textOf(win, "gamePathField"), fix("/中文 空格 目录"));
-    QVERIFY2(!findDeep(win, "folderPicker"), "确认后选择器应释放");
-    QVERIFY2(readResource(":/pages/HomePage.qml").contains("javaFileDialog"), "Java 文件选择器应保留");
+    QVERIFY(waitLoaderEmpty(win, "gameDirectoryPickerLoader"));
+    QTRY_COMPARE(target->property("text").toString(), fix("/中文 空格 目录"));
+    QCOMPARE(win->property("confirmCount").toInt(), 0);
+    QCOMPARE(textOf(win, "managedGamePath"), fix("/plain"));
+    QCOMPARE(win->property("observedGamePath").toString(), QString());
+    QVERIFY(dlg->property("opened").toBool());
+    QVERIFY(!findDeep(win, "folderPicker"));
+
+    // 再次浏览后取消：目标路径与首页目录均保持不变、不确认；选择器按需释放。
+    QVERIFY(click(browse));
+    QTRY_VERIFY((picker = loader->property("item").value<QObject *>()) != nullptr);
+    QTRY_VERIFY(picker->property("opened").toBool());
+    QTRY_COMPARE(picker->property("currentFolder").toString(), fix("/中文 空格 目录"));
+    field = findDeep(win, "folderPickerPathField");
+    QVERIFY(field);
+    field->setProperty("text", fix("/hash#pct%dir"));
+    QVERIFY(QMetaObject::invokeMethod(picker, "navigateFromField"));
+    QTRY_COMPARE(picker->property("currentFolder").toString(), fix("/hash#pct%dir"));
+    QObject *cancelPicker = findDeep(win, "folderPickerCancelButton");
+    QVERIFY(cancelPicker);
+    QVERIFY(click(cancelPicker));
+    QVERIFY(waitLoaderEmpty(win, "gameDirectoryPickerLoader"));
+    QCOMPARE(target->property("text").toString(), fix("/中文 空格 目录"));
+    QCOMPARE(win->property("confirmCount").toInt(), 0);
+    QCOMPARE(textOf(win, "managedGamePath"), fix("/plain"));
+    QVERIFY(dlg->property("opened").toBool());
+    QVERIFY(!findDeep(win, "folderPicker"));
+
+    // 取消目录对话框：不确认、首页目录不变，对话框与选择器均卸载。
+    QObject *cancelDialog = findIn(win, dlg, "cancelGameDirectory");
+    QVERIFY(cancelDialog);
+    QVERIFY(click(cancelDialog));
+    QTRY_VERIFY(loaderItem(win, "gameDirectoryLoader") == nullptr);
+    QCOMPARE(win->property("confirmCount").toInt(), 0);
+    QCOMPARE(win->property("confirmPath").toString(), QString());
+    QCOMPARE(textOf(win, "managedGamePath"), fix("/plain"));
+    QVERIFY(!findDeep(win, "folderPicker"));
+
+    // 释放后可再次走同一首页入口按需加载，取消后再次释放。
+    QObject *changeAgain = findIn(win, page, "changeGameDirectory");
+    QVERIFY(changeAgain);
+    QVERIFY(click(changeAgain));
+    QTRY_COMPARE(win->property("changeRequests").toInt(), 2);
+    dlg = nullptr;
+    QElapsedTimer reopenTimer;
+    reopenTimer.start();
+    while (reopenTimer.elapsed() < 5000 && !(dlg = loaderItem(win, "gameDirectoryLoader")))
+        QTest::qWait(25);
+    QVERIFY2(dlg, "再次请求时目录对话框应重新按需加载");
+    QTRY_VERIFY(dlg->property("opened").toBool());
+    QCOMPARE(dlg->property("objectName").toString(), QString("gameDirectoryDialog"));
+    QVERIFY2(!findDeep(win, "folderPicker"), "重新打开目录对话框不应预加载选择器");
+    QObject *browseAgain = findIn(win, dlg, "gameDirectoryBrowseButton");
+    QVERIFY(browseAgain);
+    QVERIFY(click(browseAgain));
+    QObject *loaderAgain = findIn(win, dlg, "gameDirectoryPickerLoader");
+    QVERIFY(loaderAgain);
+    QTRY_VERIFY(loaderAgain->property("item").value<QObject *>() != nullptr);
+    picker = loaderAgain->property("item").value<QObject *>();
+    QTRY_VERIFY(picker->property("opened").toBool());
+    QObject *cancelPickerAgain = findDeep(win, "folderPickerCancelButton");
+    QVERIFY(cancelPickerAgain);
+    QVERIFY(click(cancelPickerAgain));
+    QVERIFY(waitLoaderEmpty(win, "gameDirectoryPickerLoader"));
+    QObject *cancelDialogAgain = findIn(win, dlg, "cancelGameDirectory");
+    QVERIFY(cancelDialogAgain);
+    QVERIFY(click(cancelDialogAgain));
+    QTRY_VERIFY(loaderItem(win, "gameDirectoryLoader") == nullptr);
+    QCOMPARE(win->property("confirmCount").toInt(), 0);
+    QCOMPARE(win->property("confirmPath").toString(), QString());
+    QCOMPARE(textOf(win, "managedGamePath"), fix("/plain"));
+    QVERIFY(!findDeep(win, "folderPicker"));
 }
 
 void FolderPickerTests::importDialogPickerBackfill()
@@ -1143,7 +1288,7 @@ void FolderPickerTests::pickerSourceConstraints()
     QVERIFY(picker.contains("contrastRatio"));
     QVERIFY(picker.contains("directoryChosen"));
 
-    const QStringList entries = {"GameDirectoryDialog.qml", "pages/HomePage.qml", "dialogs/ImportDialog.qml"};
+    const QStringList entries = {"GameDirectoryDialog.qml", "dialogs/ImportDialog.qml"};
     for (const QString &name : entries) {
         const QString source = readResource(":/" + name);
         QVERIFY2(!source.isEmpty(), qPrintable("qml.qrc 缺少 " + name));
@@ -1156,12 +1301,23 @@ void FolderPickerTests::pickerSourceConstraints()
         QVERIFY2(source.contains("directoryChosen.connect"), qPrintable(name + " 应只在确认选择后回填"));
     }
 
-    // 保留文件选择器：Java、ZIP、以及其它文件选择入口不动
-    QVERIFY(readResource(":/pages/HomePage.qml").contains("FileDialog {"));
-    QVERIFY(readResource(":/pages/HomePage.qml").contains("javaFileDialog"));
+    // 首页不再直接承载选择器：真实入口是目录栏，经目录控制器请求后由 GameDirectoryDialog 按需加载。
+    const QString home = readResource(":/pages/HomePage.qml");
+    QVERIFY2(!home.isEmpty(), "qml.qrc 缺少 pages/HomePage.qml");
+    QVERIFY2(home.contains("Shared.GameDirectoryBar"), "首页游戏目录入口应为 Shared.GameDirectoryBar");
+    QVERIFY2(!home.contains("FolderPicker.qml"), "首页不应直接加载 FolderPicker.qml");
+    QVERIFY2(!home.contains("FileDialog"), "首页不应再保留手动文件选择路径");
+    const QString bar = readResource(":/GameDirectoryBar.qml");
+    QVERIFY2(!bar.isEmpty(), "qml.qrc 缺少 GameDirectoryBar.qml");
+    QVERIFY2(bar.contains("changeGameDirectory"), "首页目录栏应保留更改目录按钮");
+    QVERIFY2(bar.contains("requestChange()"), "首页目录栏应经目录控制器请求更改");
+
+    // 保留文件选择器：Java 在设置页，ZIP 在导入对话框，其它文件选择入口不动
+    const QString settings = readResource(":/pages/SettingsPage.qml");
+    QVERIFY(settings.contains("FileDialog {"));
+    QVERIFY(settings.contains("javaFileDialog"));
     QVERIFY(readResource(":/dialogs/ImportDialog.qml").contains("FileDialog {"));
     QVERIFY(readResource(":/dialogs/ImportDialog.qml").contains("zipDialog"));
-    QVERIFY(readResource(":/pages/SettingsPage.qml").contains("FileDialog {"));
     QVERIFY(readResource(":/pages/ModsPage.qml").contains("FileDialog {"));
     QVERIFY(readResource(":/pages/DownloadPage.qml").contains("FileDialog {"));
 }

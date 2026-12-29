@@ -2,7 +2,7 @@
 
 > **非官方项目**：与 Mojang Studios、Microsoft 无关联，未经其批准或背书。Minecraft 是 Mojang/Microsoft 的商标。本项目不分发游戏本体、Java 运行时、模组或加载器文件；请使用自己合法取得的游戏。
 
-一个使用 **C++17 + Qt 6（全量 Kirigami/QML 界面，不链接 Qt Widgets）** 编写的本地 Minecraft Java 版启动器，在 Linux 桌面（AMD64）上开发并完成实机验证；支持本地游戏检查与启动、官方版本清单与安装、自动 Java 管理、离线/微软账号、实例隔离与导入、实验版压缩包、旧版/远古版、Fabric/Quilt/Forge/NeoForge/LiteLoader/Legacy Fabric、OptiFine、模组前置库、锁定下载源与断点续传，以及 HMCL 式版本分区下载页、关闭确认与优雅退出、低占用软件渲染开关和 KDE 主题同步。微软登录使用本机未跟踪文件提供的项目自有 Client ID；真实登录与 Mojang 白名单联测待验证。
+一个使用 **C++17 + Qt 6（全量 Kirigami/QML 界面，不链接 Qt Widgets）** 编写的本地 Minecraft Java 版启动器，在 Linux 桌面（AMD64）上开发并完成实机验证；支持本地游戏检查与启动、官方版本清单与安装、自动 Java 管理、离线/微软账号、实例隔离与导入、实验版压缩包、旧版/远古版、Fabric/Quilt/Forge/NeoForge/LiteLoader/Legacy Fabric、OptiFine、模组前置库、锁定下载源与断点续传、按实例生效的版本组件（核心补丁、客户端替换与 LWJGL 切换），以及 HMCL 式版本分区下载页、树形 LQJ 导出、关闭确认与优雅退出、低占用软件渲染开关和 KDE 主题同步。微软登录使用本机未跟踪文件提供的项目自有 Client ID；真实登录与 Mojang 白名单联测待验证。
 
 **主要功能**
 
@@ -15,6 +15,8 @@
 - Java 自动匹配与下载；实例级 Java 指定。
 - 多实例隔离、已有游戏导入、官方实验版 ZIP 导入、模组依赖自动补齐。
 - 旧版布局与远古 Alpha/Beta；Fabric、Quilt、Forge、NeoForge、LiteLoader、Legacy Fabric；OptiFine 独立安装与 Forge/NeoForge 组合（按发布方依据拦截已知冲突）。
+- **版本组件与核心补丁/替换**：实例管理窗口「版本」分区列出 Minecraft、LWJGL、加载器、OptiFine、替换客户端 JAR 与核心补丁；补丁后者优先、可上下移；冲突先说明原因，可查看有依据的兼容候选并在确认后生效；只保留一步「回滚上次变更」；改动只作用于当前实例，不写共享原版 JAR。详见[版本组件、核心补丁与替换](#版本组件核心补丁与替换)。
+- **树形 LQJ 导出**：按实例目录树选择随包、仅写清单或排除；核心补丁逐项确认可分发后才随包；替换客户端 JAR（含同内容改名副本）与探针不随包；OptiFine 二进制（安装包/受管模组 JAR 及改名副本）不随包，但 `config/optifine`、资源包内 `optifine` 配置/资源与 `OptiFabric` 等普通模组可正常选择；共享游戏本体目录不进入导出树，原版核心文件名（含当前实例版本对应的客户端/服务端 JAR 与改名副本）既不能作为随包补丁，也不会进入 `data/`。详见[LQJ 整合包格式](docs/lqj.md)。
 - 启动准备移出界面线程；启动诊断与凭据脱敏。
 - 微软账号登录协议流程已实现（系统浏览器 PKCE / 设备码 → Xbox Live/XSTS → Minecraft 资格与档案），支持凭据库/本地加密持久化、自动静默刷新、多账号并存与刷新失败要求重新登录；真实登录联测与公开分发接入方式见 [ADR-0005](docs/adr/0005-local-client-id-conflict.md)、[工单 36](.scratch/qt-minecraft-launcher/issues/36-microsoft-login-experience.md) 与 [微软登录接入教程](docs/guides/microsoft-login-setup.md)。
 
@@ -56,7 +58,7 @@ make -C build/app -j4
 测试与测量：
 
 ```sh
-# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 55 个套件（需要 offscreen 平台插件）
+# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 60 个套件（需要 offscreen 平台插件）
 JOBS=2 ./scripts/check.sh
 
 # 界面测量（真实 KDE Wayland 会话；脚本使用临时 HOME，不修改真实配置）
@@ -66,7 +68,7 @@ python3 scripts/measure-ui-rewrite.py idle    --bin build-clean/app/laoqijun-min
 python3 scripts/measure-ui-rewrite.py idle    --bin build-clean/app/laoqijun-minecraft-launcher --render software --runs 3
 ```
 
-2026-12-26 的 45 套件全量结果为 **747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包、`compat` 冻结缓存各 1 项按设计跳过）；`scripts/check.sh` 之后登记增至 55 个套件（新增 `gamedirectory`、`folderpicker`、`packformat`、`packworkflow`、`packarchive`、`packnetwork`、`packui`、`instancefiles`、`instancewindows`、`packrecovery`）。2026-12-29 复验其中新增的 `packrecovery` 为 **6 passed / 0 failed / 0 skipped**（4 个用例 + init/cleanup，需 `CURSEFORGE_API_KEY` 为空）；其余新增套件与完整 55 套件同批运行结果待补跑留档。`qmllint`（`/usr/lib/qt6/bin/qmllint`）17 个 QML 文件 0 errors / 147 warnings（`unqualified access`、`var` 块作用域提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。
+2026-12-26 的 45 套件全量结果为 **747 passed / 0 failed / 2 skipped**（`importzip` 真实实验包、`compat` 冻结缓存各 1 项按设计跳过）；`scripts/check.sh` 之后登记增至 55 个套件（新增 `gamedirectory`、`folderpicker`、`packformat`、`packworkflow`、`packarchive`、`packnetwork`、`packui`、`instancefiles`、`instancewindows`、`packrecovery`）；2026-12-29 版本组件轮再登记 5 个套件，合计 60 个（新增 `componentjars`、`lwjglcomponents`、`componentmanager`、`versionpane`、`exporttree`）。2026-12-29 复验其中新增的 `packrecovery` 为 **6 passed / 0 failed / 0 skipped**（4 个用例 + init/cleanup，需 `CURSEFORGE_API_KEY` 为空）；其余新增套件与完整 60 套件同批运行结果待补跑留档。`qmllint`（`/usr/lib/qt6/bin/qmllint`）17 个 QML 文件 0 errors / 147 warnings（`unqualified access`、`var` 块作用域提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。
 
 Windows x86_64 可在 Linux 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-windows.sh --fetch`，说明、产物与边界见 [Windows x86_64 交叉编译记录](docs/evidence/cross-compile-windows.md)。Linux ARM64 同样可在 Linux AMD64 上交叉编译（仅编译验证，不运行）：`./scripts/cross-build-linux-arm64.sh`，见 [Linux ARM64 交叉编译记录](docs/evidence/cross-compile-linux-arm64.md)。Windows ARM64 的真实完整编译与 macOS x86_64/arm64 的可行性/阻塞（缺 Apple SDK，未编译）见 [其他目标交叉编译记录](docs/evidence/cross-compile-other-targets.md)。**注意**：上述交叉编译记录与脚本来自 2026-12-22（Widgets 时代树）；本轮 QML-only 树未在本机执行交叉编译（环境无 llvm-mingw / Qt 目标包），沿用「非本机架构/系统只做编译验证、不做运行测试」的约定。交叉编译产物与临时工作树不入库，可用对应脚本复现。
 
@@ -93,7 +95,7 @@ pacman -Qip ./laoqijun-minecraft-launcher-0.1.0-10-x86_64.pkg.tar.zst
 | --- | --- |
 | 首页 | 当前实例、启动和取消、失败诊断、游戏目录、当前身份与快捷入口 |
 | 下载 | 游戏目录、搜索与下载源状态；自动安装（推荐版本 + 加载器）；手动安装（正式版/快照版/远古版本/愚人节版本分区、预览、加载器/OptiFine、安装清单五分组、预计下载/已可复用）；安装确认、进度/取消/续传；模组和整合包导入入口 |
-| 实例 | 单击选择，右下角启动。顶部添加实例，双击打开管理窗口。可导入已有游戏或整合包 |
+| 实例 | 单击选择，右下角启动。顶部添加实例，双击打开管理窗口（「版本」分区管理版本组件、核心补丁与替换、一步回滚）。可导入已有游戏或整合包 |
 | 模组 | 选择实例，查询 Fabric API 等前置库（Modrinth 官方，校验 SHA1/大小），预览并补齐到实例 `mods/` 目录；进度/取消/失败恢复 |
 | 账号 | 离线账号新建/重命名/选择/删除；微软账号浏览器登录（授权码 + PKCE 回环）与设备码登录（代码、倒计时、复制/打开、取消）；刷新、登出、多账号并存与凭据保护说明 |
 | 设置 | 外观（跟随系统/深色/浅色）；下载源（自动/仅官方/仅 BMCLAPI）；代理（跟随系统/直连/HTTP/SOCKS5）；下载档位（平衡/低占用/高速）与限速；窗口行为与关闭时确认；游戏完整性验证、Java 兼容性验证、Java 路径；低占用模式（默认开启，软件渲染，重启生效）；重新运行首次运行引导 |
@@ -165,13 +167,49 @@ pacman -Qip ./laoqijun-minecraft-launcher-0.1.0-10-x86_64.pkg.tar.zst
 
 管理窗口始终跟随打开时的实例。可以查看游戏日志、版本与其他日志，管理模组、资源包、光影包、备注、世界、服务器、截图和设置。日志只在本地查看、复制或导出。
 
+## 版本组件、核心补丁与替换
+
+实例管理窗口的「版本」分区展示并管理该实例的版本组件，顺序固定为：Minecraft（基础版本）、LWJGL、模组加载器、OptiFine、替换客户端 JAR、核心补丁（按覆盖顺序）。左侧列表可搜索，每行显示名称、版本、启用状态与说明；选中一行后，右侧按钮按该行实际可用的操作启用或置灰。
+
+- **基础 Minecraft 与必要 LWJGL** 不能禁用、不能删除；选中它们时「删除」等按钮不可用并说明原因。LWJGL 行在本机存在可换版本时，可用下拉框换成同代兼容版本或「自动选择」（跟随版本默认）；没有可用候选时不提供更换，也不会显示假的选项。
+- **加载器、OptiFine、替换客户端 JAR、补丁**可以启用/禁用、删除；禁用后保留以便重新启用，删除后需重新选择或安装。补丁可「上移」「下移」调整顺序：**越靠后优先级越高**，后面的补丁覆盖前面补丁中的同名内容；首个补丁不能上移、末个不能下移，按钮不会假装可用。
+- **更改版本**：从官方清单或本机已有版本切换游戏版本，可同时调整加载器与 OptiFine（仍受下面的冲突规则约束）。**安装 Mod 加载器**保持当前游戏版本；**管理 OptiFine**保持当前版本与加载器。OptiFine 与加载器组合时使用受管的官方组合模组；独立安装时使用独立的 OptiFine 版本目录。
+- **新增到 Minecraft.jar**：选择一个本地 `.jar`/`.zip` 作为核心补丁加入；**替换 Minecraft.jar**：选择一个本地 `.jar` 作为该实例的客户端替换 JAR。两者都不会改写共享的原版客户端 JAR。
+- **回滚上次变更**：撤销上一次成功的组件变更，恢复当时的组件方案、版本/Java 选择与受管 OptiFine 模组。只保留一步撤销，回滚后清空，不提供多级历史；失败、取消或校验不通过的操作不写入历史。按钮在没有可回滚的变更时不可用并说明原因。
+- **全部下载**：补齐并校验当前组件所需的文件（已校验内容复用）；**重新加载**重新读取组件列表；**打开 .minecraft 文件夹**、**打开 libraries 目录**分别打开实例目录与库目录；底部保留打开版本目录与「导出 LQJ 整合包…」。
+
+### 冲突与兼容
+
+组件的改动只对当前实例生效；出现冲突时先说明原因并保留现状。
+
+- **OptiFine 与加载器**：只有发布方明确兼容的组合才允许（与下载页同一套依据，见下文 [OptiFine 组合与冲突拦截](#optifine-组合与冲突拦截工单-28)）。没有依据或已知冲突的组合会在应用前被拒绝，并区分「依据不足」与「已知冲突」。
+- **OptiFine 本地包**：启动器不登记自动来源、不下载、不转载 OptiFine 安装包；安装或更改 OptiFine 时，需要玩家从官网下载对应发行版的本地安装包。LQJ 不携带 OptiFine 安装包，导入带 `optiFine` 的包时通常要选择本地的官方安装包；本机已有同版本、同构建且检查完整的独立 OptiFine 版本目录时可直接复用。受管的组合模组也不随包。
+- **核心补丁/替换与加载器**：Forge 1.13 及以上与 NeoForge 使用 `BootstrapLauncher`，原版客户端 JAR 不在启动类路径，核心补丁与核心替换无法生效。实例有启用的补丁或替换时，切换或安装这类加载器会被拒绝并说明原因；启动时若仍存在这种搭配也会报错并保留实例。可改用使用原版客户端 JAR 的加载器（如 Fabric、Quilt），或禁用/移除补丁与替换后再切换。
+- **换成兼容版本**：出现冲突时，可点「换成兼容版本」查看有依据的候选；选择候选并点「确认换成兼容版本」只会调整当前面板的选择，仍需再点「安装并应用」才会改动实例。没有可证明兼容的候选时，界面提示无法证明兼容并保留现状，不会自动替换或猜测版本。
+- **LWJGL 候选**：只列出本机已安装版本描述中、与当前 LWJGL 同代（主版本、次版本与构建后缀一致）、覆盖原有组件集合、且当前平台实际使用的文件存在并通过大小/SHA1 核对的可换版本；不联网。这只证明本机文件齐全、元数据同代且组件集合完整，**不保证**游戏或模组运行正常；无法确认时按不可用处理。换用只影响当前实例，可随时切回「自动选择」跟随版本默认。
+- **核心覆盖顺序与合成**：启用替换时以替换 JAR 为基底，否则以基础客户端 JAR 为基底；启用的补丁按列表顺序依次覆盖，后者优先。仅启用替换、没有启用补丁时直接使用替换 JAR 原文件；没有启用的替换或补丁时直接使用共享原版客户端 JAR；其余情况在实例自己的缓存中合成客户端 JAR。合成结果会去掉 `META-INF` 签名文件与过期的 `META-INF/INDEX.LIST`，保留 `MANIFEST.MF` 主信息（后来源的主属性覆盖前者）；**合并后的 JAR 不再带有原签名**。共享的游戏版本、原版客户端 JAR 和其他实例不被改写。
+
+本轮不提供探针、添加空项、导入组件、手工编写/编辑组件 JSON、恢复默认；界面不显示这些按钮。
+
 ## 整合包导入与导出
 
-选择「添加实例」中的整合包导入入口，打开本机压缩包或文件夹，也可以输入 HTTPS 文件直链。支持 MultiMC、HMCL、FTB、CurseForge、Modrinth、MCBBS 和 LQJ。先核对识别出的游戏及加载器版本，确认文件选择再创建独立实例。请只导入来自可信作者的模组和配置。
+选择「添加实例」中的整合包导入入口，打开本机压缩包或文件夹，也可以输入 HTTPS 文件直链。支持 MultiMC、HMCL、FTB、CurseForge、Modrinth、MCBBS 和 LQJ。先核对识别出的游戏及加载器版本，确认文件选择再创建独立实例。请只导入来自可信作者的模组和配置。带版本组件的 LQJ 会先核对加载器/OptiFine 组合与 LWJGL 可换用性，再补齐缺失的组件文件。
 
 CurseForge 的 API 密钥默认留空，可在本机设置环境变量 `CURSEFORGE_API_KEY` 后启动；密钥只随 CurseForge API 请求发送，不写入整合包。必要文件无法自动取得时，按缺件提示手动选择本地文件，再继续导入；有校验信息的文件必须匹配，缺件时不会提交新实例。下载源锁定为「仅 BMCLAPI」时，不会自动从 Modrinth、CurseForge 等平台下载模组或自动识别来源，可在缺件列表手动选择本地文件（或切换下载源）。
 
-从实例管理窗口打开 LQJ 导出，选择随包保存的目录。已识别的模组可只保存来源，其他模组可以填写项目和具体版本 ID，或勾选放入 `data/`。存档默认不勾选，日志（`logs/`、`crash-reports/`、`*.log`）不会随包；`mods.txt` 始终写出，没有远程模组时是零字节文件。详见 [LQJ 整合包格式](docs/lqj.md)。
+从实例管理窗口打开 LQJ 导出，列表按实例目录实际层级显示为可展开的树。每个条目有三种状态：**随包**（放入 `data/`，导入时直接复制）、**仅写清单**（只把来源写入 `mods.txt`，导入时按来源下载）与**排除**（都不写）；普通文件、补丁与目录在界面上把「排除」显示为「不导出」。模组用行内状态下拉框在三者间切换；普通文件、补丁与目录用勾选/半选。`config`、`defaultconfigs`、`kubejs`、`scripts`、`resourcepacks`、`shaderpacks` 默认随包，`saves` 默认不选；`mods/` 下启用的 `.jar`（含嵌套）才是模组，`.jar.disabled` 与其他文件是普通文件、默认不选；未随包且未排除的模组必须有完整来源 ID，否则导出会拒绝。`mods.txt` 始终写出，没有远程模组时是零字节文件。
+
+```text
+补丁 example-patch.jar   [不导出]  勾选「确认可分发」后才随包放入 data/.lqj-patches/
+▾ config/                [随包]
+▾ saves/                 [不导出]
+▾ mods/
+    example.jar          [仅写清单]
+    offline.jar          [随包]
+    broken.jar.disabled  [不导出]
+```
+
+实例的版本组件写入 `game.txt` 的 `components=` 行：核心补丁默认不随包、只记 SHA256 与纯文件名；只有逐项勾选确认可分发时才放入 `data/.lqj-patches/`。替换客户端 JAR、OptiFine 安装包/二进制与探针永不随包；共享的 `versions/`、`libraries/`、`assets/` 不进入导出树，原版核心文件名也不能作为随包补丁。缺件的补丁、替换与 OptiFine 安装包在导入预览中手动选择匹配的本地文件（补丁与替换按 SHA256 核对，OptiFine 只接受匹配的官方安装包）。旧 LQJ 包没有 `components=` 时按原行为导入。详见 [LQJ 整合包格式](docs/lqj.md)。
 
 模拟测试用假 Java 核对 `--gameDir` 与工作目录指向所选实例；真实游戏中对存档、模组和配置的实际隔离效果仍需合法游戏文件在实机上验证。
 
@@ -471,7 +509,7 @@ OptiFine 作为独立组件装到已准备好的原版游戏上，不需要另�
 全量自动化（推荐）：
 
 ```sh
-# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 55 个套件
+# 构建应用与 CLI，并运行 scripts/check.sh 中的全部 60 个套件
 JOBS=2 ./scripts/check.sh
 ```
 
@@ -482,7 +520,7 @@ mkdir -p build/readiness
 qmake6 -o build/readiness/Makefile tests/readiness.pro
 make -C build/readiness -j4
 QT_QPA_PLATFORM=offscreen ./build/readiness/tst_readiness -silent
-# 其余套件名、工程文件与 offscreen 环境见 scripts/check.sh（55 个 run_suite）
+# 其余套件名、工程文件与 offscreen 环境见 scripts/check.sh（60 个 run_suite）
 ```
 
 界面测量（真实 KDE Wayland 会话；脚本用临时 HOME，不改真实配置；口径见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5.2）：
@@ -511,11 +549,11 @@ python3 scripts/measure-ui-rewrite.py idle    --bin build/app/laoqijun-minecraft
 `LAUNCHER_VERIFY_SIGNIN=1`（可配 `LAUNCHER_VERIFY_AUTH_NO_BROWSER=1`）可在启动时发起一次引导登录，配合 `--quit-after` 验证登录等待中的取消/退出。`--screenshot` 约 3.5 s 后抓取主窗口 1040×720 PNG 并走确认退出；`--verify-install <ms>` 在预览就绪后开始真实安装、到点取消并打印进度/断点/状态。
 
 
-**2026-12-26 全量结果（当时 45 个套件；现 `scripts/check.sh` 为 55 个套件，见上）**：`scripts/check.sh` 的 45 个套件（含新增/迁移的 `quit` 16、`downloadengine` 18、`versionmodel` 13、`downloadcontroller` 20、`instancescontroller` 13、`importcontroller` 12、`instancesqml` 4、`accountscontroller` 21、`settingscontroller` 16、`modscontroller` 13、`qmlpages` 7、`qmlshell` 10 等）合计 **747 passed / 0 failed / 2 skipped**；2 项按设计跳过为 `importzip` 的真实实验包用例（需真实实验版包与 `LAUNCHER_REAL_*` 环境变量）与 `compat` 的冻结缓存用例。按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量，未在一次 `./scripts/check.sh` 调用内完成）。`qmllint`（`/usr/lib/qt6/bin/qmllint`）对 17 个 QML 文件 0 errors、147 warnings（`unqualified access`、`var` 提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。测试迁移与覆盖映射见 [docs/evidence/widgets-removal-test-migration.md](docs/evidence/widgets-removal-test-migration.md) 与 [docs/spec-status.md](docs/spec-status.md)。
+**2026-12-26 全量结果（当时 45 个套件；现 `scripts/check.sh` 为 60 个套件，见上）**：`scripts/check.sh` 的 45 个套件（含新增/迁移的 `quit` 16、`downloadengine` 18、`versionmodel` 13、`downloadcontroller` 20、`instancescontroller` 13、`importcontroller` 12、`instancesqml` 4、`accountscontroller` 21、`settingscontroller` 16、`modscontroller` 13、`qmlpages` 7、`qmlshell` 10 等）合计 **747 passed / 0 failed / 2 skipped**；2 项按设计跳过为 `importzip` 的真实实验包用例（需真实实验版包与 `LAUNCHER_REAL_*` 环境变量）与 `compat` 的冻结缓存用例。按 `scripts/check.sh` 同一命令行逐套件构建运行（受单次工具调用 120 s 上限分批判量，未在一次 `./scripts/check.sh` 调用内完成）。`qmllint`（`/usr/lib/qt6/bin/qmllint`）对 17 个 QML 文件 0 errors、147 warnings（`unqualified access`、`var` 提升等，非阻断）；`desktop-file-validate org.laoqijun2.local-launcher.desktop` 通过。测试迁移与覆盖映射见 [docs/evidence/widgets-removal-test-migration.md](docs/evidence/widgets-removal-test-migration.md) 与 [docs/spec-status.md](docs/spec-status.md)。
 
 自动化测试通过控制器、模型与 QML 测试驱动，不依赖真实游戏、账号或外网（仅 `tst_download` 的流式错误正文用例与 `tst_downloadengine` 的连接复用用例使用本机回环 HTTP 服务）。真实 KDE Wayland 会话的 6 页启动/截图、下载页 936 版本、1.20.1 预览与安装 5 s 取消/断点保留、空闲退出无残留，以及低占用/首帧/包体对照，见 [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md) §5；下载基准见 [docs/evidence/download-engine-benchmark.md](docs/evidence/download-engine-benchmark.md)；关闭与退出验证见 [docs/evidence/quit-validation.md](docs/evidence/quit-validation.md)；界面方案历史实测（工单 30）见 [docs/evidence/ticket-30-qt-ui.md](docs/evidence/ticket-30-qt-ui.md)。Linux KDE 桌面不再强制 `QT_QPA_PLATFORMTHEME=generic` 回退，而是跟随桌面平台主题（Breeze 配色、图标与字体）；显式设置的 `QT_QPA_PLATFORMTHEME` 优先；未显式设置 `QT_QUICK_CONTROLS_STYLE` 且系统安装 `org.kde.desktop` 时采用 KDE 桌面风格。窗口隐藏、恢复与退出后的进程存续见 `quit-validation.md` 与 `tst_quit`。
 
-## 已知限制与未达标项（2026-12-26）
+## 已知限制与未达标项（2026-12-26；2026-12-29 补充版本组件）
 
 - **低占用**：低占用模式（软件渲染）空闲 RSS 108,940 KiB，达成 ≤179,157 KiB 目标线（较基线证据页 223,946 KiB −51.4%；较同口径重测基线 208,548 KiB −47.8%）；硬件默认渲染 230,384 KiB，较同口径重测基线 208,548 KiB **+10.5%**，**未达**「硬件不劣于基线」；空闲 10 s CPU 0.00%；线程数硬件 25 / 低占用 15（基线 22–23）。
 - **包体**：二进制 4,088,616 → 4,724,816 B（**+15.6%**，均 not stripped），**未达**「包体不增加」；当时未用相同配方重打基线包。后续[本机打包结果](#arch--cachyos-本机打包x86_64)不能代替该基线对照。依赖：`ldd` 无 `libQt6Widgets`，Qt6 库 12 个（另加 keychain）；`depends` 新增建议项 `qqc2-desktop-style`（缺失时回退 Qt 默认，不阻断）。
@@ -524,7 +562,8 @@ python3 scripts/measure-ui-rewrite.py idle    --bin build/app/laoqijun-minecraft
 - **交叉编译**：本轮环境无 llvm-mingw / Qt 目标包，**未执行** Windows/macOS 交叉编译；沿用 2026-12-22 约定（非本机只编译验证、不运行）；`scripts/cross-build-windows.sh --fetch` 可在具备工具链时执行。2026-12-22 的交叉编译记录属于 Widgets 时代树，不替代 QML-only 树的新验证。
 - **登录/凭据**：真实微软登录、设备码与 KWallet 路径未联测（由可控响应测试覆盖）；账号页「登录失败可复制诊断」未提供（登录失败显示原因与恢复建议；启动/就绪失败的脱敏诊断可复制）。
 - **功能范围**。整合包支持本机文件、目录与 HTTPS 直链。暂无在线整合包市场。模组页用于补齐 Fabric API 等前置库。
-- **验证方式（2026-12-26 当时 45 套件；现为 55 套件）**：按 `scripts/check.sh` 同一命令行逐套件执行，未在一次 `./scripts/check.sh` 调用内完成；`qmllint` 0 errors / 147 warnings（非阻断）；`--measure-startup` 旧 144.20 ms 为 Widgets Home 首个 Paint，不可与新 QML 首帧直接比较；6 页最终截图以 `*-final.png` 为准，`settings-light-final.png` 记录下方外观覆盖限制。
+- **版本组件与树形导出（2026-12-29 本轮）**：核心补丁与替换只在原版客户端 JAR 进入启动类路径时生效；Forge 1.13 及以上与 NeoForge 的 `BootstrapLauncher` 不适用，启动前会拒绝并说明。LWJGL 候选只按本机文件、同代元数据与组件集合完整性核对，不保证游戏或模组运行正常。核心补丁/替换合成后不再带原签名。本轮**未在真实游戏中实机验证**核心补丁/替换合成后的启动、LWJGL 切换后的游戏行为，也未实测真实 OptiFine 安装器与 Forge/NeoForge 组合在组件管理下的完整流程；2026-12-22/2026-12-26 的实机记录不覆盖本轮新组件。未提供探针、添加空项、导入组件、手工编写/编辑组件 JSON、恢复默认。本轮新增 `componentjars`、`lwjglcomponents`、`componentmanager`、`versionpane`、`exporttree` 套件并已登记到 `scripts/check.sh`；最终运行结果以留档为准。
+- **验证方式（2026-12-26 当时 45 套件；现为 60 套件）**：按 `scripts/check.sh` 同一命令行逐套件执行，未在一次 `./scripts/check.sh` 调用内完成；`qmllint` 0 errors / 147 warnings（非阻断）；`--measure-startup` 旧 144.20 ms 为 Widgets Home 首个 Paint，不可与新 QML 首帧直接比较；6 页最终截图以 `*-final.png` 为准，`settings-light-final.png` 记录下方外观覆盖限制。
 - **外观覆盖**：设置页/引导里的「浅色/深色」覆盖只作用于 Qt 调色板与 `styleHints`；KDE 会话下 QML/Kirigami 配色仍跟随系统配色（`settings-light-final.png` 实测仍为暗色）。默认「跟随系统」正常；如需强制浅色/深色，需后续在 QML 层覆盖 `Kirigami.Theme` 语义色或改用 KDE 系统设置。
 
 ## 开发记录与证据
@@ -532,7 +571,7 @@ python3 scripts/measure-ui-rewrite.py idle    --bin build/app/laoqijun-minecraft
 - [0.1.0-10 内存和文件夹可读性验证](docs/evidence/launcher-memory-0.1.0-10.md) 记录 Prism 同机对照、RSS 与 PSS 的区别和本机复测方法。
 
 - [docs/spec-status.md](docs/spec-status.md)：历史 35 张工单与 QML 重写 01–09 的实施状态、真实验证范围与未完成项。
-- [docs/requirements.md](docs/requirements.md)、[GLOSSARY.md](GLOSSARY.md)、[docs/adr/](docs/adr/)：需求、领域术语与架构决策。
+- [docs/requirements.md](docs/requirements.md)、[GLOSSARY.md](GLOSSARY.md)、[docs/adr/](docs/adr/)：需求、领域术语与架构决策；版本组件与 LQJ 扩展的决策见 [ADR-0009](docs/adr/0009-per-instance-components.md)，格式与导出树见 [LQJ 整合包格式](docs/lqj.md)。
 - [docs/guides/microsoft-login-setup.md](docs/guides/microsoft-login-setup.md)：微软应用注册与 Mojang 白名单申请教程。
 - [docs/evidence/](docs/evidence/) 与 [.scratch/qt-minecraft-launcher/](.scratch/qt-minecraft-launcher/)：实机测试记录、原始数据与开发工单/规格。
 - [docs/evidence/qml-rewrite-validation.md](docs/evidence/qml-rewrite-validation.md)：QML 重写最终测量（首帧、RSS、依赖/包体、真实会话、测试与未达标项）；[.scratch/qml-rewrite/](.scratch/qml-rewrite/) 与 [docs/adr/0006-qml-only-ui-and-hmcl-style-download.md](docs/adr/0006-qml-only-ui-and-hmcl-style-download.md) 为本轮规格、架构、工单 01–09 与决策记录。

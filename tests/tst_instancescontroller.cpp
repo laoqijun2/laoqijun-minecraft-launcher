@@ -1275,6 +1275,310 @@ private slots:
         QVERIFY(!controller.launch());
         QVERIFY(controller.actionError().contains("文件检查"));
     }
+
+    // 版本组件变更后原位刷新：保持当前已选实例；当前实例的 Java 变化使旧检查报告失效，
+    // 其他实例的组件变更不影响当前选择与当前报告。
+    void componentsChangedKeepsSelectionAndRefreshesState()
+    {
+        Sample sample;
+        sample.complete();
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("甲");
+        const auto first = store.create(request);
+        request.name = QStringLiteral("乙");
+        const auto second = store.create(request);
+        QVERIFY(first.isValid() && second.isValid());
+        const auto secondPlan = components::current(second);
+        QCOMPARE(secondPlan.versionDirectory, sample.version);
+        QCOMPARE(secondPlan.javaExecutable, sample.java + "/bin/java");
+        QCOMPARE(secondPlan.minecraft, QString("1.20.1"));
+
+        // 另一份可用的 Java 运行时：组件方案改了 Java 字段后应同步到实例与首页上下文。
+        const auto jdk2 = sample.temp.filePath("jdk2");
+        sample.put(jdk2 + "/bin/java", "inert");
+        QFile::setPermissions(jdk2 + "/bin/java", QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        sample.put(jdk2 + "/release", "JAVA_VERSION=\"17.0.9\"\nOS_ARCH=\""
+                   + QSysInfo::currentCpuArchitecture().toUtf8() + "\"\n");
+
+        InstancesController controller(options);
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QCOMPARE(controller.instanceCount(), 2);
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.canLaunch());
+
+        // 当前实例的组件变更（Java 字段变化）：保持选择不变；旧报告失效并清除。
+        auto changed = secondPlan;
+        changed.javaExecutable = jdk2 + "/bin/java";
+        QString error;
+        QVERIFY2(store.applyComponents(second.id, changed, &error), qPrintable(error));
+        controller.componentsChanged(second.id);
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QCOMPARE(controller.currentInstanceName(), QStringLiteral("乙"));
+        QCOMPARE(controller.instanceCount(), 2);
+        QCOMPARE(controller.javaPath(), jdk2 + "/bin/java");
+        QVERIFY2(!controller.ready(), "组件换了当前实例的 Java 后旧检查报告应失效");
+        QCOMPARE(controller.badgeText(), QString("等待检查"));
+        QVERIFY2(controller.statusText().contains("组件"), qPrintable(controller.statusText()));
+        QVERIFY(!controller.canLaunch());
+        // 重新检查通过后恢复可启动（新 Java 起作用）。
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.canLaunch());
+        QVERIFY2(controller.reportJavaText().contains("17.0.9"), qPrintable(controller.reportJavaText()));
+
+        // 非当前实例的组件变更：保持当前选择与当前报告，不改写当前实例的状态。
+        auto otherPlan = components::current(first);
+        otherPlan.patches = {components::Patch{QString(64, QLatin1Char('a')),
+                                                QStringLiteral("first.jar"), true}};
+        QVERIFY2(store.applyComponents(first.id, otherPlan, &error), qPrintable(error));
+        controller.componentsChanged(first.id);
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QCOMPARE(controller.currentInstanceName(), QStringLiteral("乙"));
+        QVERIFY(controller.ready());
+        QVERIFY2(controller.statusText().contains("组件"), qPrintable(controller.statusText()));
+        // 另一个实例的组件记录确实持久化，当前实例的记录没有被串改。
+        store.load();
+        QCOMPARE(store.instance(first.id).components.patches.size(), 1);
+        QCOMPARE(store.instance(second.id).components.patches.size(), 0);
+
+        // 未知 id：只刷新，不改变选择，不崩溃。
+        controller.componentsChanged(QStringLiteral("missing"));
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QVERIFY(controller.ready());
+    }
+
+    // 组件/安装/目录切换任务占用实例时，旧 launch() 与直接 launchInstance 都不能启动，
+    // 实例也不能删除；任务结束后恢复正常；其他实例不受影响。
+    void componentBusyCheckBlocksLaunchAndDelete()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("忙碌");
+        const auto instance = store.create(request);
+        request.name = QStringLiteral("其他");
+        const auto other = store.create(request);
+        QVERIFY(instance.isValid() && other.isValid());
+        InstancesController controller(options);
+        QString busyId;
+        controller.setComponentBusyCheck([&busyId](const QString &id) {
+            return busyId.size() > 0 && id == busyId;
+        });
+
+        // 旧 launch() 依赖当前选择：当前实例（其他）忙碌时拒绝，并说明原因。
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.currentInstanceId(), other.id);
+        busyId = other.id;
+        QVERIFY(!controller.canLaunch());
+        QVERIFY(!controller.launch());
+        QVERIFY2(controller.launchFailureReason().contains("组件"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY2(controller.launchFailureReason().contains("暂不能启动"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(!controller.running());
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!controller.deleteInstance(other.id));
+        QVERIFY2(controller.actionError().contains("组件"), qPrintable(controller.actionError()));
+        QCOMPARE(controller.instanceCount(), 2);
+
+        // 非忙碌实例的直接启动不受影响；占用中的实例不能启动或删除。
+        busyId = instance.id;
+        QVERIFY(controller.launchInstance(other.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), other.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(other.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+        QVERIFY(QFile::remove(capture + "/args.txt"));
+
+        QVERIFY(!controller.launchInstance(instance.id));
+        QVERIFY2(controller.launchFailureReason().contains("组件"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY2(controller.launchFailureReason().contains("暂不能启动"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!controller.deleteInstance(instance.id));
+        QVERIFY2(controller.actionError().contains("组件"), qPrintable(controller.actionError()));
+        QCOMPARE(controller.instanceCount(), 2);
+
+        // 任务结束：可启动，可删除（只影响该实例，另一个实例与选择保持）。
+        busyId.clear();
+        QVERIFY(controller.launchInstance(instance.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), instance.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(instance.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+        QVERIFY(controller.deleteInstance(instance.id));
+        QCOMPARE(controller.instanceCount(), 1);
+        QCOMPARE(controller.currentInstanceId(), other.id);
+    }
+
+    // 直接启动准备期间组件变化：旧方案准备的进程不得启动；再次启动使用新方案与新 Java。
+    void componentChangeDuringDirectPreparationCancelsOldPlan()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("准备中");
+        const auto instance = store.create(request);
+        QVERIFY(instance.isValid());
+
+        // 另一份可用的脚本 Java：组件把实例切到它之后，新启动应使用它。
+        const auto jdk2 = sample.temp.filePath("jdk2");
+        sample.put(jdk2 + "/release", "JAVA_VERSION=\"17.0.9\"\nOS_ARCH=\""
+                   + QSysInfo::currentCpuArchitecture().toUtf8() + "\"\n");
+        sample.put(jdk2 + "/bin/java", "#!/bin/sh\nprintf '%s\\n' \"$@\" > \""
+                   + capture.toUtf8() + "/args2.txt\"\nprintf 'Created: 1024x512x4 "
+                   "minecraft:textures/atlas/blocks.png-atlas\\n'\nsleep 2\n");
+        QFile::setPermissions(jdk2 + "/bin/java", QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+
+        InstancesController controller(options);
+        QSemaphore entered;
+        QSemaphore release;
+        LaunchRequest captured;
+        bool gate = true;
+        controller.setLaunchPreparation([&](const LaunchRequest &launchRequest,
+                                           const LaunchCancelToken &cancel) {
+            if (gate) {
+                captured = launchRequest;
+                entered.release();
+                release.acquire();
+            }
+            return prepareLaunch(launchRequest, RuntimeEnvironment::detected(), cancel);
+        });
+        QVERIFY(controller.launchInstance(instance.id));
+        QVERIFY2(entered.tryAcquire(1, 3000), "启动准备没有开始");
+        QCOMPARE(captured.components.versionDirectory, sample.version);
+        QCOMPARE(captured.components.javaExecutable, sample.java + "/bin/java");
+        QVERIFY(captured.components.patches.size() == 0);
+
+        // 准备期间组件变更（Java 字段）：旧准备完成时复核失败并被取消，不创建进程。
+        auto changed = components::current(store.instance(instance.id));
+        changed.javaExecutable = jdk2 + "/bin/java";
+        QString error;
+        QVERIFY2(store.applyComponents(instance.id, changed, &error), qPrintable(error));
+        controller.componentsChanged(instance.id);
+        QCOMPARE(controller.currentInstanceId(), instance.id);
+        release.release(1);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("failed"), 8000);
+        QVERIFY2(controller.launchFailureReason().contains("实例组件在启动准备期间发生变化"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(!QFileInfo::exists(capture + "/args2.txt"));
+
+        // 重新启动：请求携带新方案与新 Java，真实启动使用它。
+        gate = false;
+        controller.setLaunchPreparation([&captured](const LaunchRequest &launchRequest,
+                                                    const LaunchCancelToken &cancel) {
+            captured = launchRequest;
+            return prepareLaunch(launchRequest, RuntimeEnvironment::detected(), cancel);
+        });
+        QVERIFY(controller.launchInstance(instance.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args2.txt"), 8000);
+        QCOMPARE(captured.javaExecutable, jdk2 + "/bin/java");
+        QCOMPARE(captured.components.javaExecutable, jdk2 + "/bin/java");
+        QCOMPARE(captured.components.versionDirectory, sample.version);
+        QFile secondArgs(capture + "/args2.txt");
+        QVERIFY(secondArgs.open(QIODevice::ReadOnly));
+        const auto secondLines = QString::fromUtf8(secondArgs.readAll()).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(secondLines.value(secondLines.indexOf("--gameDir") + 1), instance.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(instance.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+    }
+
+    // 旧 launch() 准备期间组件变化：同样不能沿用旧方案启动进程。
+    void componentChangeDuringLegacyPreparationCancelsOldPlan()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("旧入口");
+        const auto instance = store.create(request);
+        QVERIFY(instance.isValid());
+        InstancesController controller(options);
+        QSemaphore entered;
+        QSemaphore release;
+        LaunchRequest captured;
+        controller.setLaunchPreparation([&](const LaunchRequest &launchRequest,
+                                           const LaunchCancelToken &cancel) {
+            captured = launchRequest;
+            entered.release();
+            release.acquire();
+            return prepareLaunch(launchRequest, RuntimeEnvironment::detected(), cancel);
+        });
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.launch());
+        QVERIFY2(entered.tryAcquire(1, 3000), "启动准备没有开始");
+        QCOMPARE(captured.components.versionDirectory, sample.version);
+        QCOMPARE(captured.components.javaExecutable, sample.java + "/bin/java");
+
+        // 准备期间组件变更（新增核心补丁）：旧方案准备的进程不得启动。
+        auto changed = components::current(store.instance(instance.id));
+        changed.patches = {components::Patch{QString(64, QLatin1Char('a')),
+                                             QStringLiteral("late.jar"), true}};
+        QString error;
+        QVERIFY2(store.applyComponents(instance.id, changed, &error), qPrintable(error));
+        controller.componentsChanged(instance.id);
+        QCOMPARE(controller.currentInstanceId(), instance.id);
+        release.release(1);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("failed"), 8000);
+        QVERIFY2(controller.launchFailureReason().contains("实例组件在启动准备期间发生变化"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+    }
 };
 
 QTEST_MAIN(InstancesControllerTests)

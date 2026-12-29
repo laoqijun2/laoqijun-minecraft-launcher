@@ -267,6 +267,23 @@ void InstancesModel::setRows(const QList<InstanceView> &rows)
     }
 }
 
+// 两次启动使用的版本组件是否等价（不含 javaExecutable：实例 Java 由现有检查与
+// 启动路径单独核对）。准备完成时用它复核启动开始时的方案是否仍成立。
+bool sameRuntimePlan(const components::Plan &a, const components::Plan &b)
+{
+    if (a.versionDirectory != b.versionDirectory || a.minecraft != b.minecraft
+        || a.loader != b.loader || a.loaderVersion != b.loaderVersion
+        || a.optiFine != b.optiFine || a.lwjgl != b.lwjgl
+        || a.replacement != b.replacement || a.replacementName != b.replacementName
+        || a.replacementEnabled != b.replacementEnabled
+        || a.disabledLoader != b.disabledLoader
+        || a.disabledLoaderVersion != b.disabledLoaderVersion
+        || a.disabledOptiFine != b.disabledOptiFine
+        || a.optiFineMod != b.optiFineMod || a.optiFineHash != b.optiFineHash)
+        return false;
+    return a.patches == b.patches;
+}
+
 // ---- InstancesController ----
 
 InstancesController::InstancesController(const InstancesControllerOptions &options, QObject *parent)
@@ -372,6 +389,18 @@ void InstancesController::setIdentityProvider(std::function<LaunchIdentity()> pr
 {
     m_identityProvider = std::move(provider);
     refreshIdentity();
+}
+
+void InstancesController::setComponentBusyCheck(std::function<bool(const QString &)> check)
+{
+    m_componentBusyCheck = std::move(check);
+    emit launchAvailabilityChanged();
+}
+
+bool InstancesController::componentBusyFor(const QString &id) const
+{
+    if (id.size() == 0 || !m_componentBusyCheck) return false;
+    return m_componentBusyCheck(id);
 }
 
 void InstancesController::setWindowIntentHandler(std::function<void(WindowIntent)> handler)
@@ -535,6 +564,7 @@ bool InstancesController::canLaunch() const
 {
     if (!ready() || m_launchSuppressed || m_launchPreparing || m_checking) return false;
     if (running()) return false;
+    if (componentBusyFor(currentInstanceId())) return false;
     return m_launchState == QStringLiteral("idle") || m_launchState == QStringLiteral("failed");
 }
 
@@ -1309,6 +1339,11 @@ bool InstancesController::deleteInstance(const QString &id)
         failAction(QStringLiteral("实例正在启动或运行，请先停止它后再删除。"));
         return false;
     }
+    if (componentBusyFor(id)) {
+        // 组件、安装或目录切换任务正在占用该实例：不能删除它正在使用的目录。
+        failAction(QStringLiteral("实例正在执行组件、安装或目录切换任务，请等待任务完成后再删除。"));
+        return false;
+    }
     QString error;
     if (!m_store.remove(id, &error)) {
         failAction(error.isEmpty() ? QStringLiteral("无法删除游戏实例") : error);
@@ -1618,6 +1653,19 @@ bool InstancesController::launch()
     }
     reloadGlobalChecks();
     m_store.load();
+    // 组件、安装或目录切换等任务占用当前实例时不能启动；先说明原因。
+    const auto busyTarget = m_store.selected();
+    if (busyTarget.isValid() && componentBusyFor(busyTarget.id)) {
+        const auto reason = QStringLiteral("实例「%1」正在执行组件、安装或目录切换任务，暂不能启动；"
+                                           "请等待任务完成后再试。")
+                                .arg(busyTarget.name);
+        failLaunchBeforeStart(QStringLiteral("暂不能启动"), reason,
+                              QStringLiteral("等待相关任务完成后再启动游戏。"),
+                              { QStringLiteral("原因：") + reason,
+                                QStringLiteral("恢复建议：等待相关任务完成后再启动游戏。") },
+                              QStringLiteral("需要处理"), 2);
+        return false;
+    }
     if (!m_report.ready()) {
         failAction(QStringLiteral("请先完成文件检查，再启动游戏。"));
         return false;
@@ -1677,11 +1725,19 @@ bool InstancesController::launch()
             setStatus(rememberError);
         }
     }
+    // 版本组件方案随启动请求交给准备线程：补丁/替换合并、LWJGL 与受管 OptiFine 模组
+    // 只作用于本实例；版本目录以应用组件后的方案为准。
+    auto componentPlan = components::current(chosen);
+    componentPlan.javaExecutable = javaRuntime;
     LaunchRequest request;
-    request.versionDirectory = m_report.versionDirectory;
+    request.versionDirectory = componentPlan.versionDirectory.size() > 0
+        ? componentPlan.versionDirectory
+        : m_report.versionDirectory;
     request.javaExecutable = javaRuntime;
     request.username = playerName;
     request.instanceDirectory = chosen.directory;
+    request.components = componentPlan;
+    m_launchPlan = componentPlan;
     if (identity.online) {
         request.uuid = identity.uuid;
         request.accessToken = identity.accessToken;
@@ -1773,6 +1829,18 @@ bool InstancesController::launchInstance(const QString &id)
         failAction(QStringLiteral("没有找到这个游戏实例。"));
         return false;
     }
+    // 组件、安装或目录切换等任务占用该实例时不能启动；先说明原因，不读半成品状态。
+    if (componentBusyFor(target.id)) {
+        const auto reason = QStringLiteral("实例「%1」正在执行组件、安装或目录切换任务，暂不能启动；"
+                                           "请等待任务完成后再试。")
+                                .arg(target.name);
+        failLaunchBeforeStart(QStringLiteral("暂不能启动"), reason,
+                              QStringLiteral("等待相关任务完成后再启动游戏。"),
+                              { QStringLiteral("原因：") + reason,
+                                QStringLiteral("恢复建议：等待相关任务完成后再启动游戏。") },
+                              QStringLiteral("需要处理"), 2, launchTargetIsCurrent(target));
+        return false;
+    }
     if (!QFileInfo(target.versionDirectory).isDir()) {
         const auto reason = QStringLiteral("实例「%1」对应的游戏版本目录已不存在（%2）。")
                                 .arg(target.name, nativePath(target.versionDirectory));
@@ -1853,11 +1921,18 @@ bool InstancesController::launchInstance(const QString &id)
             return false;
         }
     }
+    // 版本组件方案随启动请求交给准备线程：只作用于本实例；版本目录以方案为准。
+    auto componentPlan = components::current(pinned);
+    componentPlan.javaExecutable = javaPath;
     LaunchRequest request;
-    request.versionDirectory = pinned.versionDirectory;
+    request.versionDirectory = componentPlan.versionDirectory.size() > 0
+        ? componentPlan.versionDirectory
+        : pinned.versionDirectory;
     request.javaExecutable = javaPath;
     request.username = playerName;
     request.instanceDirectory = pinned.directory;
+    request.components = componentPlan;
+    m_launchPlan = componentPlan;
     if (identity.online) {
         request.uuid = identity.uuid;
         request.accessToken = identity.accessToken;
@@ -1963,6 +2038,54 @@ bool InstancesController::stopInstance(const QString &id)
         return true;
     }
     return false;
+}
+
+void InstancesController::componentsChanged(const QString &id)
+{
+    if (m_destroying) return;
+    // 版本组件变更只影响所属实例：重新读取索引并原位发布，不调用 selectInstance 或
+    // noteSelectionChange，保持当前已选实例（以及已打开管理窗口绑定的实例 id）。
+    m_store.load();
+    const auto selected = m_store.selected();
+    const auto item = id.size() > 0 ? m_store.instance(id) : selected;
+    const bool affectsSelection = item.isValid() && selected.isValid() && item.id == selected.id;
+    if (affectsSelection) {
+        // 首页上下文里的版本目录与 Java 字段跟随实例索引（与组件方案保持同步）。
+        if (m_gamePath != item.versionDirectory) {
+            m_gamePath = item.versionDirectory;
+            emit gamePathChanged();
+        }
+        if (QFileInfo(item.javaExecutable).isFile() && m_javaPath != item.javaExecutable) {
+            m_javaPath = item.javaExecutable;
+            emit javaPathChanged();
+        }
+    }
+    refreshModel();
+    refreshInstanceJava();
+    emit instancesChanged();
+    if (affectsSelection) {
+        // 组件可能换了生效版本目录、Java 或检查开关：旧检查报告不再适用于新组件时清除，
+        // 提示重新检查或直接启动（直接启动会按新组件重新核对与准备）。
+        if (m_report.versionDirectory.size() > 0 && !reportMatchesInstance(item)) {
+            resetReport();
+            m_statusText = QStringLiteral("实例「%1」的版本组件已更新；原检查结果已失效，"
+                                          "请重新检查或直接启动实例。")
+                               .arg(item.name);
+            emit statusChanged();
+        } else {
+            m_statusText = QStringLiteral("实例「%1」的版本组件已更新；其他实例与共享原版文件保持原样。")
+                               .arg(item.name);
+            emit statusChanged();
+            emit reportChanged();
+            emit diagnosticsChanged();
+        }
+        emit currentInstanceChanged();
+    } else {
+        m_statusText = QStringLiteral("实例「%1」的版本组件已更新；其他实例与共享原版文件保持原样。")
+                           .arg(item.isValid() ? item.name : id);
+        emit statusChanged();
+    }
+    emit launchAvailabilityChanged();
 }
 
 QVariantMap InstancesController::instanceDetails(const QString &id) const
@@ -2131,11 +2254,17 @@ void InstancesController::launchPreparationFinished()
         // 任何导致检查/准备结果不再成立的变化都不得启动进程。
         m_store.load();
         const auto fresh = m_store.instance(targetId);
+        // 组件方案在准备期间变化（版本目录、补丁、替换、LWJGL 或 OptiFine 等）时，
+        // 旧方案的检查/准备结果不再成立，不得启动进程。
+        const bool planChanged = fresh.isValid()
+            && !sameRuntimePlan(m_launchPlan, components::current(fresh));
+        // 组件变更也可能只改实例的 Java 字段：同样归入组件变化，提示重新启动。
+        const bool javaChanged = fresh.isValid()
+            && !sameJavaPath(launchJavaFor(fresh), checkJava);
         bool stillValid = fresh.isValid() && fresh.directory == checkDirectory
-            && fresh.versionDirectory == checkVersion;
+            && fresh.versionDirectory == checkVersion && !planChanged;
         if (stillValid) {
-            stillValid = effectiveChecksFor(fresh) == checkOptions
-                && sameJavaPath(launchJavaFor(fresh), checkJava);
+            stillValid = effectiveChecksFor(fresh) == checkOptions && !javaChanged;
         }
         // 检查/准备期间若玩家已改选其他实例：本次启动仍以 id 为目标，但结果不再改写当前实例的状态（避免串台）。
         const bool affectsNow = affects && launchTargetIsCurrent(fresh);
@@ -2146,7 +2275,9 @@ void InstancesController::launchPreparationFinished()
             m_launchTargetId.clear();
             const auto reason = !fresh.isValid()
                 ? QStringLiteral("目标实例已被删除，已取消启动；游戏没有启动。")
-                : QStringLiteral("实例设置或检查开关在启动准备期间发生变化，已取消启动；请重新启动。");
+                : (planChanged || javaChanged)
+                    ? QStringLiteral("实例组件在启动准备期间发生变化，已取消启动；请重新启动。")
+                    : QStringLiteral("实例设置或检查开关在启动准备期间发生变化，已取消启动；请重新启动。");
             failLaunchBeforeStart(QStringLiteral("已取消启动"), reason,
                                   QStringLiteral("请重新启动该实例。"),
                                   { QStringLiteral("原因：") + reason },
@@ -2200,6 +2331,24 @@ void InstancesController::launchPreparationFinished()
             emit currentInstanceChanged();
             emit diagnosticsChanged();
             emit statusChanged();
+        }
+    }
+    if (!direct) {
+        // 旧 launch() 以当前选择为目标：准备期间组件变化同样不能沿用旧方案启动。
+        m_store.load();
+        const auto fresh = m_store.instance(targetId);
+        if (!fresh.isValid() || !sameRuntimePlan(m_launchPlan, components::current(fresh))) {
+            if (m_runningInstanceId == targetId) m_runningInstanceId.clear();
+            m_launchDirect = false;
+            m_launchTargetId.clear();
+            const auto reason = !fresh.isValid()
+                ? QStringLiteral("目标实例已被删除，已取消启动；游戏没有启动。")
+                : QStringLiteral("实例组件在启动准备期间发生变化，已取消启动；请重新启动。");
+            failLaunchBeforeStart(QStringLiteral("已取消启动"), reason,
+                                  QStringLiteral("请重新启动该实例。"),
+                                  { QStringLiteral("原因：") + reason },
+                                  QStringLiteral("需要处理"), 2, affects);
+            return;
         }
     }
     // 成功：在拥有 QProcess 的线程异步启动；准备失败时通过 phaseChanged(Failed) 进入

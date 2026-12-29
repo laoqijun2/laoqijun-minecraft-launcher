@@ -2,6 +2,7 @@
 #include "appcontroller.h"
 #include "auth.h"
 #include "catalog.h"
+#include "componentmanager.h"
 #include "credentials.h"
 #include "diagnostics.h"
 #include "download.h"
@@ -375,6 +376,11 @@ int main(int argc, char **argv)
 
     // 新建窗口独占版本选择，不会改变主下载页的预览或复用已有实例。
     DownloadController creator(makeCatalogSetup(), makeInstallSetup());
+    // 版本组件安装器：独立于新建窗口与主下载页的下载控制器，只由 ComponentManager 驱动；
+    // 版本安装面板未打开时既不加载版本清单，也不发起任何网络请求。
+    DownloadController versionInstaller(makeCatalogSetup(), makeInstallSetup());
+    // 实例组件管理（进程内单个）：使用默认应用数据目录下的同一份实例索引；QML 上下文 versionManager。
+    ComponentManager versionManager;
     InstanceFiles instanceFiles;
     PackController packsController;
     packs::Setup packSetup;
@@ -387,24 +393,90 @@ int main(int argc, char **argv)
         packsController.setSetup(packSetup);
         creator.setCatalogSetup(packSetup.catalog);
         creator.setInstallSetup(packSetup.install);
+        versionInstaller.setCatalogSetup(packSetup.catalog);
+        versionInstaller.setInstallSetup(packSetup.install);
     };
     QObject::connect(&settingsController, &SettingsController::javaPathChanged, &creator, updatePackSetup);
+    QObject::connect(&settingsController, &SettingsController::javaPathChanged, &versionInstaller, updatePackSetup);
     packsController.setCreator([&creator] { return creator.install(); }, [&creator] { creator.cancel(); },
                                [&creator] { return creator.installError(); });
     packsController.setGuard([&]() -> QString {
         if (appController.quitting() || downloadsController.installing() || importController.importing()
-            || modsController.busy() || instancesController.gameRunning())
+            || modsController.busy() || instancesController.gameRunning() || versionManager.busy())
             return QStringLiteral("请等待当前任务或游戏结束后再创建实例。");
         return gameDirectory.installationError();
     });
     creator.setDirectoryCheck([&]() -> QString {
         if (downloadsController.installing()) return QStringLiteral("请等待下载页的安装完成。");
+        if (versionManager.busy()) return QStringLiteral("请等待版本组件安装完成。");
         return gameDirectory.installationError();
     });
     downloadsController.setDirectoryCheck([&]() -> QString {
         if (packsController.busy()) return QStringLiteral("请等待实例任务完成。");
+        if (versionManager.busy()) return QStringLiteral("请等待版本组件安装完成。");
         return gameDirectory.installationError();
     });
+
+    // ---- 实例组件管理接线（versionManager / versionInstaller）----
+    // 版本组件安装器与主下载页、新建窗口、导入/打包任务互斥；同一个游戏目录同时只允许一个安装写入者。
+    versionInstaller.setDirectoryCheck([&]() -> QString {
+        if (appController.quitting()) return QStringLiteral("启动器正在退出。");
+        if (downloadsController.installing()) return QStringLiteral("请等待下载页的安装完成。");
+        if (packsController.busy()) return QStringLiteral("请等待实例任务完成。");
+        if (creator.installing()) return QStringLiteral("请等待新建实例的安装完成。");
+        if (importController.importing()) return QStringLiteral("请等待导入任务完成。");
+        return gameDirectory.installationError();
+    });
+    versionManager.setInstaller(&versionInstaller);
+    // 跨窗口任务守卫：
+    //  - 正在启动准备或运行中的实例始终拒绝修改（先于 busy 自放行，组件任务的后续步骤也不例外）。
+    //  - versionManager 自己的安装/修复进行中会对同一实例再次调用守卫（应用安装结果、修复准备），
+    //    因此仅当目标实例 id 非空且命中 activeId 时放行；其他实例在组件任务进行中拒绝修改。
+    //  - 其它会写入游戏目录的安装/导入/新建任务以及目录迁移期间拒绝修改。
+    versionManager.setGuard([&](const QString &id) -> QString {
+        if (appController.quitting())
+            return QStringLiteral("启动器正在退出，暂时不能修改实例组件。");
+        if (id.size() > 0 && instancesController.runningInstanceId() == id)
+            return QStringLiteral("该实例正在启动准备或运行中，暂不能修改版本组件。");
+        if (versionManager.busy()) {
+            if (id.size() > 0 && versionManager.activeId() == id) return QString();
+            return QStringLiteral("另一个实例的组件安装或修复正在进行，请等待完成或先取消。");
+        }
+        if (downloadsController.installing() || packsController.busy() || creator.installing()
+            || importController.importing())
+            return QStringLiteral("请等待当前安装或导入任务完成后再修改实例组件。");
+        if (gameDirectory.installationError().size() > 0)
+            return gameDirectory.installationError();
+        return QString();
+    });
+    // 组件安装/修复占用该实例时，阻止该实例被启动或删除（不牵连同目录下的其他实例）。
+    instancesController.setComponentBusyCheck([&versionManager](const QString &id) {
+        return versionManager.busy()
+            && (versionManager.activeId().isEmpty() || versionManager.activeId() == id);
+    });
+    // 终态（成功变更、回滚、安装失败/取消后）只原位刷新该实例：不改变当前选中实例，
+    // 也不复用 onVersionInstalled（那会改选择或新建实例）；模组页同步受管 OptiFine 模组变化。
+    QObject::connect(&versionManager, &ComponentManager::changed, &instancesController,
+                     &InstancesController::componentsChanged);
+    QObject::connect(&versionManager, &ComponentManager::changed, &modsController, [&modsController] {
+        modsController.refresh();
+    });
+    // 在途组件安装登记为可取消任务：关闭确认/退出时取消安装器（断点与已完成内容保留），完成后自动注销。
+    QString versionTask;
+    QObject::connect(&versionManager, &ComponentManager::busyChanged, &appController, [&] {
+        if (versionManager.busy()) {
+            const QString label = versionManager.status().isEmpty()
+                ? QStringLiteral("版本组件安装") : versionManager.status();
+            versionTask = appController.registerCancelable(QStringLiteral("install"), label,
+                                                           [&versionManager] { versionManager.cancel(); });
+        } else {
+            appController.removeCancelable(versionTask);
+            versionTask.clear();
+        }
+    });
+    // 组件任务开始/结束会改变实例能否启动（canLaunch 取决于组件占用检查）：通知实例页重新计算启动可用性。
+    QObject::connect(&versionManager, &ComponentManager::busyChanged, &instancesController,
+                     [&instancesController] { emit instancesController.launchAvailabilityChanged(); });
     QObject::connect(&creator, &DownloadController::installFinished, &packsController, [&](bool ok) {
         packsController.finishCreation(creator.lastInstallResult(), ok ? QString() : creator.installError());
     });
@@ -427,14 +499,16 @@ int main(int argc, char **argv)
 
     // 游戏目录与检查路径分离。切换时不允许有仍会写入旧位置的任务。
     gameDirectory.setBusyCheck([&] {
-        return appController.quitting() || appController.hasActiveTasks()
+        return appController.quitting() || versionManager.busy() || appController.hasActiveTasks()
             || !instancesController.canCheck() || instancesController.versionsRefreshing()
             || importController.importing() || modsController.busy()
             || downloadsController.installing() || downloadsController.catalogLoading()
             || downloadsController.previewLoading() || downloadsController.loadersLoading()
             || downloadsController.optiFineLoading() || packsController.busy() || creator.installing()
             || creator.catalogLoading() || creator.previewLoading() || creator.loadersLoading()
-            || creator.optiFineLoading();
+            || creator.optiFineLoading() || versionInstaller.installing()
+            || versionInstaller.catalogLoading() || versionInstaller.previewLoading()
+            || versionInstaller.loadersLoading() || versionInstaller.optiFineLoading();
     });
     QObject::connect(&gameDirectory, &GameDirectoryController::directoryChanged,
                      &appController, [&] {
@@ -518,6 +592,7 @@ int main(int argc, char **argv)
         applyDownloadProfile(tuning.profile, &options);
         downloadsController.setDownloadOptions(options);
         creator.setDownloadOptions(options);
+        versionInstaller.setDownloadOptions(options);
         packSetup.options = options;
         updatePackSetup();
     };
@@ -556,6 +631,9 @@ int main(int argc, char **argv)
     qmlEngine->rootContext()->setContextProperty("app", &appController);
     qmlEngine->rootContext()->setContextProperty("downloads", &downloadsController);
     qmlEngine->rootContext()->setContextProperty("creator", &creator);
+    // 版本组件管理：全局唯一 ComponentManager 与独立安装器（InstanceVersionPane 打开安装面板时按需使用）。
+    qmlEngine->rootContext()->setContextProperty("versionManager", &versionManager);
+    qmlEngine->rootContext()->setContextProperty("versionInstaller", &versionInstaller);
     qmlEngine->rootContext()->setContextProperty("packs", &packsController);
     qmlEngine->rootContext()->setContextProperty("instanceFiles", &instanceFiles);
     qmlEngine->rootContext()->setContextProperty("gameDirectory", &gameDirectory);
@@ -784,6 +862,9 @@ int main(int argc, char **argv)
         // 否则 QThreadPool 析构会无限等待仍在运行的任务。无法排空时 flush 后强制退出。
         packsController.cancel();
         creator.cancelLoad();
+        // 组件安装取消并保留断点；独立安装器的版本清单取数一起中止。
+        versionManager.cancel();
+        versionInstaller.cancelLoad();
         cancelActiveCatalogFetch();
         if (g_onboardingAuth) g_onboardingAuth->cancel();
         // 实例/启动控制器与账号控制器各自持有受管线程池与在途登录/检查：先取消再有界等待。

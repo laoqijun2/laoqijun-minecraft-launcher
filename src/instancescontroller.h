@@ -2,6 +2,7 @@
 
 #include "catalog.h"
 #include "checksettings.h"
+#include "componentstate.h"
 #include "instances.h"
 #include "java.h"
 #include "launch.h"
@@ -195,6 +196,9 @@ public:
     void setCancelableRegistry(CancelableRegistrar registrar, CancelableRemover remover);
     void setAutoCheckOnRestore(bool enabled) { m_autoCheckOnRestore = enabled; }
     void setJavaRoot(const QString &javaRoot) { m_javaRoot = javaRoot; }
+    // 组件、安装或目录切换等占用实例的任务检查：返回 true 时该实例暂不能启动或删除。
+    // 由集成层（main.cpp）注入；不注入时视为没有占用。
+    void setComponentBusyCheck(std::function<bool(const QString &)> check);
 
     // ---- 属性读取 ----
     InstancesModel *model() { return &m_model; }
@@ -310,6 +314,10 @@ public slots:
     Q_INVOKABLE bool updateInstance(const QString &id, const QVariantMap &values);
     // 按 id 直接启动：不依赖首页手动检查，启动时按有效检查设置核对后再准备启动。
     Q_INVOKABLE bool launchInstance(const QString &id);
+    // 实例版本组件变更后原位刷新：重新读取索引，保持当前已选实例与选择状态，
+    // 不切换选择。当前实例的版本目录/Java 变化使旧检查报告失效时清除它；
+    // 正在准备启动的实例若组件变化，准备结果在完成时复核并被取消。
+    Q_INVOKABLE void componentsChanged(const QString &id);
     // 停止正在启动准备或运行的实例；id 必须与 runningInstanceId 一致。
     Q_INVOKABLE bool stopInstance(const QString &id);
     // 重新读取全局检查开关，并让失效的检查报告/启动准备立即作废（切换后立即生效）。
@@ -347,6 +355,7 @@ private:
     void showPhase(LaunchPhase phase, const QString &detail);
     void versionRefreshFinished();
     bool ensureInstance(QString *error);
+    bool componentBusyFor(const QString &id) const;
     bool blockLaunchForInstanceJava(const GameInstance &chosen, const EffectiveChecks &checks);
     bool resolveIdentity(LaunchIdentity *identity, QString *playerName);
     // 有效检查开关与启动用 Java（指定 > 上次使用的可用运行时 > 当前 Java 字段/自动检测）。
@@ -405,6 +414,7 @@ private:
     std::function<void(WindowIntent)> m_windowIntentHandler;
     std::function<void(const QString &)> m_clipboardHandler;
     std::function<bool(const QString &)> m_openFolderHandler;
+    std::function<bool(const QString &)> m_componentBusyCheck;
     CancelableRegistrar m_cancelableRegistrar;
     CancelableRemover m_cancelableRemover;
     QHash<QString, QString> m_taskIds;
@@ -474,6 +484,9 @@ private:
     bool m_launchAffectsSelection = true;
     // 正在启动准备或运行的实例 id（runningInstanceId 属性）；一次至多一个。
     QString m_runningInstanceId;
+    // 本次启动准备开始时固定的版本组件方案；准备完成时与索引中的最新方案比对，
+    // 组件在准备期间变化则不得沿用旧方案启动。
+    components::Plan m_launchPlan;
 
     LaunchIdentity m_identity;
     QString m_latestRelease;

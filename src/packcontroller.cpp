@@ -31,11 +31,16 @@ QVariantList rows(const QList<packs::Selection> &items)
         const auto &f = entry.file;
         const auto title = !f.title.isEmpty() ? f.title : !f.path.isEmpty() ? f.path
             : QStringLiteral("%1 · %2 / %3").arg(f.platform, f.projectId, f.versionId);
-        result.append(QVariantMap{{"index", int(result.size())}, {"path", f.path}, {"title", title},
+        QVariantMap row{{"index", int(result.size())}, {"path", f.path}, {"title", title},
             {"platform", f.platform}, {"projectId", f.projectId}, {"versionId", f.versionId},
             {"required", f.required}, {"selected", entry.selected}, {"local", !f.source.isEmpty()},
             {"isMod", entry.isMod}, {"missing", !entry.error.isEmpty()}, {"error", entry.error},
-            {"replacement", entry.replacement}, {"size", f.size}});
+            {"replacement", entry.replacement}, {"size", f.size},
+            // 导出树字段（导入预览按缺省值保持扁平兼容）：精确相对路径、层级、目录、半选、模式、补丁行。
+            {"depth", entry.depth}, {"isDir", entry.isDir}, {"partial", entry.partial},
+            {"mode", entry.mode}, {"isPatch", entry.isPatch}, {"componentKind", f.componentKind},
+            {"sha256", f.sha256}};
+        result.append(row);
     }
     return result;
 }
@@ -66,7 +71,11 @@ QVariantList PackController::exportItems() const { return rows(output.entries); 
 QVariantMap PackController::exportInfo() const
 {
     auto info = describe(output.manifest);
-    if (!info.isEmpty()) info.insert("instanceId", exportId);
+    if (!info.isEmpty()) {
+        info.insert("instanceId", exportId);
+        // 组件方案的只读副本（game.txt 的 components= 单行 JSON），供界面展示已有组件。
+        info.insert("componentPlan", output.manifest.componentPlan);
+    }
     return info;
 }
 
@@ -315,6 +324,8 @@ bool PackController::importPack(const QString &name, const QString &group, const
             request.group = group.trimmed();
             request.icon = icon.trimmed().isEmpty() ? source.manifest.icon : icon.trimmed();
             InstanceStore store;
+            // 导入准备阶段得到的组件方案（补丁/替换/OptiFine/LWJGL）随创建请求写入实例索引。
+            request.components = r.prepared.components;
             item = packs::commit(store, request, r.prepared, &r.error);
         }
         if (item.isValid()) source = {};
@@ -359,10 +370,282 @@ bool PackController::exportValid()
     return true;
 }
 
+namespace {
+
+// ---- 导出树控制器辅助：目录递归、三态汇总与「模组减法」 ----
+// 约定：selected=true 表示随包；未选中的 mods/ 下启用 .jar（含嵌套）默认 manifest，
+// 其余日录/文件为 exclude；显式排除用 mode=exclude 与 manifest 区分。
+// mods 子树是「减法」区域：整目录随包只包含启用的 .jar，.disabled 与其他文件仍不导出；
+// 目录状态也只由其中的 .jar 决定，这样勾选 mods 目录时显示为「整个目录随包」而不是半选。
+
+bool exportUnderDir(const QString &path, const QString &dir)
+{
+    return path.startsWith(dir + QLatin1Char('/'));
+}
+
+bool exportModsArea(const QString &path)
+{
+    return path == QLatin1String("mods") || path.startsWith(QLatin1String("mods/"));
+}
+
+bool exportDirIsLeaf(const QList<packs::Selection> &entries, int index)
+{
+    return index + 1 >= entries.size()
+        || !exportUnderDir(entries.at(index + 1).file.path, entries.at(index).file.path);
+}
+
+void setExportFileMode(packs::Selection &entry, const QString &mode)
+{
+    if (entry.isPatch) {
+        entry.selected = mode == QLatin1String("bundle");
+        entry.mode = entry.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+        return;
+    }
+    if (mode == QLatin1String("bundle")) {
+        entry.selected = true;
+        entry.mode = QStringLiteral("bundle");
+    } else if (mode == QLatin1String("manifest") && entry.isMod) {
+        entry.selected = false;
+        entry.mode = QStringLiteral("manifest");
+    } else {
+        entry.selected = false;
+        entry.mode = QStringLiteral("exclude");
+    }
+}
+
+void recomputeExportDir(QList<packs::Selection> &entries, int index)
+{
+    auto &dir = entries[index];
+    const QString base = dir.file.path;
+    if (exportDirIsLeaf(entries, index)) {
+        dir.partial = false;
+        dir.mode = dir.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+        return;
+    }
+    if (exportModsArea(base)) {
+        bool any = false, all = true, anyBundle = false, anyManifest = false;
+        for (int i = index + 1; i < entries.size(); ++i) {
+            const auto &e = entries.at(i);
+            if (!exportUnderDir(e.file.path, base)) break;
+            if (e.isDir || e.isPatch || !e.isMod) continue;
+            any = true;
+            const bool bundle = e.selected || e.mode == QLatin1String("bundle");
+            all = all && bundle;
+            anyBundle = anyBundle || bundle;
+            anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+        }
+        dir.selected = any && all;
+        dir.partial = any && anyBundle && !dir.selected;
+        dir.mode = dir.selected ? QStringLiteral("bundle")
+            : ((dir.partial || anyManifest) ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+        return;
+    }
+    bool all = true, any = false, anyManifest = false;
+    for (int i = index + 1; i < entries.size(); ++i) {
+        const auto &e = entries.at(i);
+        if (!exportUnderDir(e.file.path, base)) break;
+        bool bundle = false;
+        if (e.isDir) {
+            // 子目录先于父目录汇总；半选的子目录不算全部随包。
+            bundle = e.selected && !e.partial;
+            if (e.selected || e.partial) any = true;
+            anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+        } else {
+            bundle = e.selected || e.mode == QLatin1String("bundle");
+            any = any || bundle;
+            anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+        }
+        all = all && bundle;
+    }
+    dir.selected = all;
+    dir.partial = any && !dir.selected;
+    dir.mode = dir.selected ? QStringLiteral("bundle")
+        : ((dir.partial || anyManifest) ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+}
+
+// 变更某行后刷新子树内目录（先深后浅）与祖先目录。
+void refreshExportDirs(QList<packs::Selection> &entries, int index)
+{
+    const QString path = entries.at(index).file.path;
+    if (entries.at(index).isDir) {
+        for (int i = int(entries.size()) - 1; i > index; --i)
+            if (entries.at(i).isDir && exportUnderDir(entries.at(i).file.path, path))
+                recomputeExportDir(entries, i);
+        recomputeExportDir(entries, index);
+    }
+    for (int i = index - 1; i >= 0; --i)
+        if (entries.at(i).isDir && exportUnderDir(path, entries.at(i).file.path))
+            recomputeExportDir(entries, i);
+}
+
+// 对目录（或单行）应用 bundle / manifest / exclude。
+void applyExportMode(QList<packs::Selection> &entries, int index, const QString &target)
+{
+    auto &root = entries[index];
+    if (root.isPatch || !root.isDir) {
+        setExportFileMode(root, target);
+        refreshExportDirs(entries, index);
+        return;
+    }
+    const QString base = root.file.path;
+    if (exportDirIsLeaf(entries, index)) {
+        root.selected = target == QLatin1String("bundle");
+        root.partial = false;
+        root.mode = root.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+        refreshExportDirs(entries, index);
+        return;
+    }
+    for (int i = index + 1; i < entries.size(); ++i) {
+        auto &e = entries[i];
+        if (!exportUnderDir(e.file.path, base)) break;
+        if (e.isDir) continue;
+        if (target == QLatin1String("bundle")) {
+            // mods 减法：整目录随包只包含启用的 .jar；.disabled 与其他文件仍不导出。
+            if (exportModsArea(e.file.path) && !e.isMod) {
+                e.selected = false;
+                e.mode = QStringLiteral("exclude");
+            } else {
+                setExportFileMode(e, target);
+            }
+        } else if (target == QLatin1String("manifest")) {
+            setExportFileMode(e, target);
+        } else {
+            setExportFileMode(e, QStringLiteral("exclude"));
+        }
+    }
+    for (int i = index + 1; i < entries.size(); ++i) {
+        auto &e = entries[i];
+        if (!exportUnderDir(e.file.path, base)) break;
+        if (!e.isDir || !exportDirIsLeaf(entries, i)) continue;
+        e.selected = target == QLatin1String("bundle") && !exportModsArea(e.file.path);
+        e.partial = false;
+        e.mode = e.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+    }
+    refreshExportDirs(entries, index);
+}
+
+bool exportAncestorsSafe(const QString &root, const QString &relative)
+{
+    QString current = root;
+    const auto parts = relative.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (int i = 0; i + 1 < parts.size(); ++i) {
+        current += QLatin1Char('/') + parts.at(i);
+        const QFileInfo info(current);
+        if (info.isSymLink() || !info.isDir()) return false;
+    }
+    return true;
+}
+
+} // namespace
+
 void PackController::selectExport(int index, bool enabled)
 {
-    if (working || !validIndex(output, index) || output.entries.at(index).selected == enabled) return;
-    output.entries[index].selected = enabled;
+    if (working || !validIndex(output, index)) return;
+    auto &entry = output.entries[index];
+    if (entry.isPatch) {
+        if (entry.selected == enabled) return;
+        setExportFileMode(entry, enabled ? QStringLiteral("bundle") : QStringLiteral("exclude"));
+        scheduleExportChanged();
+        return;
+    }
+    if (entry.isDir) {
+        if (enabled) {
+            if (entry.selected && !entry.partial) return;
+            applyExportMode(output.entries, index, QStringLiteral("bundle"));
+        } else {
+            if (!entry.selected && !entry.partial) return;
+            if (exportDirIsLeaf(output.entries, index)) {
+                entry.selected = false;
+                entry.partial = false;
+                entry.mode = QStringLiteral("exclude");
+            } else {
+                // 解除勾选：已随包的启用 .jar 恢复「仅写清单」，普通文件不导出；显式排除保持排除。
+                const QString base = entry.file.path;
+                for (int i = index + 1; i < output.entries.size(); ++i) {
+                    auto &e = output.entries[i];
+                    if (!exportUnderDir(e.file.path, base)) break;
+                    if (e.isDir || e.isPatch) continue;
+                    if (e.selected || e.mode == QLatin1String("bundle"))
+                        setExportFileMode(e, e.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+                }
+                for (int i = index + 1; i < output.entries.size(); ++i) {
+                    auto &e = output.entries[i];
+                    if (!exportUnderDir(e.file.path, base)) break;
+                    if (e.isDir && exportDirIsLeaf(output.entries, i) && e.selected) {
+                        e.selected = false;
+                        e.partial = false;
+                        e.mode = QStringLiteral("exclude");
+                    }
+                }
+                refreshExportDirs(output.entries, index);
+            }
+        }
+        scheduleExportChanged();
+        return;
+    }
+    if (enabled) {
+        if (entry.selected || entry.mode == QLatin1String("bundle")) return;
+        setExportFileMode(entry, QStringLiteral("bundle"));
+    } else {
+        if (!entry.selected && entry.mode != QLatin1String("bundle")) return;
+        setExportFileMode(entry, entry.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+    }
+    refreshExportDirs(output.entries, index);
+    scheduleExportChanged();
+}
+
+void PackController::setExportMode(int index, const QString &mode)
+{
+    if (working || !validIndex(output, index)) return;
+    const QString target = mode.trimmed().toLower();
+    if (target != QLatin1String("bundle") && target != QLatin1String("manifest")
+        && target != QLatin1String("exclude")) return;
+    const auto before = output.entries[index].selected;
+    const auto beforeMode = output.entries[index].mode;
+    applyExportMode(output.entries, index, target);
+    if (output.entries.at(index).selected != before || output.entries.at(index).mode != beforeMode
+        || output.entries.at(index).isDir)
+        scheduleExportChanged();
+}
+
+void PackController::selectAllExport(bool enabled)
+{
+    if (working) return;
+    for (int i = 0; i < output.entries.size(); ++i) {
+        auto &e = output.entries[i];
+        if (e.isDir) continue;
+        if (e.isPatch) {
+            // 补丁需作者逐项确认可分发，全选不会自动打包；全不选时取消。
+            if (!enabled) {
+                e.selected = false;
+                e.mode = QStringLiteral("exclude");
+            }
+            continue;
+        }
+        const bool underMods = e.file.path.startsWith(QLatin1String("mods/"));
+        if (enabled) {
+            if (underMods && !e.isMod) continue; // 模组减法：.disabled 与其他文件不随全选打包
+            setExportFileMode(e, QStringLiteral("bundle"));
+        } else if (e.selected || e.mode == QLatin1String("bundle")) {
+            setExportFileMode(e, e.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+        }
+    }
+    for (int i = 0; i < output.entries.size(); ++i) {
+        auto &e = output.entries[i];
+        if (!e.isDir || !exportDirIsLeaf(output.entries, i)) continue;
+        if (enabled) {
+            if (exportModsArea(e.file.path)) continue; // mods 子树中的空目录不随全选打包
+            e.selected = true;
+            e.partial = false;
+            e.mode = QStringLiteral("bundle");
+        } else if (e.selected) {
+            e.selected = false;
+            e.partial = false;
+            e.mode = QStringLiteral("exclude");
+        }
+    }
+    for (int i = int(output.entries.size()) - 1; i >= 0; --i)
+        if (output.entries.at(i).isDir) recomputeExportDir(output.entries, i);
     scheduleExportChanged();
 }
 
@@ -378,6 +661,7 @@ void PackController::setModIds(int index, const QString &platform, const QString
     f.alternateProjectId.clear();
     f.alternatePlatform.clear();
     f.alternateVersionId.clear();
+    output.entries[index].error.clear();
     emit exportChanged();
 }
 
@@ -390,20 +674,25 @@ bool PackController::identifyMods()
         int matched = 0, unknown = 0;
         for (int i = 0; i < r.data.entries.size() && !ctx.cancelled(); ++i) {
             auto &row = r.data.entries[i];
-            if (!row.isMod || row.selected || (!row.file.projectId.isEmpty() && !row.file.versionId.isEmpty())) continue;
+            // 识别只对「仅写清单」的模组启用：随包、排除、普通文件与补丁都不参与。
+            if (!row.isMod || row.isDir || row.isPatch || row.mode != QLatin1String("manifest")) continue;
+            if (!row.file.projectId.isEmpty() && !row.file.versionId.isEmpty()) continue;
             const auto path = data.root + "/" + row.file.path;
             if (ctx.progress) ctx.progress(QStringLiteral("识别 %1").arg(row.file.path), i, r.data.entries.size());
             packs::File identified = row.file;
-            if (!QFileInfo(data.root + "/mods").isSymLink() && !QFileInfo(path).isSymLink()
+            if (exportAncestorsSafe(data.root, row.file.path) && !QFileInfo(path).isSymLink()
                 && packs::identify(path, &identified, ctx, &row.error)) {
                 identified.path = row.file.path;
+                identified.title = row.file.title;
+                identified.source.clear();
+                identified.componentKind.clear();
                 row.file = identified;
                 ++matched;
             } else {
                 ++unknown;
             }
         }
-        r.status = QStringLiteral("已识别 %1 个，%2 个需手填 ID 或勾选随包保存。").arg(matched).arg(unknown);
+        r.status = QStringLiteral("已识别 %1 个，%2 个需手填 ID、改为随包或明确排除。").arg(matched).arg(unknown);
         return r;
     }, [this](Result &r) {
         output = std::move(r.data);

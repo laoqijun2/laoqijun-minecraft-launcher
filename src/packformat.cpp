@@ -1,4 +1,5 @@
 #include "packtypes.h"
+#include "packarchive.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -625,7 +626,8 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
         return false;
     QList<QPair<QString, QString>> fields;
     if (!parseLqjFields(raw, QStringLiteral("game.txt"), &fields, error)) return false;
-    warnUnknownFields(fields, {QStringLiteral("minecraft"), QStringLiteral("loader"), QStringLiteral("loaderVersion")},
+    warnUnknownFields(fields, {QStringLiteral("minecraft"), QStringLiteral("loader"), QStringLiteral("loaderVersion"),
+                               QStringLiteral("components")},
                       QStringLiteral("game.txt"), &manifest->warnings);
     bool found = false;
     const QString minecraft = lqjField(fields, QStringLiteral("minecraft"), &found);
@@ -651,6 +653,19 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
             return false;
         }
         if (!setLoaderField(manifest, key, loaderVersionRaw, QStringLiteral("game.txt"), error)) return false;
+    }
+
+    // components：组件计划（可选）。旧包没有这一行；存在时必须是紧凑单行 JSON 对象。
+    bool hasComponents = false;
+    const QString componentsRaw = lqjField(fields, QStringLiteral("components"), &hasComponents);
+    if (hasComponents && !componentsRaw.trimmed().isEmpty()) {
+        QString normalized;
+        QString planError;
+        if (!normalizeComponentPlan(componentsRaw, manifest->minecraft, &normalized, &planError)) {
+            setError(error, QStringLiteral("game.txt 的 components 组件声明无效：%1").arg(planError));
+            return false;
+        }
+        manifest->componentPlan = normalized;
     }
 
     // name.txt
@@ -746,6 +761,112 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     QMap<QString, File> localMap;
     if (!probeDir(c, QStringLiteral("data"), &exists, error)) return false;
     if (exists && !collectOverrideDir(c, QStringLiteral("data"), QString(), false, &localMap, error)) return false;
+
+    // data/.lqj-patches 是随包补丁的保留区：只允许由 components 声明、且 SHA256 与文件名一致的
+    // <hash>.jar；其余 data/ 文件必须符合普通导出过滤（内部、账号、凭据、日志、原版核心、
+    // OptiFine 二进制等不可混入；config/optifine、resourcepacks/<包>/optifine 等合法配置与
+    // 资源、普通模组可以导入）。保留区内的条目不会作为普通游戏文件导入。
+    // 组件声明里已经写明的替换 JAR 不可随包：data/ 中与替换 JAR 内容相同（SHA256 一致、文件名
+    // 不同）的文件同样是在分发替换 JAR，拒绝导入。
+    QString replacementHash;
+    if (!manifest->componentPlan.isEmpty()) {
+        const QJsonObject planObject = QJsonDocument::fromJson(manifest->componentPlan.toUtf8()).object();
+        replacementHash = planObject.value(QStringLiteral("replacement")).toObject()
+                              .value(QStringLiteral("hash")).toString();
+    }
+    QMap<QString, File> reservedPatches; // 小写 SHA256 -> 随包补丁记录
+    for (auto it = localMap.begin(); it != localMap.end();) {
+        const QString &dataPath = it.value().path;
+        const QString first = dataPath.section(QLatin1Char('/'), 0, 0);
+        if (first.compare(QStringLiteral(".lqj-patches"), Qt::CaseInsensitive) == 0) {
+            if (first != QStringLiteral(".lqj-patches")) {
+                setError(error, QStringLiteral("整合包保留区名称必须为 .lqj-patches：%1").arg(dataPath));
+                return false;
+            }
+            it = localMap.erase(it);
+            continue;
+        }
+        if (!exportablePathFor(dataPath, manifest->minecraft)) {
+            setError(error, QStringLiteral("整合包中的文件不允许导入或随包：%1").arg(dataPath));
+            return false;
+        }
+        if (!replacementHash.isEmpty()) {
+            QFile candidate(c.abs(QStringLiteral("data/") + dataPath));
+            QCryptographicHash hashOf(QCryptographicHash::Sha256);
+            if (candidate.open(QIODevice::ReadOnly) && hashOf.addData(&candidate)
+                && QString::fromLatin1(hashOf.result().toHex()) == replacementHash) {
+                setError(error, QStringLiteral("整合包不能随包分发已声明的替换 JAR（同内容文件）：%1").arg(dataPath));
+                return false;
+            }
+        }
+        ++it;
+    }
+    bool reservedPresent = false;
+    if (!probeDir(c, QStringLiteral("data/.lqj-patches"), &reservedPresent, error)) return false;
+    if (reservedPresent) {
+        const QDir reservedDir(c.abs(QStringLiteral("data/.lqj-patches")));
+        const QFileInfoList entries = reservedDir.entryInfoList(
+            QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QFileInfo &entry : entries) {
+            const QString name = entry.fileName();
+            if (entry.isSymLink() || !entry.isFile()) {
+                setError(error, QStringLiteral("随包补丁保留区只能包含普通补丁文件：%1").arg(name));
+                return false;
+            }
+            static const QRegularExpression patchFilePattern(QStringLiteral("^[0-9a-f]{64}\\.jar$"));
+            if (!patchFilePattern.match(name).hasMatch()) {
+                setError(error, QStringLiteral("随包补丁文件名必须为小写 SHA256 加 .jar：%1").arg(name));
+                return false;
+            }
+            const QString hash = name.left(64);
+            const QFileInfo info(entry.absoluteFilePath());
+            if (info.size() <= 0 || info.size() > kMaxItemBytes) {
+                setError(error, QStringLiteral("随包补丁文件大小无效：%1").arg(name));
+                return false;
+            }
+            QFile patchFile(entry.absoluteFilePath());
+            QCryptographicHash hashOf(QCryptographicHash::Sha256);
+            if (!patchFile.open(QIODevice::ReadOnly) || !hashOf.addData(&patchFile)) {
+                setError(error, QStringLiteral("无法读取随包补丁：%1").arg(name));
+                return false;
+            }
+            if (QString::fromLatin1(hashOf.result().toHex()) != hash) {
+                setError(error, QStringLiteral("随包补丁 SHA256 校验失败：%1").arg(name));
+                return false;
+            }
+            File file;
+            file.path = QStringLiteral(".lqj-patches/") + name;
+            file.source = c.basePrefix + QStringLiteral("data/.lqj-patches/") + name;
+            file.sha256 = hash;
+            file.size = info.size();
+            file.required = true;
+            file.componentKind = QStringLiteral("patch");
+            reservedPatches.insert(hash, file);
+        }
+    }
+
+    // 随包补丁的声明与保留区文件必须一一对应：缺文件或缺少声明都拒绝，避免漏装或夹带。
+    if (!manifest->componentPlan.isEmpty()) {
+        const QJsonObject planObject = QJsonDocument::fromJson(manifest->componentPlan.toUtf8()).object();
+        const QJsonArray patches = planObject.value(QStringLiteral("patches")).toArray();
+        for (const QJsonValue &value : patches) {
+            const QJsonObject patch = value.toObject();
+            if (!patch.value(QStringLiteral("bundled")).toBool(false)) continue;
+            const QString hash = patch.value(QStringLiteral("hash")).toString();
+            const QString name = patch.value(QStringLiteral("name")).toString();
+            auto it = reservedPatches.find(hash);
+            if (it == reservedPatches.end()) {
+                setError(error, QStringLiteral("随包补丁缺少 data/.lqj-patches/%1.jar：%2").arg(hash, name));
+                return false;
+            }
+            localMap.insert(normKey(it.value().path), it.value());
+            reservedPatches.erase(it);
+        }
+    }
+    if (!reservedPatches.isEmpty()) {
+        setError(error, QStringLiteral("随包补丁缺少有效声明：%1").arg(reservedPatches.first().path));
+        return false;
+    }
 
     // 导出时 data/ 会跳过远程模组路径，以 mods.txt 为准；手制包同时出现时同样以清单为准。
     for (auto it = remoteMap.cbegin(); it != remoteMap.cend(); ++it) {

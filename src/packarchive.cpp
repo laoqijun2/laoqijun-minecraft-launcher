@@ -3,12 +3,17 @@
 #include <archive.h>
 #include <archive_entry.h>
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QJsonParseError>
+#include <QJsonValue>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStringList>
@@ -28,6 +33,9 @@ constexpr int kMaxSegmentBytes = 255;
 constexpr int kMaxWalkDepth = 128;
 constexpr int kMaxExportEntries = 100000;
 constexpr int kChunkSize = 256 * 1024;
+constexpr qint64 kMaxPatchBytes = 1LL * 1024 * 1024 * 1024;
+constexpr int kMaxComponentPlanBytes = 256 * 1024;
+constexpr int kMaxComponentPatches = 512;
 
 void setError(QString *error, const QString &text)
 {
@@ -177,6 +185,7 @@ const SensitiveSets &sensitiveSets()
             QStringLiteral("credentials"),
             QStringLiteral("tokens"),
             QStringLiteral(".credentials"),
+            QStringLiteral(".lqj-patches"),
         };
         return s;
     }();
@@ -199,6 +208,172 @@ bool isSensitiveDir(const QString &nameLower)
 bool isSensitiveTopLevel(const QString &nameLower)
 {
     return isSensitiveFile(nameLower) || isSensitiveDir(nameLower);
+}
+
+// 游戏本体的共享位置（原版核心、依赖库、资源）不能作为普通文件随包，和 parse() 的 usableTarget 一致。
+bool isReservedTopLevel(const QString &nameLower)
+{
+    return nameLower == QStringLiteral("versions") || nameLower == QStringLiteral("libraries")
+        || nameLower == QStringLiteral("assets");
+}
+
+// OptiFine 二进制（小写文件名）：安装包 OptiFine_<版本>_<构建>.jar、Forge/NeoForge 组合的受管模组
+// OptiFine-<版本>_<构建>.jar，以及把同一文件改名成 *.jar.disabled（组件管理器禁用受管模组的方式）。
+// 只有带 .jar 的名字（或去掉 .jar 后仍带 OptiFine 版本形态的 .disabled 改名）才算二进制；
+// config/optifine、resourcepacks/<包>/optifine 这类配置与资源目录、普通模组不会被误伤。
+bool isOptiFineName(const QString &nameLower)
+{
+    if (!nameLower.contains(QStringLiteral("optifine"))) return false;
+    if (nameLower.contains(QStringLiteral(".jar"))) return true;
+    QString base = nameLower;
+    while (base.endsWith(QStringLiteral(".disabled"))) base.chop(9);
+    if (base == nameLower) return false;
+    if (base.contains(QStringLiteral(".jar"))) return true;
+    if (base == QStringLiteral("optifine")) return true;
+    static const QRegularExpression versioned(QStringLiteral("^(preview_)?optifine[-_]\\d"));
+    return versioned.match(base).hasMatch();
+}
+
+// 原版核心/服务端 JAR 的典型文件名（小写）：minecraft.jar、client.jar 等固定名称，
+// 以及 1.20.1.jar、1.20.1-client.jar、minecraft-1.20.1.jar、23w45a.jar 这类版本 JAR。
+// minecraftLower 非空时，再按当前游戏版本拦下对应的客户端/服务端 JAR。改名成 *.disabled 同样拦截。
+bool isVanillaCoreName(const QString &nameLower, const QString &minecraftLower)
+{
+    QString base = nameLower;
+    while (base.endsWith(QStringLiteral(".disabled"))) base.chop(9);
+    static const QSet<QString> fixed = {
+        QStringLiteral("minecraft.jar"), QStringLiteral("client.jar"), QStringLiteral("vanilla.jar"),
+        QStringLiteral("minecraft-client.jar"), QStringLiteral("client-minecraft.jar"),
+        QStringLiteral("server.jar"), QStringLiteral("minecraft-server.jar"),
+        QStringLiteral("minecraft_client.jar"), QStringLiteral("minecraft_server.jar"),
+        QStringLiteral("client_minecraft.jar"),
+    };
+    if (fixed.contains(base)) return true;
+    static const QRegularExpression versionJar(QStringLiteral(
+        "^(?:(?:minecraft|client|server|vanilla)(?:[-_](?:minecraft|client|server))?[-_])?"
+        "(?:\\d+(?:\\.\\d+){1,3}|\\d{2}w\\d{2}[a-z])"
+        "(?:[-_][a-z0-9._-]+)?\\.jar$"));
+    if (versionJar.match(base).hasMatch()) return true;
+    const QString mc = minecraftLower.trimmed();
+    if (!mc.isEmpty()) {
+        for (const QString &suffix : {QStringLiteral(".jar"), QStringLiteral("-client.jar"),
+                                      QStringLiteral("_client.jar"), QStringLiteral("-server.jar"),
+                                      QStringLiteral("_server.jar"), QStringLiteral("-minecraft.jar"),
+                                      QStringLiteral("_minecraft.jar")}) {
+            if (base == mc + suffix) return true;
+        }
+        for (const QString &prefix : {QStringLiteral("minecraft-"), QStringLiteral("minecraft_"),
+                                      QStringLiteral("client-"), QStringLiteral("client_"),
+                                      QStringLiteral("vanilla-"), QStringLiteral("vanilla_"),
+                                      QStringLiteral("server-"), QStringLiteral("server_")}) {
+            if (base == prefix + mc + QStringLiteral(".jar")
+                || base == prefix + mc + QStringLiteral("-client.jar"))
+                return true;
+        }
+    }
+    return false;
+}
+
+// 随包补丁的来源文件名：敏感文件、OptiFine 二进制和探针都不能作为补丁来源。
+bool isForbiddenPatchSourceName(const QString &nameLower)
+{
+    return isSensitiveTopLevel(nameLower) || isOptiFineName(nameLower)
+        || nameLower.contains(QStringLiteral("probe"));
+}
+
+bool validComponentHash(const QString &value)
+{
+    if (value.size() != 64) return false;
+    for (const QChar ch : value) {
+        const ushort u = ch.unicode();
+        if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f'))) return false;
+    }
+    return true;
+}
+
+// lwjgl / optiFine 的组件值：只允许版本或标识令牌，不能是 URL、绝对路径、命令或 Java 参数。
+bool validComponentToken(const QString &value)
+{
+    if (value.isEmpty() || value.size() > 128) return false;
+    for (int i = 0; i < value.size(); ++i) {
+        const ushort u = value.at(i).unicode();
+        const bool alpha = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z');
+        const bool digit = u >= '0' && u <= '9';
+        if (alpha || digit) continue;
+        if (i > 0 && (u == '.' || u == '_' || u == '+' || u == '~' || u == '-')) continue;
+        return false;
+    }
+    return true;
+}
+
+// 补丁 / 替换 JAR 的“纯文件名”：单段 JAR 文件名，不含路径、URL 或命令样字符。
+// 与 instances.cpp 的 safeComponentFileName 保持同一尺度：允许空格、括号、加号等常见的
+// 真实模组文件名与中文名；拒绝路径分隔符、穿越片段、URL/命令元字符与控制字符。
+bool validComponentName(const QString &name)
+{
+    if (name.size() == 0 || name.toUtf8().size() > 255) return false;
+    if (name.trimmed() != name) return false;
+    if (!name.endsWith(QStringLiteral(".jar"), Qt::CaseInsensitive)) return false;
+    if (name == QStringLiteral(".") || name == QStringLiteral("..")) return false;
+    if (name.contains(QStringLiteral("..")) || name.contains(QLatin1Char('/'))
+        || name.contains(QLatin1Char('\\')))
+        return false;
+    if (!safePath(name)) return false;
+    static const QString forbidden = QStringLiteral(";&$`|<>\"?:*\\/");
+    for (const QChar ch : name) {
+        if (!ch.isPrint()) return false;
+        if (ch.unicode() < 0x80 && forbidden.contains(ch)) return false;
+    }
+    return true;
+}
+
+// 这些文件不能作为随包补丁分发：OptiFine 二进制、探针、原版核心。
+bool forbiddenBundleName(const QString &nameLower, const QString &minecraftLower)
+{
+    if (isOptiFineName(nameLower)) return true;
+    if (nameLower.contains(QStringLiteral("probe"))) return true;
+    return isVanillaCoreName(nameLower, minecraftLower);
+}
+
+bool hasWhitespaceOutsideJsonStrings(const QString &text)
+{
+    bool inString = false;
+    bool escaped = false;
+    for (const QChar ch : text) {
+        if (inString) {
+            if (escaped) { escaped = false; continue; }
+            if (ch == QLatin1Char('\\')) { escaped = true; continue; }
+            if (ch == QLatin1Char('"')) inString = false;
+            continue;
+        }
+        if (ch == QLatin1Char('"')) { inString = true; continue; }
+        if (ch.isSpace()) return true;
+    }
+    return false;
+}
+
+QString jsonQuote(const QString &value)
+{
+    QString out;
+    out.reserve(value.size() + 2);
+    out += QLatin1Char('"');
+    for (const QChar ch : value) {
+        const ushort u = ch.unicode();
+        switch (u) {
+        case '"': out += QStringLiteral("\\\""); break;
+        case '\\': out += QStringLiteral("\\\\"); break;
+        case '\b': out += QStringLiteral("\\b"); break;
+        case '\f': out += QStringLiteral("\\f"); break;
+        case '\n': out += QStringLiteral("\\n"); break;
+        case '\r': out += QStringLiteral("\\r"); break;
+        case '\t': out += QStringLiteral("\\t"); break;
+        default:
+            if (u < 0x20) out += QStringLiteral("\\u%1").arg(u, 4, 16, QLatin1Char('0'));
+            else out += ch;
+        }
+    }
+    out += QLatin1Char('"');
+    return out;
 }
 
 bool hasLineBreakOrNul(const QString &value)
@@ -611,13 +786,31 @@ struct ExportCollector {
     QString outputAbs;
     QString outputCanonical;
     QSet<QString> remotePaths;
+    QSet<QString> blockedPaths; // 替换 JAR / OptiFine 等组件专用文件不能随包
+    QString minecraft;        // 当前游戏版本，用于识别客户端 JAR
+    QString replacementHash;  // 组件声明里的替换 JAR SHA256；同内容文件不能借 data/ 或补丁随包
     QList<ExportEntry> entries;
     QSet<QString> dataKeys;
     QString error;
+    bool exactSnapshot = false;   // 精确快照模式：只写预览确认的叶与空目录项，不扫描/递归目录
+    QSet<QString> exactEmptyDirs; // 允许写成空目录项的相对路径键；其余路径必须是普通文件
 
     static QString keyOf(const QString &path)
     {
         return path.normalized(QString::NormalizationForm_C).toCaseFolded();
+    }
+
+    // 精确快照：路径每一级祖先都必须是实例根下的普通目录（不能是符号链接），叶本身另行校验。
+    bool ancestorsPlainDirs(const QString &relative) const
+    {
+        QString current = root;
+        const auto parts = relative.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        for (int i = 0; i + 1 < parts.size(); ++i) {
+            current += QLatin1Char('/') + parts.at(i);
+            const QFileInfo info(current);
+            if (info.isSymLink() || !info.isDir()) return false;
+        }
+        return true;
     }
 
     bool isOutput(const QString &full, const QString &canonical) const
@@ -628,10 +821,21 @@ struct ExportCollector {
         return !outputAbs.isEmpty() && samePath(QDir::cleanPath(full), outputAbs);
     }
 
-    bool addFile(const QString &relative, const QString &full, const QFileInfo &info)
+    bool isReplacementCopy(const QString &canonical) const
+    {
+        if (replacementHash.isEmpty()) return false;
+        QFile file(canonical);
+        QCryptographicHash hashOf(QCryptographicHash::Sha256);
+        if (!file.open(QIODevice::ReadOnly) || !hashOf.addData(&file)) return false;
+        return QString::fromLatin1(hashOf.result().toHex()) == replacementHash;
+    }
+
+    bool addFile(const QString &relative, const QString &full, const QFileInfo &info,
+                 bool explicitSelection)
     {
         const QString key = keyOf(relative);
         if (remotePaths.contains(key)) return true; // 远程模组只记入 mods.txt
+        if (blockedPaths.contains(key)) return true; // 组件专用文件不能随包
         if (dataKeys.contains(key)) {
             error = QStringLiteral("导出路径重复：%1").arg(relative);
             return false;
@@ -646,6 +850,14 @@ struct ExportCollector {
             return false;
         }
         if (isOutput(full, canonical)) return true; // 不把输出文件自身打进包里
+        if (isReplacementCopy(canonical)) {
+            // 与已声明的替换 JAR 内容相同（文件名可以不同）：不能借普通文件重复分发替换 JAR。
+            if (explicitSelection) {
+                error = QStringLiteral("替换 JAR 的同内容文件不能随包：%1").arg(relative);
+                return false;
+            }
+            return true; // 目录中跳过，与组件专用文件一致
+        }
         dataKeys.insert(key);
         ExportEntry entry;
         entry.kind = ExportKind::File;
@@ -706,18 +918,18 @@ struct ExportCollector {
             QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
         for (const QFileInfo &child : children) {
             const QString name = child.fileName();
-            const QString lower = name.toLower();
             const QString childRelative = relative + QLatin1Char('/') + name;
             if (child.isSymLink()) {
                 error = QStringLiteral("导出内容包含符号链接：%1").arg(childRelative);
                 return false;
             }
+            const QString childKey = keyOf(childRelative);
+            if (blockedPaths.contains(childKey)) continue;
+            if (!exportablePathFor(childRelative, minecraft)) continue; // 敏感/内部/保留区/OptiFine/核心等名称递归跳过
             if (child.isDir()) {
-                if (isSensitiveDir(lower)) continue;
                 if (!walk(childRelative, depth + 1)) return false;
             } else if (child.isFile()) {
-                if (isSensitiveFile(lower)) continue;
-                if (!addFile(childRelative, child.filePath(), child)) return false;
+                if (!addFile(childRelative, child.filePath(), child, false)) return false;
             } else {
                 error = QStringLiteral("导出内容包含不支持的文件类型：%1").arg(childRelative);
                 return false;
@@ -734,15 +946,52 @@ struct ExportCollector {
     {
         const QString full = root + QLatin1Char('/') + relative;
         const QFileInfo info(full);
+        if (exactSnapshot) {
+            // 精确快照：paths 只来自预览确认的叶与空目录；绝不枚举或递归目录。
+            // 叶文件必须仍是普通文件，空目录必须仍是目录并只写空目录项；类型/存在性变化、
+            // 符号链接与越界祖先一律拒绝，避免把预览后新增的内容带进包。
+            if (info.isSymLink()) {
+                error = QStringLiteral("导出内容包含符号链接：%1").arg(relative);
+                return false;
+            }
+            if (!ancestorsPlainDirs(relative)) {
+                error = QStringLiteral("导出路径经过符号链接或不可用目录：%1").arg(relative);
+                return false;
+            }
+            const QString key = keyOf(relative);
+            if (exactEmptyDirs.contains(key)) {
+                if (!info.exists()) {
+                    error = QStringLiteral("找不到要导出的目录：%1").arg(relative);
+                    return false;
+                }
+                if (!info.isDir()) {
+                    error = QStringLiteral("预览中的空目录已变化，请重新读取实例：%1").arg(relative);
+                    return false;
+                }
+                return addDirectory(relative, full, info); // 只写空目录项：不扫描、不递归
+            }
+            if (!info.exists()) {
+                error = QStringLiteral("找不到要导出的内容：%1").arg(relative);
+                return false;
+            }
+            if (!info.isFile()) {
+                error = QStringLiteral("预览中的文件已变化，请重新读取实例：%1").arg(relative);
+                return false;
+            }
+            if (!exportablePathFor(relative, minecraft) || blockedPaths.contains(key)
+                || remotePaths.contains(key))
+                return true;
+            return addFile(relative, full, info, true);
+        }
         if (!info.exists()) {
             error = QStringLiteral("找不到要导出的内容：%1").arg(relative);
             return false;
         }
         if (info.isDir()) return walk(relative, 0);
         if (info.isFile()) {
-            const QString lower = info.fileName().toLower();
-            if (isSensitiveFile(lower)) return true;
-            return addFile(relative, full, info);
+            if (!exportablePathFor(relative, minecraft) || blockedPaths.contains(keyOf(relative)))
+                return true;
+            return addFile(relative, full, info, true);
         }
         error = QStringLiteral("不支持的文件类型：%1").arg(relative);
         return false;
@@ -803,6 +1052,237 @@ bool safePath(const QString &relative)
         if (reserved.contains(stem)) return false;
     }
     return QDir::cleanPath(relative) == relative;
+}
+
+bool exportablePath(const QString &relative)
+{
+    return exportablePathFor(relative, QString());
+}
+
+bool exportablePathFor(const QString &relative, const QString &minecraft)
+{
+    if (!safePath(relative)) return false;
+    const QString minecraftLower = minecraft.trimmed().toLower();
+    const QStringList parts = relative.split(QLatin1Char('/'));
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString lower = parts.at(i).toLower();
+        if (i == 0 && isReservedTopLevel(lower)) return false;
+        if (isSensitiveTopLevel(lower)) return false;
+        if (isOptiFineName(lower)) return false;
+        if (isVanillaCoreName(lower, minecraftLower)) return false;
+    }
+    return true;
+}
+
+bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QString *normalized,
+                            QString *error)
+{
+    if (normalized) normalized->clear();
+    if (error) error->clear();
+    auto fail = [&](const QString &message) -> bool {
+        if (error) *error = message;
+        if (normalized) normalized->clear();
+        return false;
+    };
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) return true;
+    if (trimmed.toUtf8().size() > kMaxComponentPlanBytes)
+        return fail(QStringLiteral("组件声明过长。"));
+    for (const QChar ch : trimmed) {
+        const ushort u = ch.unicode();
+        if (u == 0 || u == 0x0a || u == 0x0d)
+            return fail(QStringLiteral("组件声明必须是单行 UTF-8 JSON。"));
+    }
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(trimmed.toUtf8(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject())
+        return fail(QStringLiteral("组件声明不是有效的 JSON 对象。"));
+    const QJsonObject object = document.object();
+    static const QSet<QString> allowedKeys = {
+        QStringLiteral("schema"), QStringLiteral("lwjgl"), QStringLiteral("optiFine"),
+        QStringLiteral("patches"), QStringLiteral("replacement"),
+    };
+    for (const QString &key : object.keys()) {
+        if (!allowedKeys.contains(key))
+            return fail(QStringLiteral("组件声明包含未知组件：%1。").arg(key));
+    }
+
+    struct Patch {
+        QString hash, name;
+        bool hasEnabled = false, enabled = true;
+        bool hasBundled = false, bundled = false;
+    };
+    bool hasSchema = false;
+    bool hasLwjgl = false, hasOptiFine = false, hasPatches = false;
+    QString lwjgl, optiFine;
+    QList<Patch> patches;
+    bool hasReplacement = false;
+    QString replacementHash, replacementName;
+    bool replacementHasEnabled = false, replacementEnabled = true;
+    bool hashesLower = true;
+    QSet<QString> componentNames;
+
+    const QJsonValue schemaValue = object.value(QStringLiteral("schema"));
+    if (!schemaValue.isUndefined() && !schemaValue.isNull()) {
+        if (!schemaValue.isDouble() || schemaValue.toDouble() != 1.0)
+            return fail(QStringLiteral("schema 必须为整数 1。"));
+        hasSchema = true;
+    }
+
+    const QString minecraftLower = minecraft.trimmed().toLower();
+    auto readToken = [&](const QString &key, bool *present, QString *out) -> bool {
+        const QJsonValue value = object.value(key);
+        if (value.isUndefined() || value.isNull()) return true;
+        if (!value.isString()) return fail(QStringLiteral("%1 必须是字符串。").arg(key));
+        const QString text = value.toString();
+        if (text.isEmpty()) return true;
+        if (!validComponentToken(text))
+            return fail(QStringLiteral("%1 组件值不合法（不能包含 URL、绝对路径、命令或 Java 参数）。").arg(key));
+        *present = true;
+        *out = text;
+        return true;
+    };
+    if (!readToken(QStringLiteral("lwjgl"), &hasLwjgl, &lwjgl)) return false;
+    if (!readToken(QStringLiteral("optiFine"), &hasOptiFine, &optiFine)) return false;
+
+    const QJsonValue patchesValue = object.value(QStringLiteral("patches"));
+    if (!patchesValue.isUndefined() && !patchesValue.isNull()) {
+        if (!patchesValue.isArray()) return fail(QStringLiteral("patches 必须是数组。"));
+        const QJsonArray array = patchesValue.toArray();
+        if (array.size() > kMaxComponentPatches) return fail(QStringLiteral("补丁数量过多。"));
+        hasPatches = true;
+        QSet<QString> hashSeen;
+        for (const QJsonValue &item : array) {
+            if (!item.isObject()) return fail(QStringLiteral("补丁条目必须是对象。"));
+            const QJsonObject patchObject = item.toObject();
+            for (const QString &key : patchObject.keys()) {
+                if (key != QStringLiteral("hash") && key != QStringLiteral("name")
+                    && key != QStringLiteral("enabled") && key != QStringLiteral("bundled"))
+                    return fail(QStringLiteral("补丁包含未知字段：%1。").arg(key));
+            }
+            Patch patch;
+            const QJsonValue hashValue = patchObject.value(QStringLiteral("hash"));
+            if (!hashValue.isString()) return fail(QStringLiteral("补丁缺少有效的 hash。"));
+            const QString rawHash = hashValue.toString().trimmed();
+            if (rawHash != rawHash.toLower()) hashesLower = false;
+            patch.hash = rawHash.toLower();
+            if (!validComponentHash(patch.hash))
+                return fail(QStringLiteral("补丁 hash 必须为 64 位 SHA256：%1。").arg(rawHash));
+            const QJsonValue nameValue = patchObject.value(QStringLiteral("name"));
+            if (!nameValue.isString()) return fail(QStringLiteral("补丁缺少有效的名称。"));
+            patch.name = nameValue.toString();
+            if (!validComponentName(patch.name))
+                return fail(QStringLiteral("补丁名称不合法：%1（只接受纯 JAR 文件名，不能包含路径、URL 或命令）。").arg(patch.name));
+            const QJsonValue enabledValue = patchObject.value(QStringLiteral("enabled"));
+            if (!enabledValue.isUndefined() && !enabledValue.isNull()) {
+                if (!enabledValue.isBool()) return fail(QStringLiteral("补丁的 enabled 必须是布尔值。"));
+                patch.hasEnabled = true;
+                patch.enabled = enabledValue.toBool();
+            }
+            const QJsonValue bundledValue = patchObject.value(QStringLiteral("bundled"));
+            if (!bundledValue.isUndefined() && !bundledValue.isNull()) {
+                if (!bundledValue.isBool()) return fail(QStringLiteral("补丁的 bundled 必须是布尔值。"));
+                patch.hasBundled = true;
+                patch.bundled = bundledValue.toBool();
+            }
+            if (patch.bundled && forbiddenBundleName(patch.name.toLower(), minecraftLower))
+                return fail(QStringLiteral("该文件不能作为随包补丁分发：%1。").arg(patch.name));
+            if (hashSeen.contains(patch.hash))
+                return fail(QStringLiteral("补丁 hash 重复：%1。").arg(patch.hash));
+            hashSeen.insert(patch.hash);
+            const QString nameKey = patch.name.toLower();
+            if (componentNames.contains(nameKey))
+                return fail(QStringLiteral("组件名称重复：%1。").arg(patch.name));
+            componentNames.insert(nameKey);
+            patches.append(patch);
+        }
+    }
+
+    const QJsonValue replacementValue = object.value(QStringLiteral("replacement"));
+    if (!replacementValue.isUndefined() && !replacementValue.isNull()) {
+        if (!replacementValue.isObject()) return fail(QStringLiteral("replacement 必须是对象。"));
+        const QJsonObject replacementObject = replacementValue.toObject();
+        for (const QString &key : replacementObject.keys()) {
+            if (key == QStringLiteral("hash") || key == QStringLiteral("name")
+                || key == QStringLiteral("enabled"))
+                continue;
+            if (key == QStringLiteral("bundled"))
+                return fail(QStringLiteral("替换 JAR 不可随包：replacement 不能设置 bundled。"));
+            return fail(QStringLiteral("replacement 包含未知字段：%1。").arg(key));
+        }
+        hasReplacement = true;
+        const QJsonValue hashValue = replacementObject.value(QStringLiteral("hash"));
+        if (!hashValue.isString()) return fail(QStringLiteral("替换组件缺少有效的 hash。"));
+        const QString rawHash = hashValue.toString().trimmed();
+        if (rawHash != rawHash.toLower()) hashesLower = false;
+        replacementHash = rawHash.toLower();
+        if (!validComponentHash(replacementHash))
+            return fail(QStringLiteral("替换组件的 hash 必须为 64 位 SHA256：%1。").arg(rawHash));
+        const QJsonValue nameValue = replacementObject.value(QStringLiteral("name"));
+        if (!nameValue.isString()) return fail(QStringLiteral("替换组件缺少有效的名称。"));
+        replacementName = nameValue.toString();
+        if (!validComponentName(replacementName))
+            return fail(QStringLiteral("替换组件名称不合法：%1（只接受纯 JAR 文件名）。").arg(replacementName));
+        if (componentNames.contains(replacementName.toLower()))
+            return fail(QStringLiteral("组件名称重复：%1。").arg(replacementName));
+        const QJsonValue enabledValue = replacementObject.value(QStringLiteral("enabled"));
+        if (!enabledValue.isUndefined() && !enabledValue.isNull()) {
+            if (!enabledValue.isBool()) return fail(QStringLiteral("替换组件的 enabled 必须是布尔值。"));
+            replacementHasEnabled = true;
+            replacementEnabled = enabledValue.toBool();
+        }
+    }
+
+    // 替换 JAR 不能借补丁重复分发：即使补丁不随包，同一 hash 出现在两处也会让“替换 JAR”与“补丁”
+    // 的归属含糊；随包补丁更会把替换 JAR 的字节放进保留区，必须拒绝。
+    if (hasReplacement) {
+        for (const Patch &patch : std::as_const(patches)) {
+            if (patch.hash == replacementHash)
+                return fail(QStringLiteral("补丁与替换 JAR 的 hash 重复：%1。").arg(replacementHash));
+        }
+    }
+
+    // 已经是紧凑单行且哈希为小写的声明原样保留，保证往返一致；否则按固定顺序重排为紧凑 JSON。
+    if (hashesLower && !hasWhitespaceOutsideJsonStrings(trimmed)) {
+        if (normalized) *normalized = trimmed;
+        return true;
+    }
+    QString out = QStringLiteral("{");
+    bool firstField = true;
+    auto separator = [&]() {
+        if (!firstField) out += QLatin1Char(',');
+        firstField = false;
+    };
+    if (hasSchema) { separator(); out += QStringLiteral("\"schema\":1"); }
+    if (hasLwjgl) { separator(); out += QStringLiteral("\"lwjgl\":") + jsonQuote(lwjgl); }
+    if (hasOptiFine) { separator(); out += QStringLiteral("\"optiFine\":") + jsonQuote(optiFine); }
+    if (hasPatches) {
+        separator();
+        out += QStringLiteral("\"patches\":[");
+        for (int i = 0; i < patches.size(); ++i) {
+            if (i) out += QLatin1Char(',');
+            const Patch &patch = patches.at(i);
+            out += QStringLiteral("{\"hash\":") + jsonQuote(patch.hash) + QStringLiteral(",\"name\":")
+                + jsonQuote(patch.name);
+            if (patch.hasEnabled)
+                out += QStringLiteral(",\"enabled\":") + (patch.enabled ? QStringLiteral("true") : QStringLiteral("false"));
+            if (patch.hasBundled)
+                out += QStringLiteral(",\"bundled\":") + (patch.bundled ? QStringLiteral("true") : QStringLiteral("false"));
+            out += QLatin1Char('}');
+        }
+        out += QLatin1Char(']');
+    }
+    if (hasReplacement) {
+        separator();
+        out += QStringLiteral("\"replacement\":{\"hash\":") + jsonQuote(replacementHash)
+            + QStringLiteral(",\"name\":") + jsonQuote(replacementName);
+        if (replacementHasEnabled)
+            out += QStringLiteral(",\"enabled\":") + (replacementEnabled ? QStringLiteral("true") : QStringLiteral("false"));
+        out += QLatin1Char('}');
+    }
+    out += QLatin1Char('}');
+    if (normalized) *normalized = out;
+    return true;
 }
 
 bool unpack(const QString &archive, const QString &root, const Context &ctx, QString *error)
@@ -1007,6 +1487,13 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
 bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStringList &paths,
               const QString &output, const Context &ctx, QString *error)
 {
+    return writeLqj(instanceRoot, manifest, paths, output, ctx, error, QMap<QString, QString>());
+}
+
+bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStringList &paths,
+              const QString &output, const Context &ctx, QString *error,
+              const QMap<QString, QString> &patchFiles)
+{
     setError(error, QString());
     if (ctx.cancelled()) { setError(error, QStringLiteral("已取消")); return false; }
     if (output.isEmpty()) { setError(error, QStringLiteral("请先选择保存位置。")); return false; }
@@ -1031,10 +1518,49 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     if (hasLineBreakOrNul(loaderVersion)) { setError(error, QStringLiteral("加载器版本不能包含换行。")); return false; }
     if (hasNul(manifest.description)) { setError(error, QStringLiteral("整合包描述包含无效字符。")); return false; }
 
+    // ---- 组件计划：校验声明；随包补丁只能来自实例 .launcher/components 并按 SHA256 授权 ----
+    QString normalizedPlan;
+    QString planError;
+    if (!normalizeComponentPlan(manifest.componentPlan, minecraft, &normalizedPlan, &planError)) {
+        setError(error, QStringLiteral("组件声明无效：%1").arg(planError));
+        return false;
+    }
+    QList<QPair<QString, QString>> bundledPatches; // 小写 SHA256、纯文件名
+    QString replacementHash; // 组件声明里的替换 JAR SHA256；同内容文件不能借 data/ 或补丁随包
+    if (!normalizedPlan.isEmpty()) {
+        const QJsonObject planObject = QJsonDocument::fromJson(normalizedPlan.toUtf8()).object();
+        replacementHash = planObject.value(QStringLiteral("replacement")).toObject()
+                              .value(QStringLiteral("hash")).toString();
+        const QJsonArray patches = planObject.value(QStringLiteral("patches")).toArray();
+        for (const QJsonValue &value : patches) {
+            const QJsonObject patch = value.toObject();
+            if (patch.value(QStringLiteral("bundled")).toBool(false))
+                bundledPatches.append(qMakePair(patch.value(QStringLiteral("hash")).toString(),
+                                                patch.value(QStringLiteral("name")).toString()));
+        }
+    }
+
     // ---- 远程模组：只接受带明确来源 ID 的记录；没有记录时 mods.txt 仍写出零字节 ----
     QSet<QString> remotePaths;
+    QSet<QString> blockedPaths; // 替换 JAR、OptiFine 等组件专用文件不能随包
     QStringList modLines;
     for (const File &file : manifest.files) {
+        const QString componentKind = file.componentKind.trimmed();
+        if (!componentKind.isEmpty()) {
+            if (componentKind != QStringLiteral("patch") && componentKind != QStringLiteral("replacement")
+                && componentKind != QStringLiteral("optifine")) {
+                setError(error, QStringLiteral("未知组件类型：%1").arg(file.componentKind));
+                return false;
+            }
+            if (componentKind != QStringLiteral("patch") && !file.path.isEmpty()) {
+                if (!safePath(file.path) || file.path.startsWith(QStringLiteral(".lqj-patches/"))) {
+                    setError(error, QStringLiteral("组件专用文件路径不安全：%1").arg(file.path));
+                    return false;
+                }
+                blockedPaths.insert(archiveKey(file.path));
+            }
+            continue; // 组件专用记录不写入 mods.txt
+        }
         const QString platform = file.platform.trimmed().toLower();
         const bool supported = platform == QStringLiteral("modrinth")
             || platform == QStringLiteral("curseforge") || platform == QStringLiteral("ftb");
@@ -1101,28 +1627,40 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     const QString outputCanonical = outputInfo.exists() ? outputInfo.canonicalFilePath() : QString();
 
     // ---- 校验勾选路径：安全、不重复、不重叠，且不直接选中启动器敏感内容 ----
-    QStringList selectedKeys;
+    // 大量单文件勾选时不做两两比较（O(n²)）：记录已出现路径及其全部祖先前缀，按路径层级判断
+    // 重复、当前是先前路径的祖先（seenAncestors 命中）或当前落在先前路径之内（祖先在 seenKeys）。
+    // 每条路径只检查自己的层级（最多 128 层），提示仍是输入顺序里靠后的那条路径。
+    QSet<QString> seenKeys;
+    QSet<QString> seenAncestors;
     for (const QString &raw : paths) {
         if (!safePath(raw)) {
             setError(error, QStringLiteral("导出路径不安全：%1").arg(raw));
             return false;
         }
         const QString key = archiveKey(raw);
-        for (const QString &previous : std::as_const(selectedKeys)) {
-            if (key == previous || key.startsWith(previous + QLatin1Char('/'))
-                || previous.startsWith(key + QLatin1Char('/'))) {
-                setError(error, QStringLiteral("导出路径重复或重叠：%1").arg(raw));
-                return false;
-            }
+        bool overlap = seenKeys.contains(key) || seenAncestors.contains(key);
+        for (int slash = key.indexOf(QLatin1Char('/')); !overlap && slash >= 0;
+             slash = key.indexOf(QLatin1Char('/'), slash + 1)) {
+            if (seenKeys.contains(key.left(slash))) overlap = true;
         }
-        selectedKeys.append(key);
-        // 显式选中的路径里任何一段属于启动器内部/账号/凭据/日志目录或文件都直接拒绝；
+        if (overlap) {
+            setError(error, QStringLiteral("导出路径重复或重叠：%1").arg(raw));
+            return false;
+        }
+        // 显式选中的路径不能是启动器内部、账号、凭据、日志、原版核心、OptiFine 或保留区；
         // 勾选普通目录时，内部这些名称由 walk() 跳过。
-        for (const QString &segment : raw.split(QLatin1Char('/'))) {
-            if (isSensitiveTopLevel(segment.toLower())) {
-                setError(error, QStringLiteral("不能导出启动器内部、账号、凭据或日志内容：%1").arg(raw));
-                return false;
-            }
+        if (!exportablePathFor(raw, minecraft)) {
+            setError(error, QStringLiteral("不能导出启动器内部、账号、凭据、日志、原版核心或 OptiFine 内容：%1").arg(raw));
+            return false;
+        }
+        if (blockedPaths.contains(key)) {
+            setError(error, QStringLiteral("替换 JAR、OptiFine 组件或探针不能随包：%1").arg(raw));
+            return false;
+        }
+        seenKeys.insert(key);
+        for (int slash = key.indexOf(QLatin1Char('/')); slash >= 0;
+             slash = key.indexOf(QLatin1Char('/'), slash + 1)) {
+            seenAncestors.insert(key.left(slash));
         }
     }
 
@@ -1133,12 +1671,116 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     collector.outputAbs = outputAbs;
     collector.outputCanonical = outputCanonical;
     collector.remotePaths = remotePaths;
+    collector.blockedPaths = blockedPaths;
+    collector.minecraft = minecraft;
+    collector.replacementHash = replacementHash;
+    // 精确快照模式：只允许 snapshotDirs 中的路径写成空目录项；其余路径必须仍是普通文件。
+    collector.exactSnapshot = ctx.exactSnapshot;
+    if (ctx.exactSnapshot) {
+        for (const QString &dir : ctx.snapshotDirs) {
+            if (!safePath(dir)) {
+                setError(error, QStringLiteral("导出路径不安全：%1").arg(dir));
+                return false;
+            }
+            collector.exactEmptyDirs.insert(archiveKey(dir));
+        }
+    }
     for (const QString &raw : paths) {
         if (ctx.cancelled()) { setError(error, QStringLiteral("已取消")); return false; }
         if (!collector.take(raw)) {
             setError(error, collector.error.isEmpty() ? QStringLiteral("无法收集导出内容：%1").arg(raw)
                                                       : collector.error);
             return false;
+        }
+    }
+
+    // ---- 随包补丁：只接受实例 .launcher/components 下按 SHA256 授权的本地文件 ----
+    if (!bundledPatches.isEmpty()) {
+        const QFileInfo launcherInfo(rootAbs + QStringLiteral("/.launcher"));
+        const QFileInfo componentsInfo(rootAbs + QStringLiteral("/.launcher/components"));
+        if (launcherInfo.isSymLink() || !launcherInfo.isDir()
+            || componentsInfo.isSymLink() || !componentsInfo.isDir()) {
+            setError(error, QStringLiteral("实例缺少可用的 .launcher/components 目录，无法归档随包补丁。"));
+            return false;
+        }
+        const QString componentsCanonical = componentsInfo.canonicalFilePath();
+        const QString expectedComponents = rootCanonical + QStringLiteral("/.launcher/components");
+        if (componentsCanonical.isEmpty() || !samePath(componentsCanonical, expectedComponents)) {
+            setError(error, QStringLiteral("实例的 .launcher/components 目录不可信，无法归档随包补丁。"));
+            return false;
+        }
+        // 键统一按小写 SHA256 查找；未被组件声明引用的条目一律忽略。
+        QMap<QString, QString> authorized;
+        for (auto it = patchFiles.cbegin(); it != patchFiles.cend(); ++it) {
+            const QString key = it.key().trimmed().toLower();
+            if (key.isEmpty() || authorized.contains(key)) continue;
+            authorized.insert(key, it.value());
+        }
+        for (const auto &patch : std::as_const(bundledPatches)) {
+            const QString &hash = patch.first;
+            const QString &patchName = patch.second;
+            const QString given = authorized.value(hash);
+            if (given.isEmpty()) {
+                setError(error, QStringLiteral("缺少随包补丁文件：%1").arg(patchName));
+                return false;
+            }
+            if (!QDir::isAbsolutePath(given)) {
+                setError(error, QStringLiteral("随包补丁路径必须是已授权的本地绝对路径：%1").arg(patchName));
+                return false;
+            }
+            const QFileInfo patchInfo(given);
+            if (patchInfo.isSymLink() || !patchInfo.isFile()) {
+                setError(error, QStringLiteral("随包补丁不是可读取的普通文件：%1").arg(patchName));
+                return false;
+            }
+            const QString sourceLower = patchInfo.fileName().toLower();
+            if (isForbiddenPatchSourceName(sourceLower) || !sourceLower.endsWith(QStringLiteral(".jar"))) {
+                setError(error, QStringLiteral("不能把启动器内部、账号、日志、OptiFine、探针或非 JAR 文件作为随包补丁：%1").arg(patchName));
+                return false;
+            }
+            const QString canonical = patchInfo.canonicalFilePath();
+            if (canonical.isEmpty() || !canonical.startsWith(componentsCanonical + QLatin1Char('/'))) {
+                setError(error, QStringLiteral("随包补丁必须位于实例的 .launcher/components 目录：%1").arg(patchName));
+                return false;
+            }
+            if (patchInfo.size() <= 0 || patchInfo.size() > kMaxPatchBytes) {
+                setError(error, QStringLiteral("随包补丁文件大小无效：%1").arg(patchName));
+                return false;
+            }
+            QString actualHash;
+            {
+                QFile patchFile(canonical);
+                QCryptographicHash hashOf(QCryptographicHash::Sha256);
+                if (!patchFile.open(QIODevice::ReadOnly) || !hashOf.addData(&patchFile)) {
+                    setError(error, QStringLiteral("无法读取随包补丁文件：%1").arg(patchName));
+                    return false;
+                }
+                actualHash = QString::fromLatin1(hashOf.result().toHex());
+            }
+            if (actualHash != hash) {
+                setError(error, QStringLiteral("随包补丁 SHA256 校验失败：%1").arg(patchName));
+                return false;
+            }
+            const QString relativeKey = QStringLiteral(".lqj-patches/") + hash + QStringLiteral(".jar");
+            const QString archivePath = QStringLiteral("data/") + relativeKey;
+            const QString key = archiveKey(relativeKey);
+            if (collector.dataKeys.contains(key)) {
+                setError(error, QStringLiteral("导出路径重复：%1").arg(archivePath));
+                return false;
+            }
+            collector.dataKeys.insert(key);
+            ExportEntry entry;
+            entry.kind = ExportKind::File;
+            entry.archivePath = archivePath;
+            entry.sourcePath = canonical;
+            entry.size = patchInfo.size();
+            entry.mode = 0644;
+            const QDateTime modified = patchInfo.lastModified();
+            if (modified.isValid()) {
+                entry.mtimeSecs = modified.toSecsSinceEpoch();
+                entry.mtimeNsec = modified.time().msec() * 1000000;
+            }
+            collector.entries.append(entry);
         }
     }
     std::sort(collector.entries.begin(), collector.entries.end(),
@@ -1165,6 +1807,8 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
         text += QStringLiteral("minecraft=") + minecraft + QLatin1Char('\n');
         text += QStringLiteral("loader=") + loader + QLatin1Char('\n');
         text += QStringLiteral("loaderVersion=") + loaderVersion + QLatin1Char('\n');
+        if (!normalizedPlan.isEmpty())
+            text += QStringLiteral("components=") + normalizedPlan + QLatin1Char('\n');
         metadata(QStringLiteral("game.txt"), text.toUtf8());
     }
     {
@@ -1186,6 +1830,17 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
         ExportEntry entry;
         entry.kind = ExportKind::Directory;
         entry.archivePath = QStringLiteral("data");
+        entry.mode = 0755;
+        if (now.isValid()) {
+            entry.mtimeSecs = now.toSecsSinceEpoch();
+            entry.mtimeNsec = now.time().msec() * 1000000;
+        }
+        items.append(entry);
+    }
+    if (!bundledPatches.isEmpty()) {
+        ExportEntry entry;
+        entry.kind = ExportKind::Directory;
+        entry.archivePath = QStringLiteral("data/.lqj-patches");
         entry.mode = 0755;
         if (now.isValid()) {
             entry.mtimeSecs = now.toSecsSinceEpoch();

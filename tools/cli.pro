@@ -6,6 +6,8 @@ unix: LIBS += -lz
 win32-msvc: LIBS += zlib.lib
 win32-g++|win32-clang-g++: LIBS += -lz
 INCLUDEPATH += ../src
+# 启动与组件合成（componentjars/lwjglcomponents）共用模块，含 libarchive。
+include(../src/components.pri)
 SOURCES += launcher-cli.cpp ../src/catalog.cpp ../src/catalogfetch.cpp ../src/compat.cpp \
            ../src/download.cpp ../src/downloadfetch.cpp ../src/java.cpp \
            ../src/install.cpp ../src/gameruntime.cpp ../src/versionmeta.cpp \

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "componentstate.h"
 #include "gameruntime.h"
 
 #include <QObject>
@@ -27,6 +28,10 @@ struct LaunchRequest {
     QString userType;
     QString xuid;
     QString clientId;
+    // 实例的版本组件方案：客户端补丁/替换合并、LWJGL 版本与受管 OptiFine 组合模组
+    // 按它应用到真实启动；方案只影响本实例，共享的原版客户端 JAR 只读。
+    // 旧调用不带方案（默认空）时保持原来的启动行为。
+    components::Plan components;
 };
 
 QString offlineUuid(const QString &username);
