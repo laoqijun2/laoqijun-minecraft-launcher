@@ -12,8 +12,15 @@ InstancePane {
     property string savedText: ""
     property bool dirty: false
     property bool busy: false
-    property string notice: ""
-    property string errorText: ""
+    property var noticeSpec: null
+    property string noticeRaw: ""
+    readonly property string notice: root.noticeRaw.length > 0 ? root.noticeRaw : (root.noticeSpec ? root.noticeSpec() : "")
+    property var errorSpec: null
+    property string errorRaw: ""
+    readonly property string errorText: root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
+
+    function setNotice(spec, raw) { root.noticeSpec = spec || null; root.noticeRaw = raw || "" }
+    function setError(spec, raw) { root.errorSpec = spec || null; root.errorRaw = raw || "" }
 
     function sync() {
         if (!root.controller || root.instanceId.length === 0)
@@ -35,23 +42,23 @@ InstancePane {
             return false
         var text = notesArea ? notesArea.text : root.savedText
         if (!root.dirty && text === root.savedText) {
-            root.notice = "备注没有改动"
-            root.errorText = ""
+            root.setNotice(function() { return qsTrId("files.notes.notice.unchanged") })
+            root.setError(null)
             return true
         }
         root.busy = true
         var ok = root.controller.updateInstance(root.instanceId, { "notes": text })
-        var failure = ok ? "" : root.controllerError("保存备注失败")
+        var failure = ok ? "" : root.controllerError("")
         root.busy = false
         if (ok) {
             root.savedText = text
             root.dirty = false
-            root.errorText = ""
-            root.notice = "备注已保存（仅保存在本机）"
+            root.setError(null)
+            root.setNotice(function() { return qsTrId("files.notes.notice.saved") })
             return true
         }
-        root.errorText = failure
-        root.notice = ""
+        root.setError(failure.length > 0 ? null : function() { return qsTrId("files.notes.error.save") }, failure)
+        root.setNotice(null)
         return false
     }
 
@@ -85,17 +92,17 @@ InstancePane {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 2
-                text: "备注"
+                text: qsTrId("files.notes.title")
             }
             QQC2.Label {
                 objectName: "notesDirtyLabel"
                 font: Kirigami.Theme.smallFont
                 color: root.dirty ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor
-                text: root.busy ? "正在保存…" : (root.dirty ? "有未保存的修改" : "已保存")
+                text: root.busy ? qsTrId("files.notes.status.saving") : (root.dirty ? qsTrId("files.notes.status.dirty") : qsTrId("files.notes.status.saved"))
             }
             QQC2.Button {
                 objectName: "notesSaveButton"
-                text: "保存备注"
+                text: qsTrId("files.notes.save")
                 icon.name: "document-save"
                 highlighted: root.dirty
                 enabled: !root.busy
@@ -108,7 +115,7 @@ InstancePane {
             wrapMode: Text.WordWrap
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.neutralTextColor
-            text: "备注只保存在本机（实例索引），用于记录这一套环境的玩法、注意事项或待办；不会写入游戏目录，也不随 LQJ 整合包导出。按 Ctrl+S 保存。"
+            text: qsTrId("files.notes.intro")
         }
 
         QQC2.ScrollView {
@@ -121,7 +128,8 @@ InstancePane {
             QQC2.TextArea {
                 id: notesArea
                 objectName: "notesTextArea"
-                placeholderText: "写下这个实例的备注…"
+                textFormat: TextEdit.PlainText
+                placeholderText: qsTrId("files.notes.placeholder")
                 wrapMode: TextEdit.WrapAnywhere
                 color: Kirigami.Theme.textColor
                 selectionColor: Kirigami.Theme.highlightColor
@@ -149,12 +157,13 @@ InstancePane {
                 wrapMode: Text.WrapAnywhere
                 font: Kirigami.Theme.smallFont
                 color: root.errorText.length > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
+                textFormat: Text.PlainText
                 text: root.errorText.length > 0 ? root.errorText : root.notice
             }
             QQC2.Label {
                 font: Kirigami.Theme.smallFont
                 color: Kirigami.Theme.neutralTextColor
-                text: notesArea ? notesArea.length + " 字" : ""
+                text: notesArea ? qsTrId("files.notes.charCount").arg(notesArea.length) : ""
             }
         }
     }

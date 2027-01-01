@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import "Format.js" as Format
 
 // 首次运行向导（全 QML）：步骤页面位于 qml/onboarding/（与主界面下载页 pages/DownloadPage.qml 分开）。
 // 由 Main.qml 在 onboardingNeeded 时全窗口呈现；controller 绑定上下文属性 launcher。
@@ -20,20 +21,20 @@ Kirigami.ScrollablePage {
     readonly property var steps: {
         var list = [];
         if (root.includeJava)
-            list.push({ title: "Java 运行时", page: "onboarding/JavaPage.qml" });
+            list.push({ title: qsTrId("home.onboarding.step.java"), page: "onboarding/JavaPage.qml" });
         if (root.includeAppearance)
-        list.push({ title: "外观", page: "onboarding/AppearancePage.qml" });
+        list.push({ title: qsTrId("home.onboarding.step.appearance"), page: "onboarding/AppearancePage.qml" });
         if (root.includeDownload)
-        list.push({ title: "下载源与代理", page: "onboarding/DownloadPage.qml" });
-        list.push({ title: "微软账号", page: "onboarding/LoginPage.qml" });
-        list.push({ title: "完成", page: "onboarding/FinishPage.qml" });
+        list.push({ title: qsTrId("home.onboarding.step.download"), page: "onboarding/DownloadPage.qml" });
+        list.push({ title: qsTrId("home.onboarding.step.login"), page: "onboarding/LoginPage.qml" });
+        list.push({ title: qsTrId("home.onboarding.step.finish"), page: "onboarding/FinishPage.qml" });
         return list;
     }
     readonly property int stepCount: steps.length
     readonly property int clampedIndex: Math.min(Math.max(stepIndex, 0), stepCount - 1)
     readonly property var currentStep: steps[root.clampedIndex]
 
-    title: "首次运行引导 · " + (currentStep ? currentStep.title : "")
+    title: qsTrId("home.onboarding.title").arg(currentStep ? currentStep.title : "")
 
     onCurrentStepChanged: {
         if (root.currentStep && !stepLoader.source.toString().endsWith(root.currentStep.page))
@@ -88,8 +89,7 @@ Kirigami.ScrollablePage {
 
         QQC2.Label {
             Layout.fillWidth: true
-            text: "步骤 " + (root.stepIndex + 1) + " / " + root.stepCount
-                  + " · " + (currentStep ? currentStep.title : "")
+            text: Format.formatArgs(qsTrId("home.onboarding.stepStatus"), [root.stepIndex + 1, root.stepCount, currentStep ? currentStep.title : ""])
             color: Kirigami.Theme.textColor
         }
 
@@ -114,7 +114,7 @@ Kirigami.ScrollablePage {
             wrapMode: Text.WordWrap
             color: root.controller ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
             text: root.controller ? root.controller.statusText
-                                  : "未连接引导控制器（launcher 上下文属性）"
+                                  : qsTrId("home.onboarding.disconnected")
         }
 
         RowLayout {
@@ -125,7 +125,7 @@ Kirigami.ScrollablePage {
             Item { Layout.fillWidth: true }
 
             QQC2.Button {
-                text: "上一步"
+                text: qsTrId("home.onboarding.previous")
                 enabled: root.clampedIndex > 0 || root.configureJava
                 onClicked: {
                     if (root.clampedIndex > 0) {
@@ -137,7 +137,7 @@ Kirigami.ScrollablePage {
                 }
             }
             QQC2.Button {
-                text: root.clampedIndex === root.stepCount - 1 ? "完成" : "下一步"
+                text: root.clampedIndex === root.stepCount - 1 ? qsTrId("home.onboarding.finish") : qsTrId("home.onboarding.next")
                 enabled: root.controller !== null
                 onClicked: {
                     if (root.clampedIndex === root.stepCount - 1) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "windowpolicy.h"
+#include "i18n.h"
 
 #include <QObject>
 #include <QPointer>
@@ -15,17 +16,17 @@ class QWindow;
 //  - 关闭协调：requestClose() 弹确认（不直接退出）；confirmClose() 幂等退出：置退出中 →
 //    取消全部已登记任务 → 有界等待（总 ≤1.5 s，分片处理事件不冻结界面）→ 游戏运行中则
 //    detach() → QCoreApplication::quit()；cancelClose() 关闭确认、任务继续。
-//  - 任务取消注册表：进行中的可取消任务登记 kind/label 与取消回调；完成后自行注销。
-//    busySummary 按 kind/label 生成在途任务说明（下载或安装、微软登录、启动准备、
-//    版本清单、模组前置库、就绪检查）。
+//  - 任务取消注册表：进行中的可取消任务登记 kind 与 i18n::Message 说明及取消回调；完成后自行注销。
+//    busySummary 在读取时按当前语言渲染消息并生成在途任务说明（下载或安装、微软登录、
+//    启动准备、版本清单、模组前置库、就绪检查）。
 //  - 窗口动作：只操作唯一的 QML 主窗口；窗口策略的
 //    Hide/Restore/Quit 意图由这里执行，退出中忽略 Restore/显示窗口。
 //  - 关闭时确认：默认每次关闭都弹确认；开关持久化到应用数据目录的 quit.json。
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool quitDialogVisible READ quitDialogVisible NOTIFY quitDialogVisibleChanged)
-    Q_PROPERTY(QString busySummary READ busySummary NOTIFY busyChanged)
-    Q_PROPERTY(QString quitDescription READ quitDescription NOTIFY busyChanged)
+    Q_PROPERTY(QString busySummary READ busySummary NOTIFY quitTextChanged)
+    Q_PROPERTY(QString quitDescription READ quitDescription NOTIFY quitTextChanged)
     Q_PROPERTY(bool canQuit READ canQuit NOTIFY quittingChanged)
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
     Q_PROPERTY(bool hiddenByPolicy READ hiddenByPolicy NOTIFY hiddenByPolicyChanged)
@@ -65,9 +66,14 @@ public:
 
     // ---- 任务取消注册表 ----
     // 登记一个可取消任务：kind 用于归类说明（download/install、auth、launch、catalog、
-    // mods、readiness），label 为可选的补充说明（如版本名、账号来源）；返回任务 id。
-    // 任务完成或自行放弃时调用 removeCancelable(id) 注销。退出过程中新登记的任务会被立即取消。
+    // mods、readiness），label 为可选的补充说明（如版本名、账号来源），按原始文本直通展示，
+    // 不查表、不翻译；返回任务 id。任务完成或自行放弃时调用 removeCancelable(id) 注销。
+    // 退出过程中新登记的任务会被立即取消。
     QString registerCancelable(const QString &kind, const QString &label, std::function<void()> cancel);
+    // 同上，但说明以 i18n::Message 保存：busySummary/quitDescription 在读取时按当前语言重新
+    // 渲染，已打开的关闭确认随语言切换重译；原始数据请用 Message::raw 直通。
+    QString registerCancelableMessage(const QString &kind, const i18n::Message &message,
+                                      std::function<void()> cancel);
     void removeCancelable(const QString &id);
 
     // ---- 窗口动作 ----
@@ -82,6 +88,9 @@ public:
     // 下载源状态文案由 main.cpp 的源策略/异步探测更新；QML 只做展示。
     QString sourceStatusText() const { return m_sourceStatusText; }
     void setSourceStatusText(const QString &text);
+    // 语言热切换后重新广播只读文案（busySummary/quitDescription）的 NOTIFY 信号，
+    // 让已打开的关闭确认等 QML 绑定立即按新语言求值。
+    void retranslate();
     // 窗口策略意图：Keep 无动作；Hide 隐藏当前窗口；Restore 恢复隐藏的窗口（退出中忽略）；
     // Quit 先 detach 游戏再退出启动器（不弹确认，窗口策略本身就是玩家的选择）。
     void handleWindowIntent(WindowIntent intent);
@@ -103,6 +112,9 @@ public:
 signals:
     void quitDialogVisibleChanged();
     void busyChanged();
+    void quitTextChanged();
+    // 只刷新当前界面文案，不代表任务登记/注销或业务状态变化。
+    void retranslatedChanged();
     void quittingChanged();
     void hiddenByPolicyChanged();
     void confirmOnCloseChanged();
@@ -118,7 +130,7 @@ private:
     struct Task {
         QString id;
         QString kind;
-        QString label;
+        i18n::Message label;
         std::function<void()> cancel;
     };
 

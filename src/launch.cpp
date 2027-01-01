@@ -1,7 +1,11 @@
 #include "launch.h"
+#include "i18n.h"
 
+#include "componentjars.h"
+#include "componentstate.h"
 #include "gameruntime.h"
 #include "legacy.h"
+#include "lwjglcomponents.h"
 #include "versionmeta.h"
 #include "zip.h"
 
@@ -14,6 +18,7 @@
 #include <QJsonObject>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -35,8 +40,6 @@ const QStringList legacyStartMarkers = {
 const QStringList modernStartMarkers = {
     QStringLiteral("textures/atlas/blocks.png-atlas"),
 };
-
-const QString hiddenMarker = QStringLiteral("[已隐藏]");
 
 QString expand(QString value, const QHash<QString, QString> &context)
 {
@@ -92,6 +95,173 @@ bool usesInstallerBootstrapper(const QJsonObject &data)
     return false;
 }
 
+// 受管组合 OptiFine 模组（Forge/NeoForge 组合）：组件缓存 blobs/<optiFineHash>.jar 是
+// 权威内容，mods/<optiFineMod> 是加载器实际读取的位置。启用的 OptiFine 必须让 mods 里
+// 存在内容一致的受管文件，否则 OptiFine 会静默不生效；禁用或未启用时，受管文件不能
+// 继续留在 mods 里被加载器加载。只动当前实例自己的 mods 与缓存，不碰其他实例与
+// 玩家自己的模组；同名不同内容的文件视为冲突，不覆盖。
+QString fileSha256(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file)) return {};
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+bool syncManagedOptiFineMod(const components::Plan &plan, const QString &instanceDirectory,
+                            QString *error)
+{
+    if (plan.optiFineMod.size() == 0 || plan.optiFineHash.size() == 0) return true;
+    const auto pureName = !plan.optiFineMod.contains('/') && !plan.optiFineMod.contains('\\')
+        && plan.optiFineMod != QStringLiteral(".") && plan.optiFineMod != QStringLiteral("..");
+    static const QRegularExpression lowerHex64(QStringLiteral("^[a-f0-9]{64}$"));
+    if (!pureName || plan.optiFineMod != QFileInfo(plan.optiFineMod).fileName()
+        || !lowerHex64.match(plan.optiFineHash).hasMatch()) {
+        *error = i18n::text("launch.managed_mod.error.invalid_record");
+        return false;
+    }
+    // 路径边界：只写、只删本实例目录内的普通文件。实例目录、mods、组件缓存目录或
+    // 受管文件任何一层是符号链接/非目录/非普通文件时拒绝，避免借链接写到或删到实例外。
+    const auto instanceRoot = QDir::cleanPath(instanceDirectory);
+    if (instanceDirectory.size() == 0 || instanceRoot.size() == 0) {
+        *error = i18n::text("launch.managed_mod.error.instance_dir_unavailable");
+        return false;
+    }
+    const QFileInfo instanceInfo(instanceRoot);
+    if (!instanceInfo.isDir() || instanceInfo.isSymLink()) {
+        *error = i18n::text("launch.managed_mod.error.instance_dir_unavailable_detail")
+                     .arg(instanceDirectory);
+        return false;
+    }
+    const auto modsDir = QDir(instanceRoot).filePath(QStringLiteral("mods"));
+    const QFileInfo modsInfo(modsDir);
+    if (modsInfo.isSymLink() || (modsInfo.exists() && !modsInfo.isDir())) {
+        *error = i18n::text("launch.managed_mod.error.mods_dir_unavailable")
+                     .arg(modsDir);
+        return false;
+    }
+    for (const auto &relative : {QStringLiteral(".launcher"),
+                                 QStringLiteral(".launcher/components"),
+                                 QStringLiteral(".launcher/components/blobs")}) {
+        const auto path = QDir(instanceRoot).filePath(relative);
+        const QFileInfo info(path);
+        if (info.isSymLink() || (info.exists() && !info.isDir())) {
+            *error = i18n::text("launch.managed_mod.error.component_cache_unavailable")
+                         .arg(path);
+            return false;
+        }
+    }
+    const auto target = QDir(modsDir).filePath(plan.optiFineMod);
+    const QFileInfo targetInfo(target);
+    if (targetInfo.isSymLink()) {
+        *error = i18n::text("launch.managed_mod.error.target_is_symlink").arg(plan.optiFineMod);
+        return false;
+    }
+    const auto blob = components::artifactPath(instanceRoot, plan.optiFineHash);
+    const QFileInfo blobInfo(blob);
+    if (blobInfo.isSymLink() || (blobInfo.exists() && !blobInfo.isFile())) {
+        *error = i18n::text("launch.managed_mod.error.cache_not_regular_file");
+        return false;
+    }
+    const auto enabled = plan.optiFine.size() > 0 && plan.disabledOptiFine != plan.optiFine;
+    if (enabled) {
+        if (targetInfo.exists()) {
+            if (!targetInfo.isFile()) {
+                *error = i18n::text("launch.managed_mod.error.target_not_regular_file")
+                             .arg(plan.optiFineMod);
+                return false;
+            }
+            if (fileSha256(target) == plan.optiFineHash) return true;
+            *error = i18n::text("launch.managed_mod.error.existing_file_conflict")
+                         .arg(plan.optiFine, plan.optiFineMod);
+            return false;
+        }
+        if (blob.size() == 0 || !blobInfo.isFile()) {
+            *error = i18n::text("launch.managed_mod.error.cache_missing")
+                         .arg(plan.optiFine, plan.optiFineHash.left(12));
+            return false;
+        }
+        if (fileSha256(blob) != plan.optiFineHash) {
+            *error = i18n::text("launch.managed_mod.error.cache_corrupted");
+            return false;
+        }
+        if (!QDir().mkpath(modsDir) || QFileInfo(modsDir).isSymLink()) {
+            *error = i18n::text("launch.managed_mod.error.create_mods_dir_failed").arg(modsDir);
+            return false;
+        }
+        QFile input(blob);
+        if (!input.open(QIODevice::ReadOnly)) {
+            *error = i18n::text("launch.managed_mod.error.read_cache_failed").arg(blob, input.errorString());
+            return false;
+        }
+        QSaveFile output(target);
+        if (!output.open(QIODevice::WriteOnly)) {
+            *error = i18n::text("launch.managed_mod.error.write_mod_failed").arg(target, output.errorString());
+            return false;
+        }
+        // 分块复制，不把整份模组读入内存；按实际写入的字节累计 SHA256，提交前核对
+        // 写入内容与记录的受管哈希一致，失败时 QSaveFile 不替换目标文件。
+        const auto sourceSize = input.size();
+        QCryptographicHash copied(QCryptographicHash::Sha256);
+        QByteArray buffer;
+        buffer.resize(64 * 1024);
+        qint64 total = 0;
+        bool copyOk = sourceSize >= 0;
+        while (copyOk) {
+            const auto got = input.read(buffer.data(), buffer.size());
+            if (got < 0 || (got == 0 && input.error() != QFileDevice::NoError)) {
+                copyOk = false;
+                break;
+            }
+            if (got == 0) break;
+            qint64 offset = 0;
+            while (offset < got) {
+                const auto wrote = output.write(buffer.constData() + offset, got - offset);
+                if (wrote <= 0) {
+                    copyOk = false;
+                    break;
+                }
+                offset += wrote;
+            }
+            if (!copyOk) break;
+            copied.addData(buffer.constData(), got);
+            total += got;
+        }
+        const auto copiedHash = QString::fromLatin1(copied.result().toHex());
+        if (!copyOk || total != sourceSize || copiedHash != plan.optiFineHash) {
+            const auto reason = output.errorString();
+            output.cancelWriting();
+            *error = i18n::text("launch.managed_mod.error.write_verify_failed")
+                         .arg(target, reason);
+            return false;
+        }
+        if (!output.commit()) {
+            const auto reason = output.errorString();
+            output.cancelWriting();
+            *error = i18n::text("launch.managed_mod.error.write_mod_failed").arg(target, reason);
+            return false;
+        }
+        if (fileSha256(target) != plan.optiFineHash) {
+            QFile::remove(target);
+            *error = i18n::text("launch.managed_mod.error.post_write_verify_failed")
+                         .arg(target);
+            return false;
+        }
+        return true;
+    }
+    // 未启用或已禁用：受管文件若仍在 mods 里会被加载器加载，需要移出；缓存保留供再次启用。
+    // 只删除内容哈希与受管记录一致的普通文件；玩家自己的同名文件、符号链接和实例外文件不动。
+    if (targetInfo.exists() && targetInfo.isFile() && fileSha256(target) == plan.optiFineHash) {
+        if (!QFile::remove(target)) {
+            *error = i18n::text("launch.managed_mod.error.remove_disabled_mod_failed")
+                         .arg(target);
+            return false;
+        }
+    }
+    return true;
+}
+
 enum class NativesPreparation { Ready, Failed, Cancelled };
 
 // 把原生库解压到同级的临时目录，全部成功后才替换实例的原生库目录。
@@ -107,7 +277,7 @@ NativesPreparation prepareNatives(const QStringList &archives, const QString &na
     QDir(staging).removeRecursively();
     QDir(backup).removeRecursively();
     if (!QDir().mkpath(staging)) {
-        *error = QStringLiteral("无法建立原生库临时目录 %1").arg(staging);
+        *error = i18n::text("launch.natives.error.create_staging_failed").arg(staging);
         return NativesPreparation::Failed;
     }
     for (const auto &archive : archives) {
@@ -131,7 +301,7 @@ NativesPreparation prepareNatives(const QStringList &archives, const QString &na
     const bool hadPrevious = QFileInfo(nativesDirectory).isDir();
     if (hadPrevious && !QDir().rename(nativesDirectory, backup)) {
         QDir(staging).removeRecursively();
-        *error = QStringLiteral("无法暂存原有原生库 %1").arg(nativesDirectory);
+        *error = i18n::text("launch.natives.error.stash_previous_failed").arg(nativesDirectory);
         return NativesPreparation::Failed;
     }
     if (cancelled()) {
@@ -142,7 +312,7 @@ NativesPreparation prepareNatives(const QStringList &archives, const QString &na
     if (!QDir().rename(staging, nativesDirectory)) {
         if (hadPrevious) QDir().rename(backup, nativesDirectory);
         QDir(staging).removeRecursively();
-        *error = QStringLiteral("无法把原生库放入 %1").arg(nativesDirectory);
+        *error = i18n::text("launch.natives.error.move_into_place_failed").arg(nativesDirectory);
         return NativesPreparation::Failed;
     }
     QDir(backup).removeRecursively();
@@ -166,7 +336,7 @@ QString replaceValues(const QString &text, const QRegularExpression &pattern, in
         if (valueStart < 0) continue;
         result += text.mid(last, match.capturedStart() - last);
         result += text.mid(match.capturedStart(), valueStart - match.capturedStart());
-        result += hiddenMarker;
+        result += i18n::text("launch.redact.hidden");
         last = match.capturedEnd();
     }
     result += text.mid(last);
@@ -221,12 +391,12 @@ QString prepareLegacyAssets(const QString &gameRoot, const QString &instanceDire
             failed << name;
     }
     if (!missing.isEmpty()) {
-        *error = QStringLiteral("旧版资源对象缺失：%1").arg(missing.mid(0, 8).join("、"));
+        *error = i18n::text("launch.legacy_assets.error.objects_missing").arg(missing.mid(0, 8).join(i18n::text("launch.separator.list")));
         return {};
     }
     if (!failed.isEmpty()) {
-        *error = QStringLiteral("无法建立旧版资源目录 %1：%2")
-                     .arg(target, failed.mid(0, 8).join("、"));
+        *error = i18n::text("launch.legacy_assets.error.create_dir_failed")
+                     .arg(target, failed.mid(0, 8).join(i18n::text("launch.separator.list")));
         return {};
     }
     return target;
@@ -241,7 +411,7 @@ bool prepareLegacyHome(const QString &instanceDirectory, QString *home, QString 
 {
     const QString root = QDir(instanceDirectory).filePath(QStringLiteral(".launcher/legacy-home"));
     if (!QDir().mkpath(root)) {
-        *error = QStringLiteral("无法创建旧版实例数据目录 %1").arg(root);
+        *error = i18n::text("launch.legacy_home.error.create_data_dir_failed").arg(root);
         return false;
     }
     const QString target = QFileInfo(instanceDirectory).absoluteFilePath();
@@ -259,7 +429,7 @@ bool prepareLegacyHome(const QString &instanceDirectory, QString *home, QString 
         ready = QDir().mkpath(path);
 #endif
         if (!ready && !QDir().mkpath(path)) {
-            *error = QStringLiteral("无法准备旧版实例目录 %1").arg(path);
+            *error = i18n::text("launch.legacy_home.error.prepare_dir_failed").arg(path);
             return false;
         }
     }
@@ -322,7 +492,8 @@ GameLauncher::GameLauncher(QObject *parent) : QObject(parent)
         if (!starting) return;
         // 运行中崩溃也由 finished 的 CrashExit 报告，这里只处理进程根本没有起来的情况。
         if (error == QProcess::Crashed) return;
-        fail(QStringLiteral("无法启动 Java：%1").arg(process->errorString()));
+        fail(i18n::text("launch.start.error.java_launch_failed").arg(process->errorString()),
+             LaunchFailureKind::JavaStartFailed);
     });
 }
 
@@ -395,13 +566,14 @@ void GameLauncher::flushLog()
     pendingLog.clear();
 }
 
-void GameLauncher::fail(const QString &detail)
+void GameLauncher::fail(const QString &detail, LaunchFailureKind kind)
 {
     if (reported) return;
     reported = true;
     starting = false;
     startingReported = false;
     sawStartMarker = false;
+    lastFailureKind = kind;
     emit phaseChanged(LaunchPhase::Failed, detail);
 }
 
@@ -423,52 +595,82 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
     };
     if (cancelled()) return aborted();
 
-    const QDir version(request.versionDirectory);
+    // 版本组件方案：方案里的版本目录是应用组件后的生效目录；旧调用没有方案时
+    // 退回请求里的版本目录，原版启动行为保持不变。
+    const auto componentPlan = request.components;
+    const auto versionDirectory = componentPlan.versionDirectory.size() == 0
+        ? request.versionDirectory
+        : componentPlan.versionDirectory;
+    const QDir version(versionDirectory);
     if (!version.exists())
-        return failed(QStringLiteral("找不到版本文件夹 %1").arg(request.versionDirectory));
+        return failed(i18n::text("launch.prepare.error.version_dir_missing").arg(versionDirectory));
     const auto versionId = version.dirName();
     mcmeta::LayeredVersion layered;
     QString error;
     if (!mcmeta::resolveVersion(version.absolutePath(), &layered, &error))
         return failed(error);
     if (cancelled()) return aborted();
-    const auto data = layered.data;
+    const auto gameRoot = mcmeta::gameRootFor(version.absolutePath());
+    if (gameRoot.isEmpty())
+        return failed(i18n::text("launch.error.game_root_unknown"));
+    // 应用 LWJGL 组件：在运行架构与依赖库计算之前把版本元数据里的 LWJGL 换成目标
+    // 版本库（空 = 随版本，不改动）；之后重新计算架构与依赖，原生库也按新结果解压。
+    auto data = layered.data;
+    // 目标版本与版本当前生效的 LWJGL 相同时无需替换（例如记录里仍写着当前版本）。
+    if (componentPlan.lwjgl.trimmed().size() > 0
+        && componentPlan.lwjgl.trimmed() != components::lwjglVersion(data)) {
+        QString lwjglError;
+        if (!components::applyLwjgl(&data, gameRoot, componentPlan.lwjgl.trimmed(), &lwjglError)) {
+            if (cancelled()) return aborted();
+            return failed(i18n::text("launch.prepare.error.apply_lwjgl_failed")
+                              .arg(componentPlan.lwjgl.trimmed(),
+                                   lwjglError.size() == 0
+                                       ? i18n::text("launch.prepare.error.no_compatible_lwjgl")
+                                       : lwjglError));
+        }
+        if (cancelled()) return aborted();
+    }
     // 现代版本只在渲染初始化完成后把图集创建写入日志；旧格式版本只认资源与窗口
     // 初始化之后才会出现的信号，未知旧版没有命中时保守按启动失败处理。
     const auto startMarkers = legacy::usesLegacyArguments(data) ? legacyStartMarkers
                                                                 : modernStartMarkers;
     // resolveVersion 已把继承层合并成可启动的元数据（工单 20），无需再拒绝继承版本。
     // 先确定游戏运行架构：Java、依赖库与原生库都按它核对，同一进程内不混用架构。
+    // 应用 LWJGL 之后重新计算：换入的库参与架构与依赖选择。
     const auto plan = planGameRuntime(data, environment);
     if (!plan.usable())
-        return failed(QStringLiteral("没有可用的游戏运行架构：\n%1\n%2")
+        return failed(i18n::text("launch.prepare.error.no_usable_runtime_architecture")
                           .arg(plan.missing.join('\n'), plan.notes.join('\n')));
     if (cancelled()) return aborted();
-    const auto gameRoot = mcmeta::gameRootFor(version.absolutePath());
-    if (gameRoot.isEmpty())
-        return failed(QStringLiteral("无法确定游戏根目录，请选择 versions 目录下的版本文件夹"));
     const QDir instance(request.instanceDirectory);
     if (!instance.exists() && !QDir().mkpath(request.instanceDirectory))
-        return failed(QStringLiteral("无法创建游戏实例目录 %1").arg(request.instanceDirectory));
+        return failed(i18n::text("launch.prepare.error.create_instance_dir_failed").arg(request.instanceDirectory));
+    {
+        // 受管组合 OptiFine 模组：按方案补齐或移出实例 mods 下的受管文件，不静默失效或生效。
+        QString modError;
+        if (!syncManagedOptiFineMod(componentPlan, instance.absolutePath(), &modError))
+            return failed(modError);
+        if (cancelled()) return aborted();
+    }
     if (!QFileInfo(request.javaExecutable).isFile())
-        return failed(QStringLiteral("找不到 Java 运行时 %1").arg(request.javaExecutable));
+        return failed(i18n::text("launch.prepare.error.java_runtime_missing").arg(request.javaExecutable));
     {
         // Java 与原生库必须属于同一架构；未知架构不能当成已核对。
         const auto javaArch = javaRuntimeArchitecture(request.javaExecutable);
         if (plan.translated) {
             if (javaArch.isEmpty())
                 return failed(
-                    QStringLiteral("无法确认 Java 架构为 x86_64，不能确认整套 x86_64 转译"));
+                    i18n::text("launch.error.java_arch_x86_64_unconfirmed"));
             if (javaArch != QStringLiteral("x86_64"))
-                return failed(QStringLiteral("游戏运行架构为 x86_64（转译），当前 Java 为 %1 架构")
+                return failed(i18n::text("launch.prepare.error.translated_java_arch_mismatch")
                                   .arg(javaArch));
         } else if (!javaArch.isEmpty() && javaArch != plan.gameArchitecture) {
-            return failed(QStringLiteral("游戏运行架构为 %1，当前 Java 为 %2 架构")
+            return failed(i18n::text("launch.error.java_arch_mismatch")
                               .arg(plan.gameArchitecture, javaArch));
         }
     }
     if (request.username.trimmed().isEmpty())
-        return failed(QStringLiteral("请先填写离线玩家名"));
+        return failed(i18n::text("launch.prepare.error.offline_username_missing"));
     if (cancelled()) return aborted();
 
     QStringList classpath;
@@ -476,13 +678,27 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
     QStringList missing;
     // 客户端 jar 与版本目录同名（旧导入目录的目录名可能与描述里的 id 不同）。
     const auto baseJarName = QFileInfo(layered.baseDirectory).fileName();
-    const auto clientJar = layered.baseDirectory + '/' + baseJarName + ".jar";
+    const auto baseJar = layered.baseDirectory + '/' + baseJarName + ".jar";
     // patched 启动器（Forge/NeoForge）由 BootstrapLauncher 从 library_directory 取
     // 自己的客户端，原版 jar 不进入 classpath；Fabric、Quilt 与 LiteLoader
     // 仍需要原版 jar。
-    if (!usesInstallerBootstrapper(data)) {
-        if (!QFileInfo(clientJar).isFile()) missing << baseJarName + ".jar";
-        classpath << clientJar;
+    const bool bootstrap = usesInstallerBootstrapper(data);
+    const bool mergeClient = components::hasCoreChange(componentPlan);
+    // 声明的核心补丁/替换要合并进原版客户端：BootstrapLauncher 不使用原版客户端，
+    // 合并结果不会进入实际启动，不能静默当作已生效；报明原因并提示切换加载器或移除。
+    if (mergeClient && bootstrap) {
+        const auto loaderName = componentPlan.loader == QStringLiteral("neoforge")
+            ? QStringLiteral("NeoForge")
+            : componentPlan.loader == QStringLiteral("forge")
+                ? QStringLiteral("Forge")
+                : (layered.loaderName.size() > 0 ? layered.loaderName
+                                                 : QStringLiteral("Forge/NeoForge"));
+        return failed(i18n::text("launch.prepare.error.bootstrap_core_change_unsupported")
+                          .arg(loaderName));
+    }
+    if (!bootstrap) {
+        if (!QFileInfo(baseJar).isFile()) missing << baseJarName + ".jar";
+        classpath << baseJar;
     }
     // 依赖库与原生库都来自同一次架构选择（plan），避免各模块自行解释平台与架构；
     // 旧格式的 natives 映射与 classifiers 也由同一次选择产出。
@@ -509,8 +725,28 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
         if (entry.native) natives << full;
     }
     if (!missing.isEmpty())
-        return failed(QStringLiteral("启动所需文件缺失：%1").arg(missing.join("、")));
+        return failed(i18n::text("launch.prepare.error.required_files_missing").arg(missing.join(i18n::text("launch.separator.list"))));
     if (cancelled()) return aborted();
+    // 核心补丁与核心替换：合并结果必须取代 classpath 中原有的客户端 JAR（原版或替换），
+    // 共享的原版客户端 JAR 只读不改；合成缓存只写在实例自己的 .launcher/components 下。
+    if (mergeClient) {
+        QString mergedJar;
+        QString mergeError;
+        const auto isCancelled = [&cancel] { return cancel && cancel->isCancelled(); };
+        if (!components::prepareClient(componentPlan, instance.absolutePath(), baseJar, &mergedJar,
+                                       &mergeError, isCancelled)) {
+            if (cancelled()) return aborted();
+            return failed(i18n::text("launch.prepare.error.prepare_client_patch_failed")
+                              .arg(mergeError.size() == 0 ? i18n::text("launch.prepare.error.client_merge_failed")
+                                                          : mergeError));
+        }
+        if (cancelled()) return aborted();
+        if (mergedJar.size() == 0 || !QFileInfo(mergedJar).isFile())
+            return failed(i18n::text("launch.prepare.error.merged_client_jar_missing"));
+        if (classpath.size() == 0 || classpath.first() != baseJar)
+            return failed(i18n::text("launch.prepare.error.merged_client_not_primary"));
+        classpath[0] = mergedJar;
+    }
 
     // 原生库按游戏运行架构分目录解压，避免上一次不同架构的 .so/.dll 被混入。
     // 解压先进同级临时目录，全部成功后才替换；失败或取消时保留上一次的原生库与存档。
@@ -520,8 +756,7 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
     const auto nativesResult = prepareNatives(natives, nativesDir, cancel, &extractionError);
     if (nativesResult == NativesPreparation::Cancelled) return aborted();
     if (nativesResult == NativesPreparation::Failed) {
-        return failed(QStringLiteral("%1。已保留原有实例的原生库与存档；请检查磁盘空间后重试启动，"
-                                     "或重新安装该版本后再试。")
+        return failed(i18n::text("launch.prepare.error.natives_extract_failed")
                           .arg(extractionError));
     }
     if (cancelled()) return aborted();
@@ -530,7 +765,7 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
     const bool modernArguments = data.value("arguments").toObject().value("game").isArray();
     if (!legacyArguments && !modernArguments)
         return failed(
-            QStringLiteral("版本描述缺少启动参数（minecraftArguments 或 arguments.game）"));
+            i18n::text("launch.prepare.error.arguments_missing"));
     QString legacyHome;
     const bool legacyHomeIsolation = legacyArguments && legacy::usesPre16Assets(data);
     if (legacyHomeIsolation) {
@@ -587,7 +822,7 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
         const auto id = logging.value("file").toObject().value("id").toString();
         const auto path = assets + "/log_configs/" + id;
         if (!mcmeta::safeRelative(id) || id.contains('/') || !QFileInfo(path).isFile())
-            return failed(QStringLiteral("缺少日志配置 %1").arg(id));
+            return failed(i18n::text("launch.prepare.error.logging_config_missing").arg(id));
         context.insert("path", QDir::toNativeSeparators(path));
         jvm << expand(logging.value("argument").toString(), context);
     }
@@ -597,7 +832,7 @@ LaunchPreparation prepareLaunch(const LaunchRequest &request, const RuntimeEnvir
         jvm << arguments(data.value("arguments").toObject().value("jvm").toArray(), context);
     }
     const auto mainClass = data.value("mainClass").toString();
-    if (mainClass.isEmpty()) return failed(QStringLiteral("版本描述缺少主类"));
+    if (mainClass.isEmpty()) return failed(i18n::text("launch.prepare.error.main_class_missing"));
     QStringList gameArgs;
     if (legacyArguments) {
         for (const auto &token :
@@ -653,7 +888,8 @@ void GameLauncher::beginPreparation()
     translatedLaunch = false;
     command.clear();
     logFilePath.clear();
-    emit phaseChanged(LaunchPhase::Preparing, QStringLiteral("正在准备启动参数"));
+    lastFailureKind = LaunchFailureKind::None;
+    emit phaseChanged(LaunchPhase::Preparing, i18n::text("launch.phase.preparing"));
 }
 
 void GameLauncher::startPrepared(const LaunchPreparation &preparation)
@@ -664,11 +900,12 @@ void GameLauncher::startPrepared(const LaunchPreparation &preparation)
 void GameLauncher::startPrepared(const LaunchPreparation &preparation, bool waitForStarted)
 {
     if (!preparation.ready) {
-        if (!preparation.cancelled) fail(preparation.error);
+        // 外部准备错误不是 Java 进程失败：类别保持 None，界面沿用原因文本兜底。
+        if (!preparation.cancelled) fail(preparation.error, LaunchFailureKind::None);
         return;
     }
     if (running()) {
-        fail(QStringLiteral("游戏已经在运行"));
+        fail(i18n::text("launch.start.error.already_running"), LaunchFailureKind::None);
         return;
     }
     activeStartMarkers = preparation.startMarkers;
@@ -693,7 +930,8 @@ void GameLauncher::startPrepared(const LaunchPreparation &preparation, bool wait
     // 在拥有 QProcess 的线程上送达，界面线程不会被慢启动卡住。
     if (!waitForStarted) return;
     if (!process->waitForStarted(10000)) {
-        fail(QStringLiteral("无法启动 Java：%1").arg(process->errorString()));
+        fail(i18n::text("launch.start.error.java_launch_failed").arg(process->errorString()),
+             LaunchFailureKind::JavaStartFailed);
         return;
     }
     emitStartingOnce();
@@ -702,7 +940,7 @@ void GameLauncher::startPrepared(const LaunchPreparation &preparation, bool wait
 void GameLauncher::start(const LaunchRequest &request)
 {
     if (running()) {
-        fail(QStringLiteral("游戏已经在运行"));
+        fail(i18n::text("launch.start.error.already_running"), LaunchFailureKind::None);
         return;
     }
     beginPreparation();
@@ -721,7 +959,7 @@ void GameLauncher::emitStartingOnce()
     if (!starting || reported || startingReported) return;
     startingReported = true;
     emit phaseChanged(LaunchPhase::Starting,
-                      QStringLiteral("游戏进程已创建，等待运行信号"));
+                      i18n::text("launch.phase.starting"));
 }
 
 void GameLauncher::handleOutput()
@@ -737,7 +975,7 @@ void GameLauncher::handleOutput()
         for (const auto &marker : activeStartMarkers) {
             if (text.contains(marker)) {
                 sawStartMarker = true;
-                emit phaseChanged(LaunchPhase::Running, QStringLiteral("游戏已启动"));
+                emit phaseChanged(LaunchPhase::Running, i18n::text("launch.phase.running"));
                 break;
             }
         }
@@ -755,14 +993,17 @@ void GameLauncher::handleFinished(int exitCode, QProcess::ExitStatus status)
     if (sawStartMarker) {
         sawStartMarker = false;
         emit phaseChanged(LaunchPhase::Exited,
-                          QStringLiteral("游戏已退出（代码 %1）").arg(exitCode));
+                          i18n::text("launch.phase.exited").arg(exitCode));
         return;
     }
     const auto text = redactSecrets(QString::fromUtf8(tail)).trimmed();
     const auto reason = status == QProcess::CrashExit
-        ? QStringLiteral("游戏进程异常结束")
-        : QStringLiteral("游戏提前退出（代码 %1）").arg(exitCode);
+        ? i18n::text("launch.phase.crashed")
+        : i18n::text("launch.phase.exited_early").arg(exitCode);
     sawStartMarker = false;
+    // 类别由进程退出方式决定，不受日志内容影响；日志只用于补充可读原因。
+    lastFailureKind = status == QProcess::CrashExit ? LaunchFailureKind::Crashed
+                                                     : LaunchFailureKind::ExitedEarly;
     emit phaseChanged(LaunchPhase::Failed,
                       text.isEmpty() ? reason : reason + "\n" + text.right(600));
 }

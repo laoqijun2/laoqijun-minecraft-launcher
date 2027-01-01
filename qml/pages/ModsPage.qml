@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 // 模组页（工单 06）：选择实例 → 选择要添加的模组 JAR → 查询 Fabric API 等前置库
 // （Modrinth 官方，核对 SHA1/大小）→ 预览 → 补齐到实例 mods 目录。
@@ -11,7 +12,7 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: root
     objectName: "page-mods"
-    title: "模组"
+    title: qsTrId("home.nav.mods")
 
     // 上下文属性 mods（ModsController）、app（AppController）；独立测试可注入假对象。
     property var ctrl: (typeof mods !== "undefined" ? mods : null)
@@ -45,6 +46,7 @@ Kirigami.ScrollablePage {
             root.appController.navigate(page)
     }
 
+
     function stateColor(state) {
         if (state === "satisfied" || state === "ready")
             return Kirigami.Theme.positiveTextColor
@@ -77,7 +79,7 @@ Kirigami.ScrollablePage {
                 Kirigami.Heading {
                     Layout.alignment: Qt.AlignHCenter
                     level: 2
-                    text: "还没有游戏实例"
+                    text: qsTrId("home.common.noInstances")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
@@ -86,19 +88,19 @@ Kirigami.ScrollablePage {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "前置库补齐需要一个带 Fabric Loader 的游戏实例。请先到首页或下载页安装版本、创建或导入实例，再回来添加模组。"
+                    text: qsTrId("home.mods.empty.note")
                 }
                 RowLayout {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "goHomeButton"
-                        text: "去首页"
+                        text: qsTrId("home.mods.goHome")
                         onClicked: root.navigateTo("home")
                     }
                     QQC2.Button {
                         objectName: "goDownloadButton"
-                        text: "去下载版本"
+                        text: qsTrId("home.common.goToDownload")
                         highlighted: true
                         onClicked: root.navigateTo("download")
                     }
@@ -117,13 +119,13 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "选择实例"
+                        text: qsTrId("home.mods.instance.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Button {
                         objectName: "refreshInstancesButton"
-                        text: "刷新实例列表"
+                        text: qsTrId("home.mods.instance.refresh")
                         enabled: root.ctrl !== null && !root.ctrl.busy
                         onClicked: if (root.ctrl) root.ctrl.refresh()
                     }
@@ -132,7 +134,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "模组和前置库只会写入所选实例自己的 mods 目录；共享的游戏版本与其它实例不受影响。"
+                    text: qsTrId("home.mods.instance.note")
                 }
                 QQC2.ComboBox {
                     id: instanceCombo
@@ -154,9 +156,11 @@ Kirigami.ScrollablePage {
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
                     text: root.ctrl
-                          ? "游戏版本：" + (root.ctrl.gameVersion !== "" ? root.ctrl.gameVersion : "未知")
-                            + " · 加载器：" + (root.ctrl.loaderName !== "" ? root.ctrl.loaderName : "未知")
-                            + " · " + root.ctrl.javaText
+                          ? Format.formatArgs(qsTrId("home.mods.instance.target"), [
+                                root.ctrl.gameVersion !== "" ? root.ctrl.gameVersion : qsTrId("home.common.unknown"),
+                                root.ctrl.loaderName !== "" ? root.ctrl.loaderName : qsTrId("home.common.unknown"),
+                                root.ctrl.javaText
+                            ])
                           : ""
                 }
                 QQC2.Label {
@@ -164,14 +168,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WrapAnywhere
                     color: Kirigami.Theme.neutralTextColor
-                    text: root.ctrl ? "mods 目录：" + root.ctrl.modsDirectory : ""
+                    text: root.ctrl ? qsTrId("home.mods.instance.modsDir").arg(root.ctrl.modsDirectory) : ""
                 }
                 QQC2.Label {
                     objectName: "versionDirectoryLabel"
                     Layout.fillWidth: true
                     wrapMode: Text.WrapAnywhere
                     color: Kirigami.Theme.neutralTextColor
-                    text: root.ctrl ? "版本目录：" + root.ctrl.versionDirectory : ""
+                    text: root.ctrl ? qsTrId("home.mods.instance.versionDir").arg(root.ctrl.versionDirectory) : ""
                 }
             }
         }
@@ -185,29 +189,27 @@ Kirigami.ScrollablePage {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
                     level: 2
-                    text: "要添加的模组"
+                    text: qsTrId("home.mods.files.title")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "选择要添加的模组 JAR（例如 AppleSkin.jar）。启动器会读取其中的 fabric.mod.json，"
-                          + "查询并补齐 Fabric API 等前置库（Modrinth 官方发布，核对 SHA1 与大小）；"
-                          + "已有同名但内容不同的文件会被列为冲突，不会覆盖。"
+                text: qsTrId("home.mods.files.intro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "selectModsButton"
-                        text: "选择模组文件…"
+                        text: qsTrId("home.mods.files.select")
                         enabled: root.ctrl !== null && !root.ctrl.busy
                         onClicked: modFileDialog.open()
                     }
                     QQC2.Button {
                         objectName: "clearModsButton"
-                        text: "清空选择"
+                        text: qsTrId("home.mods.files.clear")
                         enabled: root.ctrl !== null && !root.ctrl.busy && root.ctrl.modFileCount > 0
                         onClicked: if (root.ctrl) root.ctrl.clearModFiles()
                     }
@@ -215,7 +217,7 @@ Kirigami.ScrollablePage {
                     QQC2.Label {
                         objectName: "modFileCountLabel"
                         color: Kirigami.Theme.neutralTextColor
-                        text: root.ctrl ? "已选 " + root.ctrl.modFileCount + " 个文件" : ""
+                        text: root.ctrl ? qsTrId("home.mods.files.count").arg(root.ctrl.modFileCount) : ""
                     }
                 }
                 QQC2.Label {
@@ -224,7 +226,7 @@ Kirigami.ScrollablePage {
                     wrapMode: Text.WordWrap
                     visible: root.ctrl !== null && root.ctrl.modFileCount === 0
                     color: Kirigami.Theme.neutralTextColor
-                    text: "尚未选择模组文件 · 点击「选择模组文件…」挑选要添加的 .jar。"
+                    text: qsTrId("home.mods.files.empty")
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -255,7 +257,7 @@ Kirigami.ScrollablePage {
                             }
                             QQC2.Button {
                                 objectName: "removeModFileButton"
-                                text: "移除"
+                                text: qsTrId("home.common.remove")
                                 enabled: root.ctrl !== null && !root.ctrl.busy
                                 onClicked: if (root.ctrl) root.ctrl.removeModFile(modelData.path)
                             }
@@ -273,27 +275,27 @@ Kirigami.ScrollablePage {
             visible: root.ctrl !== null && root.ctrl.hasInstances
             QQC2.Button {
                 objectName: "queryButton"
-                text: "查询前置库"
+                text: qsTrId("home.mods.action.query")
                 highlighted: root.ctrl ? root.ctrl.state !== "preview" : false
                 enabled: root.ctrl !== null && !root.ctrl.busy && root.ctrl.modFileCount > 0
                 onClicked: if (root.ctrl) root.ctrl.query()
             }
             QQC2.Button {
                 objectName: "startModsButton"
-                text: "补齐到实例"
+                text: qsTrId("home.mods.action.install")
                 highlighted: true
                 enabled: root.ctrl !== null && root.ctrl.canInstall
                 onClicked: if (root.ctrl) root.ctrl.start()
             }
             QQC2.Button {
                 objectName: "cancelModsButton"
-                text: "取消"
+                text: qsTrId("home.common.cancel")
                 visible: root.ctrl !== null && root.ctrl.busy
                 onClicked: if (root.ctrl) root.ctrl.cancel()
             }
             QQC2.Button {
                 objectName: "retryModsButton"
-                text: "重试"
+                text: qsTrId("home.common.retry")
                 visible: root.ctrl !== null
                          && (root.ctrl.state === "error" || root.ctrl.state === "cancelled")
                 enabled: root.ctrl !== null && !root.ctrl.busy
@@ -368,7 +370,7 @@ Kirigami.ScrollablePage {
                     color: Kirigami.Theme.textColor
                     visible: root.ctrl !== null && root.ctrl.errorSuggestion !== ""
                     text: root.ctrl && root.ctrl.errorSuggestion !== ""
-                          ? "恢复建议：" + root.ctrl.errorSuggestion : ""
+                          ? qsTrId("home.common.recoverySuggestion").arg(root.ctrl.errorSuggestion) : ""
                 }
             }
         }
@@ -384,7 +386,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "前置库预览"
+                        text: qsTrId("home.mods.preview.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
@@ -404,11 +406,11 @@ Kirigami.ScrollablePage {
                                    : Kirigami.Theme.highlightedTextColor
                             text: {
                                 if (!root.ctrl) return ""
-                                if (root.ctrl.state === "preview") return root.ctrl.canInstall ? "待补齐" : "有待处理项"
-                                if (root.ctrl.state === "ready") return "已就绪"
-                                if (root.ctrl.state === "done") return "已补齐"
-                                if (root.ctrl.state === "cancelled") return "已取消"
-                                if (root.ctrl.state === "installing") return "补齐中"
+                                if (root.ctrl.state === "preview") return root.ctrl.canInstall ? qsTrId("home.mods.state.pendingInstall") : qsTrId("home.mods.state.needsAttention")
+                                if (root.ctrl.state === "ready") return qsTrId("home.mods.state.ready")
+                                if (root.ctrl.state === "done") return qsTrId("home.mods.state.done")
+                                if (root.ctrl.state === "cancelled") return qsTrId("home.mods.state.cancelled")
+                                if (root.ctrl.state === "installing") return qsTrId("home.mods.state.installing")
                                 return ""
                             }
                         }
@@ -472,13 +474,13 @@ Kirigami.ScrollablePage {
                                         objectName: "previewItemVersion"
                                         visible: modelData.version !== ""
                                         color: Kirigami.Theme.textColor
-                                        text: "版本：" + modelData.version
+                                        text: qsTrId("home.mods.preview.version").arg(modelData.version)
                                     }
                                     QQC2.Label {
                                         objectName: "previewItemSize"
                                         visible: modelData.sizeText !== ""
                                         color: Kirigami.Theme.textColor
-                                        text: "大小：" + modelData.sizeText
+                                        text: qsTrId("home.mods.preview.size").arg(modelData.sizeText)
                                     }
                                     QQC2.Label {
                                         objectName: "previewItemSource"
@@ -502,9 +504,17 @@ Kirigami.ScrollablePage {
                                     wrapMode: Text.WordWrap
                                     visible: modelData.constraintsText !== ""
                                              || modelData.requiredByText !== ""
-                                    color: Kirigami.Theme.neutralTextColor
-                                    text: (modelData.requiredByText !== "" ? "被依赖：" + modelData.requiredByText + "  " : "")
-                                          + (modelData.constraintsText !== "" ? "约束：" + modelData.constraintsText : "")
+                                    text: {
+                                        var requiredBy = modelData.requiredByText
+                                        var constraints = modelData.constraintsText
+                                        if (requiredBy !== "" && constraints !== "")
+                                            return Format.formatArgs(qsTrId("home.mods.preview.requiredByAndConstraints"), [requiredBy, constraints])
+                                        if (requiredBy !== "")
+                                            return qsTrId("home.mods.preview.requiredBy").arg(requiredBy) + "  "
+                                        if (constraints !== "")
+                                            return qsTrId("home.mods.preview.constraints").arg(constraints)
+                                        return ""
+                                    }
                                 }
                             }
                         }
@@ -518,7 +528,7 @@ Kirigami.ScrollablePage {
                     color: Kirigami.Theme.neutralTextColor
                     text: {
                         if (!root.ctrl || root.ctrl.previewNotes.length === 0) return ""
-                        return "说明：\n· " + root.ctrl.previewNotes.join("\n· ")
+                        return qsTrId("home.mods.preview.notes").arg(root.ctrl.previewNotes.join("\n· "))
                     }
                 }
             }
@@ -559,8 +569,7 @@ Kirigami.ScrollablePage {
                     color: Kirigami.Theme.neutralTextColor
                     visible: root.ctrl !== null && root.ctrl.state === "done"
                     text: root.ctrl
-                          ? "新增 " + root.ctrl.addedCount + " 个文件 · 其中下载前置库 "
-                            + root.ctrl.downloadedCount + " 个 · 复用 " + root.ctrl.reusedCount + " 个"
+                          ? Format.formatArgs(qsTrId("home.mods.result.counts"), [root.ctrl.addedCount, root.ctrl.downloadedCount, root.ctrl.reusedCount])
                           : ""
                 }
                 QQC2.Label {
@@ -570,14 +579,14 @@ Kirigami.ScrollablePage {
                     color: Kirigami.Theme.neutralTextColor
                     visible: root.ctrl !== null && root.ctrl.addedFiles.length > 0
                     text: root.ctrl && root.ctrl.addedFiles.length > 0
-                          ? "已写入：" + root.ctrl.addedFiles.join("、") : ""
+                          ? qsTrId("home.mods.result.files").arg(root.ctrl.addedFiles.join(qsTrId("app.separator.list"))) : ""
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "requeryButton"
-                        text: "重新查询"
+                        text: qsTrId("home.mods.action.requery")
                         enabled: root.ctrl !== null && !root.ctrl.busy
                         onClicked: if (root.ctrl) root.ctrl.query()
                     }
@@ -590,9 +599,11 @@ Kirigami.ScrollablePage {
     FileDialog {
         id: modFileDialog
         objectName: "modFileDialog"
-        title: "选择要添加的模组"
+        title: qsTrId("home.mods.files.dialogTitle")
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["Fabric 模组 (*.jar)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("home.mods.files.filter.fabric"), qsTrId("home.mods.files.filter.all")]
         onAccepted: {
             var paths = []
             for (var index = 0; index < selectedFiles.length; ++index)

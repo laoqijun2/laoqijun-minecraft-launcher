@@ -8,17 +8,26 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 import "../dialogs"
+import "../Format.js" as Format
 
 Kirigami.Page {
     id: page
     objectName: "page-instances"
-    title: "实例"
+    title: qsTrId("home.nav.instances")
     // 页面内边距由 Page 的 contentItem 处理；ColumnLayout 填满内容区，顶部与底部操作不随列表滚动。
     padding: Kirigami.Units.largeSpacing
 
     property var controller: (typeof instances !== "undefined" ? instances : null)
     property var appController: (typeof app !== "undefined" ? app : null)
-    property string actionMessage: ""
+    // 操作失败提示保存“文案工厂 + 原始动态文本”，展示为只读绑定；切换界面语言后随重译自动刷新。
+    property var actionSpec: null
+    property string actionRaw: ""
+    readonly property string actionMessage: page.actionRaw.length > 0 ? page.actionRaw : (page.actionSpec ? page.actionSpec() : "")
+
+    function setActionMessage(spec, raw) {
+        page.actionSpec = spec || null
+        page.actionRaw = raw || ""
+    }
     // 双击识别：选中会刷新模型并重建行委托，不能依赖委托内自身累计两次点击；
     // 记录最近一次单击的实例与时间，短时间内再次单击同一实例即视为双击打开管理。
     property string lastClickId: ""
@@ -46,7 +55,7 @@ Kirigami.Page {
             page.appController.navigate(target)
     }
     function requestNewInstance() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         var host = Window.window
         if (host && typeof host.openNewInstanceWindow === "function") {
             host.openNewInstanceWindow("custom")
@@ -55,7 +64,7 @@ Kirigami.Page {
         page.newInstanceRequested()
     }
     function requestInstanceManage(instanceId) {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         if (!instanceId || instanceId.length === 0)
             return
         var host = Window.window
@@ -66,7 +75,7 @@ Kirigami.Page {
         page.instanceManageRequested(instanceId)
     }
     function selectInstance(instanceId) {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         if (page.controller && instanceId && instanceId.length > 0)
             page.controller.selectInstance(instanceId)
     }
@@ -86,18 +95,19 @@ Kirigami.Page {
         page.selectInstance(instanceId)
     }
     function openImportDialog() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         importLoader.open()
     }
     function openSelectedFolder() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         if (!page.controller || page.selectedId.length === 0)
             return
         if (!page.controller.openInstanceFolder(page.selectedId))
-            page.actionMessage = page.controller.actionError || "无法打开实例目录。"
+            page.setActionMessage(page.controller.actionError ? null : function() { return qsTrId("home.common.openFolderFailed") },
+                                  page.controller.actionError || "")
     }
     function launchSelected() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         if (!page.controller || page.selectedId.length === 0)
             return
         if (page.selectedRunning) {
@@ -120,12 +130,14 @@ Kirigami.Page {
         else
             ok = page.controller.launch()
         if (!ok)
-            page.actionMessage = page.controller.actionError || "无法启动游戏。"
+            page.setActionMessage(page.controller.actionError ? null : function() { return qsTrId("home.common.launchFailed") },
+                                  page.controller.actionError || "")
     }
+
     function launchButtonText() {
-        if (page.selectedRunning) return "停止游戏"
-        if (page.selectedPreparing) return "取消启动"
-        return "启动游戏"
+        if (page.selectedRunning) return qsTrId("home.common.stopGame")
+        if (page.selectedPreparing) return qsTrId("home.common.cancelStart")
+        return qsTrId("home.launch")
     }
     function openDeleteDialog() {
         if (!page.controller || page.selectedId.length === 0)
@@ -172,25 +184,25 @@ Kirigami.Page {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 2
-                text: "游戏实例"
+                text: qsTrId("home.common.gameInstances")
                 color: Kirigami.Theme.textColor
             }
             QQC2.Label {
                 objectName: "instancesCountLabel"
                 visible: page.controller ? page.controller.hasInstances : false
                 color: Kirigami.Theme.neutralTextColor
-                text: page.controller ? ("共 " + page.controller.instanceCount + " 个实例") : ""
+                text: page.controller ? qsTrId("home.instances.count").arg(page.controller.instanceCount) : ""
             }
             QQC2.Button {
                 objectName: "addInstanceButton"
-                text: "添加实例"
+                text: qsTrId("home.common.addInstance")
                 highlighted: true
                 icon.name: "list-add"
                 onClicked: page.requestNewInstance()
             }
             QQC2.Button {
                 objectName: "importButton"
-                text: "导入"
+                text: qsTrId("home.instances.import")
                 icon.name: "document-import"
                 onClicked: page.openImportDialog()
             }
@@ -220,34 +232,34 @@ Kirigami.Page {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: "还没有游戏实例"
+                    text: qsTrId("home.common.noInstances")
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "添加实例可安装新版本或导入整合包；也可以导入本地已有的游戏目录/实验版压缩包。每个实例都有独立的存档、模组和配置。"
+                    text: qsTrId("home.instances.empty.note")
                 }
                 RowLayout {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "emptyAddInstanceButton"
-                        text: "添加实例"
+                        text: qsTrId("home.common.addInstance")
                         highlighted: true
                         icon.name: "list-add"
                         onClicked: page.requestNewInstance()
                     }
                     QQC2.Button {
                         objectName: "emptyDownloadButton"
-                        text: "去下载版本"
+                        text: qsTrId("home.common.goToDownload")
                         icon.name: "download"
                         onClicked: page.navigate("download")
                     }
                     QQC2.Button {
                         objectName: "emptyImportButton"
-                        text: "导入本地游戏"
+                        text: qsTrId("home.common.importLocalGame")
                         icon.name: "document-import"
                         onClicked: page.openImportDialog()
                     }
@@ -365,7 +377,7 @@ Kirigami.Page {
                                     QQC2.Label {
                                         id: runningRowLabel
                                         anchors.centerIn: parent
-                                        text: "运行中"
+                                        text: qsTrId("home.instances.badge.running")
                                         font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
                                         color: Kirigami.Theme.positiveTextColor
                                     }
@@ -379,7 +391,7 @@ Kirigami.Page {
                                     QQC2.Label {
                                         id: selectedLabel
                                         anchors.centerIn: parent
-                                        text: "当前选中"
+                                        text: qsTrId("home.instances.badge.selected")
                                         color: Kirigami.Theme.highlightedTextColor
                                         font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
                                     }
@@ -404,7 +416,7 @@ Kirigami.Page {
                         }
                         QQC2.Button {
                             objectName: "instanceManageButton_" + instanceRow.instanceId
-                            text: "管理"
+                            text: qsTrId("home.instances.manage")
                             icon.name: "configure"
                             onClicked: page.requestInstanceManage(instanceRow.instanceId)
                         }
@@ -419,14 +431,14 @@ Kirigami.Page {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Button {
                 objectName: "openFolderButton"
-                text: "打开实例目录"
+                text: qsTrId("home.common.openInstanceFolder")
                 icon.name: "folder-open"
                 enabled: page.selectedId.length > 0
                 onClicked: page.openSelectedFolder()
             }
             DangerButton {
                 objectName: "deleteInstanceButton"
-                text: "删除实例"
+                text: qsTrId("home.common.deleteInstance")
                 enabled: page.selectedId.length > 0 && !page.selectedRunning
                 onClicked: page.openDeleteDialog()
             }
@@ -435,7 +447,7 @@ Kirigami.Page {
                 wrapMode: Text.WordWrap
                 font.pointSize: Math.max(9, Kirigami.Theme.defaultFont.pointSize - 1)
                 color: Kirigami.Theme.neutralTextColor
-                text: "单击选中，双击或点「管理」打开实例管理窗口（设置、文件、世界、日志与导出）。"
+                text: qsTrId("home.instances.hint")
             }
             QQC2.BusyIndicator {
                 running: page.selectedPreparing
@@ -465,7 +477,10 @@ Kirigami.Page {
                     return ""
                 var c = page.controller
                 if (c.launchState === "failed" && (c.runningInstanceId === page.selectedId || c.currentInstanceId === page.selectedId))
-                    return "启动失败：" + (c.launchFailureReason || c.actionError || "原因未知") + "；恢复建议：" + (c.launchSuggestion || "请到实例管理窗口查看日志。")
+                    return Format.formatArgs(qsTrId("home.instances.launchFailed"), [
+                        c.launchFailureReason || c.actionError || qsTrId("home.instances.launchFailed.unknownReason"),
+                        c.launchSuggestion || qsTrId("home.instances.launchFailed.fallbackSuggestion")
+                    ])
                 if (page.selectedPreparing || page.selectedRunning)
                     return c.launchPhaseText || ""
                 return ""
@@ -490,7 +505,7 @@ Kirigami.Page {
     QQC2.Dialog {
         id: deleteDialog
         objectName: "deleteInstanceDialog"
-        title: "删除游戏实例"
+        title: qsTrId("home.instances.delete.title")
         modal: true
         anchors.centerIn: QQC2.Overlay.overlay
         closePolicy: QQC2.Popup.CloseOnEscape
@@ -506,13 +521,13 @@ Kirigami.Page {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.textColor
-                text: "删除实例「" + deleteDialog.targetName + "」？只会删除它自己的存档、模组和配置；共享的游戏文件和 Java 保留。"
+                text: qsTrId("home.instances.delete.message").arg(deleteDialog.targetName)
             }
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.neutralTextColor
-                text: "此操作不可撤销；其他实例与共享资源不受影响。"
+                text: qsTrId("home.instances.delete.note")
             }
         }
         footer: RowLayout {
@@ -520,17 +535,18 @@ Kirigami.Page {
             Item { Layout.fillWidth: true }
             QQC2.Button {
                 objectName: "cancelDeleteButton"
-                text: "取消"
+                text: qsTrId("home.common.cancel")
                 focus: true
                 onClicked: deleteDialog.close()
             }
             DangerButton {
                 objectName: "confirmDeleteButton"
-                text: "删除实例"
+                text: qsTrId("home.common.deleteInstance")
                 onClicked: {
                     if (page.controller && deleteDialog.targetId.length > 0) {
                         if (!page.controller.deleteInstance(deleteDialog.targetId))
-                            page.actionMessage = page.controller.actionError || "删除实例失败。"
+                            page.setActionMessage(page.controller.actionError ? null : function() { return qsTrId("home.instances.delete.failed") },
+                                                  page.controller.actionError || "")
                     }
                     deleteDialog.close()
                 }

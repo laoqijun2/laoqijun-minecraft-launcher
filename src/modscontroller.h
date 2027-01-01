@@ -1,6 +1,7 @@
 #pragma once
 
 #include "download.h"
+#include "i18n.h"
 #include "instances.h"
 #include "moddeps.h"
 
@@ -95,21 +96,21 @@ public:
     QString state() const { return m_state; }
     bool busy() const;
     QString progressText() const;
-    QString errorText() const { return m_errorText; }
-    QString errorSuggestion() const { return m_errorSuggestion; }
+    QString errorText() const { return m_errorText.render(); }
+    QString errorSuggestion() const { return m_errorSuggestion.render(); }
     QString previewSummary() const { return m_previewSummary; }
     QString previewText() const { return m_previewText; }
     QVariantList previewItems() const { return m_previewItems; }
     QStringList previewNotes() const { return m_previewNotes; }
     bool canInstall() const;
     QString installBlockedReason() const;
-    QString resultText() const { return m_resultText; }
+    QString resultText() const { return m_resultText.render(); }
     QVariantMap installResult() const;
     QStringList addedFiles() const { return m_addedFiles; }
     int addedCount() const { return m_installResult.added; }
     int downloadedCount() const { return m_installResult.downloaded; }
     int reusedCount() const { return m_installResult.reused; }
-    QString statusText() const { return m_statusText; }
+    QString statusText() const { return m_statusText.render(); }
 
     // 重新读取实例列表（首页/实例页新建或导入后调用）；保留仍存在的当前选择。
     Q_INVOKABLE void refresh();
@@ -157,9 +158,9 @@ private:
     void previewFinished();
     void installFinished();
     void resetPreview();
-    void setError(const QString &reason, const QString &suggestion, const QString &status);
+    void setError(const i18n::Message &reason, const i18n::Message &suggestion, const i18n::Message &status);
     void clearError();
-    void setStatus(const QString &text);
+    void setStatus(const i18n::Message &text);
     void clearTask();
     bool previewInstallable() const;
 
@@ -181,17 +182,17 @@ private:
 
     QStringList m_modFiles;
     QString m_state = "idle";
-    QString m_errorText;
-    QString m_errorSuggestion;
+    i18n::Message m_errorText;
+    i18n::Message m_errorSuggestion;
     QString m_previewSummary;
     QString m_previewText;
     QVariantList m_previewItems;
     QStringList m_previewNotes;
     ModDependencyPreview m_preview;
     ModDependencyInstallResult m_installResult;
-    QString m_resultText;
+    i18n::Message m_resultText;
     QStringList m_addedFiles;
-    QString m_statusText;
+    i18n::Message m_statusText;
 
     std::shared_ptr<DownloadCancel> m_cancelToken;
     bool m_cancelRequested = false;

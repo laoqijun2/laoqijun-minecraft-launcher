@@ -1,6 +1,7 @@
 #include "instances.h"
 #include "launch.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -143,6 +144,64 @@ struct Fixture {
 
     QMap<QString, qint64> gameSizes() const { return treeSizes(game); }
 };
+
+QString sha256Hex(const QByteArray &bytes)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+// 组件 JAR 的固定缓存位置：<instanceDir>/.launcher/components/blobs/<sha256>.jar。
+QString putBlob(const QString &instanceDirectory, const QByteArray &bytes)
+{
+    const auto hash = sha256Hex(bytes);
+    putFile(instanceDirectory + "/.launcher/components/blobs/" + hash + ".jar", bytes);
+    return hash;
+}
+
+QByteArray forgeVersionJson(const QString &id = QStringLiteral("1.20.1-forge-47.2.0"))
+{
+    return QJsonDocument(QJsonObject{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("type"), QStringLiteral("release")},
+        {QStringLiteral("mainClass"), QStringLiteral("cpw.mods.bootstraplauncher.BootstrapLauncher")},
+        {QStringLiteral("inheritsFrom"), QStringLiteral("1.20.1")},
+        {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("game"),
+            QJsonArray{QStringLiteral("--fml.forgeVersion"), QStringLiteral("47.2.0")}}}},
+        {QStringLiteral("libraries"), QJsonArray{QJsonObject{{QStringLiteral("name"),
+            QStringLiteral("net.minecraftforge:fmlloader:1.20.1-47.2.0")}}}},
+    }).toJson();
+}
+
+QByteArray optiFineVersionJson(const QString &game, const QString &build)
+{
+    const auto fullId = game + QStringLiteral("-OptiFine_") + build;
+    return QJsonDocument(QJsonObject{
+        {QStringLiteral("id"), fullId},
+        {QStringLiteral("inheritsFrom"), game},
+        {QStringLiteral("mainClass"), QStringLiteral("net.minecraft.launchwrapper.Launch")},
+        {QStringLiteral("libraries"), QJsonArray{
+            QJsonObject{{QStringLiteral("name"), QStringLiteral("optifine:OptiFine:") + game + QLatin1Char('_') + build}},
+            QJsonObject{{QStringLiteral("name"), QStringLiteral("optifine:launchwrapper-of:2.3")}}}},
+        {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("game"),
+            QJsonArray{QStringLiteral("--tweakClass"), QStringLiteral("optifine.OptiFineTweaker")}}}},
+    }).toJson();
+}
+
+QString installForgeLayer(const Fixture &fixture)
+{
+    const auto directory = fixture.game + QStringLiteral("/versions/1.20.1-forge-47.2.0");
+    putFile(directory + "/1.20.1-forge-47.2.0.json", forgeVersionJson());
+    return directory;
+}
+
+QString installOptiFineLayer(const Fixture &fixture, const QString &build = QStringLiteral("HD_U_I6"))
+{
+    const auto id = QStringLiteral("1.20.1-OptiFine_") + build;
+    const auto directory = fixture.game + QStringLiteral("/versions/") + id;
+    putFile(directory + '/' + id + QStringLiteral(".json"), optiFineVersionJson(QStringLiteral("1.20.1"), build));
+    putFile(directory + '/' + id + QStringLiteral(".jar"), "optifine client");
+    return directory;
+}
 }
 
 class InstanceTests : public QObject {
@@ -708,7 +767,7 @@ private slots:
         QCOMPARE(saved.javaChoice, java);
         QCOMPARE(saved.javaExecutable, java);
         const auto json = QJsonDocument::fromJson(fileContents(fixture.storeFile)).object();
-        QCOMPARE(json.value("schema").toInt(), 3);
+        QCOMPARE(json.value("schema").toInt(), 4);
         const auto entry = json.value("instances").toArray().first().toObject();
         QCOMPARE(entry.value("group").toString(), QStringLiteral("冒险"));
         QCOMPARE(entry.value("icon").toString(), QStringLiteral("pickaxe"));
@@ -803,6 +862,797 @@ private slots:
         QVERIFY(quirky.useGlobalChecks);
     }
 
+    // 组件方案：旧索引没有 components 字段时，从版本层元数据与 mods/ 识别并补齐。
+    void componentsCurrentDerivesLegacyInstances()
+    {
+        Fixture fixture;
+        const auto gameRoot = QDir(fixture.game).absolutePath();
+        const auto vanillaDirectory = QDir(fixture.version).absolutePath();
+        const auto java = QFileInfo(fixture.java).absoluteFilePath();
+        const auto entry = [&](const QString &id, const QString &versionDirectory) {
+            return QJsonObject{{QStringLiteral("id"), id},
+                               {QStringLiteral("name"), QStringLiteral("旧实例 ") + id},
+                               {QStringLiteral("version"), QStringLiteral("1.20.1")},
+                               {QStringLiteral("versionDirectory"), versionDirectory},
+                               {QStringLiteral("gameRoot"), gameRoot},
+                               {QStringLiteral("javaExecutable"), java},
+                               {QStringLiteral("javaChoice"), QString()}};
+        };
+        const auto writeLegacy = [&](const QString &id, const QString &versionDirectory) {
+            putFile(fixture.storeFile, QJsonDocument(QJsonObject{
+                {QStringLiteral("schema"), 3},
+                {QStringLiteral("selected"), id},
+                {QStringLiteral("instances"), QJsonArray{entry(id, versionDirectory)}}}).toJson());
+        };
+
+        // 1) 旧原版实例：基础字段同步，加载器 none，无 OptiFine/补丁。
+        writeLegacy(QStringLiteral("legacy-vanilla"), vanillaDirectory);
+        InstanceStore store(fixture.storeFile);
+        const auto vanilla = store.instance(QStringLiteral("legacy-vanilla"));
+        QVERIFY(vanilla.isValid());
+        QCOMPARE(vanilla.components.minecraft, QStringLiteral("1.20.1"));
+        QCOMPARE(vanilla.components.loader, QStringLiteral("none"));
+        QCOMPARE(vanilla.components.loaderVersion, QString());
+        QCOMPARE(vanilla.components.versionDirectory, vanillaDirectory);
+        QCOMPARE(vanilla.components.javaExecutable, java);
+        QVERIFY(vanilla.components.optiFine.isEmpty());
+        QVERIFY(vanilla.components.patches.isEmpty());
+        QVERIFY(!vanilla.hasPreviousComponents);
+        QVERIFY(components::current(vanilla) == vanilla.components);
+
+        // 2) 独立 OptiFine：从版本层元数据识别构建；应用其它组件后迁移为带 components 的索引。
+        const auto optifineDirectory = installOptiFineLayer(fixture);
+        writeLegacy(QStringLiteral("legacy-optifine"), optifineDirectory);
+        InstanceStore optifineStore(fixture.storeFile);
+        const auto standalone = optifineStore.instance(QStringLiteral("legacy-optifine"));
+        QVERIFY(standalone.isValid());
+        QCOMPARE(standalone.components.loader, QStringLiteral("none"));
+        QCOMPARE(standalone.components.optiFine, QStringLiteral("HD_U_I6"));
+        QVERIFY(standalone.components.optiFineMod.isEmpty());
+        QVERIFY(standalone.components.optiFineHash.isEmpty());
+        QVERIFY(standalone.components.disabledOptiFine.isEmpty());
+        auto plan = components::current(standalone);
+        plan.lwjgl = QStringLiteral("3.3.2");
+        QString error;
+        QVERIFY2(optifineStore.applyComponents(standalone.id, plan, &error), qPrintable(error));
+        InstanceStore upgraded(fixture.storeFile);
+        const auto saved = upgraded.instance(standalone.id);
+        QCOMPARE(saved.components.lwjgl, QStringLiteral("3.3.2"));
+        QCOMPARE(saved.components.optiFine, QStringLiteral("HD_U_I6"));
+        QCOMPARE(saved.components.optiFineMod, QString());
+        QVERIFY(saved.hasPreviousComponents);
+        QVERIFY(saved.previousComponents.lwjgl.isEmpty());
+        QCOMPARE(QJsonDocument::fromJson(fileContents(fixture.storeFile)).object().value("schema").toInt(), 4);
+
+        // 3) 组合 OptiFine：旧实例 mods/ 里的 OptiFine 模组保守只读识别，不删除、不伪造缓存。
+        const auto forgeDirectory = installForgeLayer(fixture);
+        const auto instanceDirectory = optifineStore.instancesRoot() + QStringLiteral("/legacy-combo");
+        const QByteArray modBytes("legacy-combo-optifine-mod-bytes");
+        const auto modName = QStringLiteral("OptiFine-1.20.1_HD_U_I6.jar");
+        putFile(instanceDirectory + QStringLiteral("/mods/") + modName, modBytes);
+        putFile(instanceDirectory + QStringLiteral("/saves/世界/level.dat"), "saves");
+        writeLegacy(QStringLiteral("legacy-combo"), forgeDirectory);
+        InstanceStore comboStore(fixture.storeFile);
+        const auto combo = comboStore.instance(QStringLiteral("legacy-combo"));
+        QVERIFY(combo.isValid());
+        QCOMPARE(combo.components.loader, QStringLiteral("forge"));
+        QCOMPARE(combo.components.loaderVersion, QStringLiteral("47.2.0"));
+        QCOMPARE(combo.components.minecraft, QStringLiteral("1.20.1"));
+        QCOMPARE(combo.components.optiFine, QStringLiteral("HD_U_I6"));
+        QCOMPARE(combo.components.optiFineMod, modName);
+        QCOMPARE(combo.components.optiFineHash, sha256Hex(modBytes));
+        QVERIFY(combo.components.disabledOptiFine.isEmpty());
+        // 只改其它组件：旧模组与存档保持原样，也不伪造缓存文件。
+        auto keep = components::current(combo);
+        keep.lwjgl = QStringLiteral("3.3.2");
+        QVERIFY2(comboStore.applyComponents(combo.id, keep, &error), qPrintable(error));
+        QCOMPARE(fileContents(instanceDirectory + QStringLiteral("/mods/") + modName), modBytes);
+        QCOMPARE(fileContents(instanceDirectory + QStringLiteral("/saves/世界/level.dat")), QByteArray("saves"));
+        QVERIFY(!QFileInfo::exists(instanceDirectory + QStringLiteral("/.launcher/components/blobs")));
+        // 未经缓存管理的旧模组：删除被拒绝并保留现状。
+        auto drop = components::current(comboStore.instance(combo.id));
+        drop.optiFine.clear();
+        drop.optiFineMod.clear();
+        drop.optiFineHash.clear();
+        const auto beforeDrop = fileContents(comboStore.filePath());
+        error.clear();
+        QVERIFY(!comboStore.applyComponents(combo.id, drop, &error));
+        QVERIFY(error.contains(QStringLiteral("OptiFine")));
+        QCOMPARE(fileContents(comboStore.filePath()), beforeDrop);
+        QCOMPARE(fileContents(instanceDirectory + QStringLiteral("/mods/") + modName), modBytes);
+        // 显式禁用/启用只做可逆改名，不删除内容。
+        auto disable = components::current(comboStore.instance(combo.id));
+        disable.optiFine.clear();
+        disable.disabledOptiFine = QStringLiteral("HD_U_I6");
+        QVERIFY2(comboStore.applyComponents(combo.id, disable, &error), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(instanceDirectory + QStringLiteral("/mods/") + modName));
+        QCOMPARE(fileContents(instanceDirectory + QStringLiteral("/mods/") + modName + QStringLiteral(".disabled")), modBytes);
+        auto enable = components::current(comboStore.instance(combo.id));
+        enable.optiFine = enable.disabledOptiFine;
+        enable.disabledOptiFine.clear();
+        QVERIFY2(comboStore.applyComponents(combo.id, enable, &error), qPrintable(error));
+        QCOMPARE(fileContents(instanceDirectory + QStringLiteral("/mods/") + modName), modBytes);
+        QVERIFY(!QFileInfo::exists(instanceDirectory + QStringLiteral("/mods/") + modName + QStringLiteral(".disabled")));
+        // 撤销回到禁用态并清空前态；再次撤销失败且保持禁用态。
+        QVERIFY2(comboStore.rollbackComponents(combo.id, &error), qPrintable(error));
+        QCOMPARE(comboStore.instance(combo.id).components.optiFine, QString());
+        QCOMPARE(comboStore.instance(combo.id).components.disabledOptiFine, QStringLiteral("HD_U_I6"));
+        QCOMPARE(comboStore.instance(combo.id).components.lwjgl, QStringLiteral("3.3.2"));
+        QVERIFY(QFileInfo::exists(instanceDirectory + QStringLiteral("/mods/") + modName + QStringLiteral(".disabled")));
+        QVERIFY(!QFileInfo::exists(instanceDirectory + QStringLiteral("/mods/") + modName));
+        QVERIFY(!comboStore.instance(combo.id).hasPreviousComponents);
+        error.clear();
+        QVERIFY(!comboStore.rollbackComponents(combo.id, &error));
+        QVERIFY(error.contains(QStringLiteral("撤销")));
+        QVERIFY(QFileInfo::exists(instanceDirectory + QStringLiteral("/mods/") + modName + QStringLiteral(".disabled")));
+    }
+
+    // 组件应用：只保留一条前态、无操作不覆盖前态、回滚清空前态；只影响目标实例。
+    void applyComponentsPersistsAndRollsBackOnlyOnce()
+    {
+        Fixture fixture;
+        const auto java = QFileInfo(fixture.java).absoluteFilePath();
+        const auto versionDirectory = QDir(fixture.version).absolutePath();
+        InstanceStore store(fixture.storeFile);
+        const auto first = store.create(fixture.request(QStringLiteral("甲")));
+        const auto second = store.create(fixture.request(QStringLiteral("乙")));
+        QVERIFY(first.isValid() && second.isValid());
+        const auto untouched = store.instance(second.id);
+        auto plan = components::current(store.instance(first.id));
+        plan.versionDirectory = versionDirectory;
+        plan.javaExecutable = java;
+        plan.minecraft = QStringLiteral("1.20.1");
+        plan.lwjgl = QStringLiteral("3.3.2");
+        plan.patches = {components::Patch{sha256Hex(QByteArrayLiteral("patch-a")), QStringLiteral("alpha.jar"), true},
+                        components::Patch{sha256Hex(QByteArrayLiteral("patch-b")), QStringLiteral("beta.jar"), true}};
+        plan.replacement = sha256Hex(QByteArrayLiteral("client"));
+        plan.replacementName = QStringLiteral("CustomClient.jar");
+        QString error;
+        // 与当前方案相同的一次 apply 不是修改：不产生前态、不改写索引。
+        const auto beforeNoop = fileContents(store.filePath());
+        QVERIFY(store.applyComponents(first.id, untouched.components, &error));
+        QVERIFY(!store.instance(first.id).hasPreviousComponents);
+        QCOMPARE(fileContents(store.filePath()), beforeNoop);
+        QVERIFY2(store.applyComponents(first.id, plan, &error), qPrintable(error));
+        QCOMPARE(store.selected().id, second.id);
+        const auto afterFirst = store.instance(first.id);
+        QVERIFY(afterFirst.components == plan);
+        QCOMPARE(afterFirst.javaExecutable, java);
+        QCOMPARE(afterFirst.versionDirectory, versionDirectory);
+        QVERIFY(afterFirst.hasPreviousComponents);
+        QVERIFY(afterFirst.previousComponents.lwjgl.isEmpty());
+        QVERIFY(afterFirst.previousComponents.patches.isEmpty());
+        QVERIFY(store.instance(second.id).components == untouched.components);
+        QVERIFY(dirEntries(second.modsDirectory()).isEmpty());
+        const auto json = QJsonDocument::fromJson(fileContents(store.filePath())).object();
+        QCOMPARE(json.value("schema").toInt(), 4);
+        const auto entries = json.value("instances").toArray();
+        QCOMPARE(entries.size(), 2);
+        const auto savedEntry = entries.at(0).toObject();
+        QCOMPARE(savedEntry.value("id").toString(), first.id);
+        QCOMPARE(savedEntry.value("components").toObject().value("lwjgl").toString(), QStringLiteral("3.3.2"));
+        QCOMPARE(savedEntry.value("components").toObject().value("versionDirectory").toString(), versionDirectory);
+        QCOMPARE(savedEntry.value("components").toObject().value("javaExecutable").toString(), java);
+        QCOMPARE(savedEntry.value("hasPreviousComponents").toBool(), true);
+        QVERIFY(savedEntry.value("previousComponents").isObject());
+        QCOMPARE(savedEntry.value("components").toObject().value("patches").toArray().size(), 2);
+        InstanceStore reloaded(store.filePath());
+        QVERIFY(reloaded.instance(first.id).components == plan);
+        // 第二次修改（重排/禁用补丁、关闭替换、改 LWJGL）：前态变成第一次的方案。
+        auto next = plan;
+        next.lwjgl = QStringLiteral("3.3.1");
+        next.patches = {plan.patches.at(1), plan.patches.at(0)};
+        next.patches[0].enabled = false;
+        next.replacementEnabled = false;
+        QVERIFY2(store.applyComponents(first.id, next, &error), qPrintable(error));
+        QVERIFY(store.instance(first.id).components == next);
+        QVERIFY(store.instance(first.id).previousComponents == plan);
+        QCOMPARE(store.instance(first.id).components.patches.at(0).name, QStringLiteral("beta.jar"));
+        QVERIFY(!store.instance(first.id).components.patches.at(0).enabled);
+        QVERIFY(!store.instance(first.id).components.replacementEnabled);
+        // 再次应用相同方案是无操作：唯一前态仍是 plan。
+        const auto beforeNoop2 = fileContents(store.filePath());
+        QVERIFY(store.applyComponents(first.id, next, &error));
+        QCOMPARE(fileContents(store.filePath()), beforeNoop2);
+        QVERIFY(store.instance(first.id).previousComponents == plan);
+        // 回滚恢复 plan 并清空前态；再回滚失败且不改动任何文件。
+        QVERIFY2(store.rollbackComponents(first.id, &error), qPrintable(error));
+        QVERIFY(store.instance(first.id).components == plan);
+        QVERIFY(!store.instance(first.id).hasPreviousComponents);
+        QVERIFY(store.instance(first.id).previousComponents.lwjgl.isEmpty());
+        QCOMPARE(store.selected().id, second.id);
+        InstanceStore rolled(fixture.storeFile);
+        QVERIFY(rolled.instance(first.id).components == plan);
+        QVERIFY(!rolled.instance(first.id).hasPreviousComponents);
+        const auto rolledEntry = QJsonDocument::fromJson(fileContents(fixture.storeFile)).object()
+                                     .value("instances").toArray().at(0).toObject();
+        QCOMPARE(rolledEntry.value("hasPreviousComponents").toBool(true), false);
+        QVERIFY(!rolledEntry.contains("previousComponents"));
+        const auto afterRollback = fileContents(fixture.storeFile);
+        error.clear();
+        QVERIFY(!rolled.rollbackComponents(first.id, &error));
+        QVERIFY(error.contains(QStringLiteral("撤销")));
+        QCOMPARE(fileContents(fixture.storeFile), afterRollback);
+        QVERIFY(!rolled.rollbackComponents(QStringLiteral("missing"), &error));
+        // 连续两次修改只保留最后一次的前态：plan -> next -> third，撤销回到 next。
+        auto third = plan;
+        third.lwjgl = QStringLiteral("3.3.3");
+        third.patches = {plan.patches.at(0)};
+        QVERIFY2(rolled.applyComponents(first.id, next, &error), qPrintable(error));
+        QVERIFY2(rolled.applyComponents(first.id, third, &error), qPrintable(error));
+        QVERIFY(rolled.instance(first.id).previousComponents == next);
+        QVERIFY2(rolled.rollbackComponents(first.id, &error), qPrintable(error));
+        QVERIFY(rolled.instance(first.id).components == next);
+        QVERIFY(!rolled.instance(first.id).hasPreviousComponents);
+    }
+
+    // 校验：越界/不一致的方案、被篡改的路径不会写入索引，也不会碰共享内容或模组。
+    void applyComponentsRejectsUnsafeOrInconsistentPlans()
+    {
+        Fixture fixture;
+        const auto java = QFileInfo(fixture.java).absoluteFilePath();
+        const auto versionDirectory = QDir(fixture.version).absolutePath();
+        const auto forgeDirectory = installForgeLayer(fixture);
+        const auto optifineDirectory = installOptiFineLayer(fixture);
+        // 另一个游戏根目录下的版本：能被 mcmeta 读取，但不属于该实例的共享游戏目录。
+        const auto externalDirectory = fixture.temp.filePath("外部/versions/1.20.1");
+        putFile(externalDirectory + QStringLiteral("/1.20.1.json"), versionJson);
+        putFile(externalDirectory + QStringLiteral("/1.20.1.jar"), "external");
+        const auto gameBefore = fixture.gameSizes();
+        InstanceStore store(fixture.storeFile);
+        const auto instance = store.create(fixture.request(QStringLiteral("校验")));
+        QVERIFY(instance.isValid());
+        QCOMPARE(instance.components.javaExecutable, java);
+        const auto snapshot = store.instance(instance.id).components;
+        const auto beforeFile = fileContents(store.filePath());
+        const auto expectRejected = [&](components::Plan plan, const QString &fragment) {
+            QString error;
+            QVERIFY2(!store.applyComponents(instance.id, plan, &error), qPrintable(fragment));
+            QVERIFY(!error.isEmpty());
+            QVERIFY2(error.contains(fragment), qPrintable(error));
+            QCOMPARE(fileContents(store.filePath()), beforeFile);
+            QVERIFY(store.instance(instance.id).components == snapshot);
+            QCOMPARE(store.selected().id, instance.id);
+        };
+        const auto changed = [&]() {
+            auto plan = snapshot;
+            plan.lwjgl = QStringLiteral("3.3.2");
+            return plan;
+        };
+        const auto optiFineModName = QStringLiteral("OptiFine-1.20.1_HD_U_I6.jar");
+        const auto optiFineHash = sha256Hex(QByteArrayLiteral("optifine-mod"));
+        auto plan = changed();
+        plan.versionDirectory.clear();
+        expectRejected(plan, QStringLiteral("缺少游戏版本目录"));
+        plan = changed();
+        plan.versionDirectory = externalDirectory;
+        expectRejected(plan, QStringLiteral("不在该实例的游戏根目录中"));
+        plan = changed();
+        plan.versionDirectory = fixture.game + QStringLiteral("/versions/9.9.9");
+        expectRejected(plan, QStringLiteral("找不到游戏版本目录"));
+        plan = changed();
+        plan.versionDirectory = versionDirectory + QStringLiteral("/../1.20.1");
+        expectRejected(plan, QStringLiteral("规范化的绝对路径"));
+        plan = changed();
+        plan.minecraft = QStringLiteral("1.20.2");
+        expectRejected(plan, QStringLiteral("不一致"));
+        plan = changed();
+        plan.javaExecutable = fixture.temp.filePath("nope/java");
+        expectRejected(plan, QStringLiteral("找不到 Java 运行时"));
+        plan = changed();
+        plan.javaExecutable = QStringLiteral("bin/java");
+        expectRejected(plan, QStringLiteral("规范化的绝对路径"));
+        plan = changed();
+        plan.loader = QStringLiteral("optifine");
+        expectRejected(plan, QStringLiteral("未知的模组加载器"));
+        plan = changed();
+        plan.loaderVersion = QStringLiteral("47.2.0");
+        expectRejected(plan, QStringLiteral("不能带加载器版本"));
+        plan = changed();
+        plan.loader = QStringLiteral("fabric");
+        plan.loaderVersion = QStringLiteral("0.15.11");
+        plan.disabledLoader = QStringLiteral("forge");
+        plan.disabledLoaderVersion = QStringLiteral("47.2.0");
+        expectRejected(plan, QStringLiteral("不能同时保留被禁用的加载器"));
+        plan = changed();
+        plan.disabledLoaderVersion = QStringLiteral("47.2.0");
+        expectRejected(plan, QStringLiteral("缺少对应的加载器"));
+        plan = changed();
+        plan.optiFine = QStringLiteral("HD_U_I6");
+        plan.optiFineMod = optiFineModName;
+        plan.optiFineHash = optiFineHash;
+        plan.disabledOptiFine = QStringLiteral("HD_U_I5");
+        expectRejected(plan, QStringLiteral("不能同时保留被禁用的 OptiFine"));
+        plan = changed();
+        plan.optiFine = QStringLiteral("HD_U_I6");
+        expectRejected(plan, QStringLiteral("独立版本目录"));
+        plan = changed();
+        plan.optiFine = QStringLiteral("HD_U_I6");
+        plan.optiFineMod = QStringLiteral("../evil.jar");
+        plan.optiFineHash = optiFineHash;
+        expectRejected(plan, QStringLiteral("纯文件名"));
+        QVERIFY(!QFileInfo::exists(fixture.temp.filePath("evil.jar")));
+        plan = changed();
+        plan.optiFine = QStringLiteral("HD_U_I6");
+        plan.optiFineMod = optiFineModName;
+        plan.optiFineHash = optiFineHash.toUpper();
+        expectRejected(plan, QStringLiteral("小写 SHA256"));
+        plan = changed();
+        plan.optiFineMod = optiFineModName;
+        plan.optiFineHash = optiFineHash;
+        expectRejected(plan, QStringLiteral("缺少对应的 OptiFine 构建"));
+        plan = changed();
+        plan.patches = {components::Patch{QStringLiteral("XYZ"), QStringLiteral("a.jar"), true}};
+        expectRejected(plan, QStringLiteral("补丁哈希"));
+        plan = changed();
+        plan.patches = {components::Patch{sha256Hex(QByteArrayLiteral("p")), QStringLiteral("../evil.jar"), true}};
+        expectRejected(plan, QStringLiteral("纯文件名"));
+        plan = changed();
+        plan.patches = {components::Patch{sha256Hex(QByteArrayLiteral("p")), QStringLiteral("a.jar"), true},
+                        components::Patch{sha256Hex(QByteArrayLiteral("p")), QStringLiteral("b.jar"), true}};
+        expectRejected(plan, QStringLiteral("重复的哈希"));
+        plan = changed();
+        plan.replacement = sha256Hex(QByteArrayLiteral("r"));
+        expectRejected(plan, QStringLiteral("替换组件的名称"));
+        plan = changed();
+        plan.replacement = sha256Hex(QByteArrayLiteral("r"));
+        plan.replacementName = QStringLiteral("../evil.jar");
+        expectRejected(plan, QStringLiteral("替换组件的名称"));
+        plan = changed();
+        plan.replacement = QStringLiteral("not-a-hash");
+        plan.replacementName = QStringLiteral("Client.jar");
+        expectRejected(plan, QStringLiteral("替换组件的哈希"));
+        plan = changed();
+        plan.replacementName = QStringLiteral("Client.jar");
+        expectRejected(plan, QStringLiteral("替换组件缺少哈希"));
+        plan = changed();
+        plan.lwjgl = QStringLiteral("../3.3.2");
+        expectRejected(plan, QStringLiteral("LWJGL"));
+        plan = changed();
+        plan.optiFine = QStringLiteral("../HD");
+        expectRejected(plan, QStringLiteral("OptiFine 构建标识"));
+        // 版本目录与方案里的加载器/OptiFine 不一致。
+        plan = changed();
+        plan.versionDirectory = forgeDirectory;
+        plan.loader = QStringLiteral("fabric");
+        plan.loaderVersion = QStringLiteral("0.15.11");
+        expectRejected(plan, QStringLiteral("加载器是 forge"));
+        plan = changed();
+        plan.versionDirectory = optifineDirectory;
+        expectRejected(plan, QStringLiteral("自带 OptiFine"));
+        plan = changed();
+        plan.versionDirectory = optifineDirectory;
+        plan.optiFine = QStringLiteral("HD_U_I6");
+        plan.loader = QStringLiteral("forge");
+        plan.loaderVersion = QStringLiteral("47.2.0");
+        expectRejected(plan, QStringLiteral("不能与模组加载器同时启用"));
+        // 共享内容、模组目录与实例选择都没被改动。
+        QCOMPARE(fixture.gameSizes(), gameBefore);
+        QVERIFY(dirEntries(instance.modsDirectory()).isEmpty());
+        QString error;
+        QVERIFY(!store.applyComponents(QStringLiteral("missing"), changed(), &error));
+        QVERIFY(!error.isEmpty());
+
+        // 手改索引里的越界路径/文件名在读取时被丢弃，不采信也不执行。
+        auto entry = QJsonDocument::fromJson(fileContents(fixture.storeFile)).object()
+                         .value("instances").toArray().at(0).toObject();
+        auto componentsObject = entry.value("components").toObject();
+        componentsObject.insert(QStringLiteral("versionDirectory"), externalDirectory);
+        componentsObject.insert(QStringLiteral("optiFine"), QStringLiteral("HD_U_I6"));
+        componentsObject.insert(QStringLiteral("optiFineMod"), QStringLiteral("../evil.jar"));
+        componentsObject.insert(QStringLiteral("optiFineHash"), optiFineHash);
+        componentsObject.insert(QStringLiteral("patches"), QJsonArray{
+            QJsonObject{{QStringLiteral("hash"), sha256Hex(QByteArrayLiteral("p"))},
+                        {QStringLiteral("name"), QStringLiteral("../evil.jar")},
+                        {QStringLiteral("enabled"), true}},
+            QJsonObject{{QStringLiteral("hash"), QStringLiteral("bad")},
+                        {QStringLiteral("name"), QStringLiteral("ok.jar")}}});
+        componentsObject.insert(QStringLiteral("replacement"), sha256Hex(QByteArrayLiteral("r")));
+        componentsObject.insert(QStringLiteral("replacementName"), QStringLiteral("../evil.jar"));
+        entry.insert(QStringLiteral("components"), componentsObject);
+        putFile(fixture.storeFile, QJsonDocument(QJsonObject{
+            {QStringLiteral("schema"), 4},
+            {QStringLiteral("selected"), instance.id},
+            {QStringLiteral("instances"), QJsonArray{entry}}}).toJson());
+        InstanceStore tampered(fixture.storeFile);
+        const auto loaded = tampered.instance(instance.id);
+        QVERIFY(loaded.isValid());
+        QCOMPARE(loaded.components.versionDirectory, loaded.versionDirectory);
+        QCOMPARE(loaded.components.minecraft, QStringLiteral("1.20.1"));
+        QVERIFY(loaded.components.optiFineMod.isEmpty());
+        QVERIFY(loaded.components.optiFineHash.isEmpty());
+        QVERIFY(loaded.components.patches.isEmpty());
+        QVERIFY(loaded.components.replacement.isEmpty());
+        QVERIFY(loaded.components.replacementName.isEmpty());
+    }
+
+    // 创建/导入时携带 request.components：合法方案落盘，越界或与实例不一致的方案不建目录。
+    void createHonorsRequestComponentsAndRejectsTampering()
+    {
+        Fixture fixture;
+        const auto versionDirectory = QDir(fixture.version).absolutePath();
+        InstanceStore store(fixture.storeFile);
+        const auto instancesRoot = store.instancesRoot();
+        auto plan = components::Plan{};
+        plan.minecraft = QStringLiteral("1.20.1");
+        plan.loader = QStringLiteral("none");
+        plan.lwjgl = QStringLiteral("3.3.2");
+        plan.patches = {components::Patch{sha256Hex(QByteArrayLiteral("patch")), QStringLiteral("patch.jar"), true}};
+        plan.replacement = sha256Hex(QByteArrayLiteral("client"));
+        plan.replacementName = QStringLiteral("Client.jar");
+        plan.replacementEnabled = false;
+        InstanceRequest request = fixture.request(QStringLiteral("组件创建"));
+        request.components = plan;
+        QString error;
+        const auto created = store.create(request, &error);
+        QVERIFY2(created.isValid(), qPrintable(error));
+        QCOMPARE(created.components.lwjgl, QStringLiteral("3.3.2"));
+        QCOMPARE(created.components.versionDirectory, created.versionDirectory);
+        QCOMPARE(created.components.javaExecutable, created.javaExecutable);
+        QCOMPARE(created.components.minecraft, QStringLiteral("1.20.1"));
+        QCOMPARE(created.components.loader, QStringLiteral("none"));
+        QCOMPARE(created.components.patches.size(), 1);
+        QCOMPARE(created.components.replacementName, QStringLiteral("Client.jar"));
+        QVERIFY(!created.components.replacementEnabled);
+        QVERIFY(!created.hasPreviousComponents);
+        InstanceStore reloadedStore(store.filePath());
+        QVERIFY(reloadedStore.instance(created.id).components == created.components);
+        QString rollbackError;
+        QVERIFY(!reloadedStore.rollbackComponents(created.id, &rollbackError));
+        QVERIFY(rollbackError.contains(QStringLiteral("撤销")));
+        // 独立 OptiFine 版本目录：自动补齐层元数据对应的 OptiFine 构建，不含组合模组。
+        const auto optifineDirectory = installOptiFineLayer(fixture);
+        InstanceRequest optifineRequest{optifineDirectory, QStringLiteral("独立 OptiFine"), fixture.java};
+        const auto optifine = store.create(optifineRequest, &error);
+        QVERIFY2(optifine.isValid(), qPrintable(error));
+        QCOMPARE(optifine.components.loader, QStringLiteral("none"));
+        QCOMPARE(optifine.components.optiFine, QStringLiteral("HD_U_I6"));
+        QVERIFY(optifine.components.optiFineMod.isEmpty());
+        QVERIFY(optifine.components.optiFineHash.isEmpty());
+        // Forge 层目录且未显式给加载器：从层元数据补齐。
+        const auto forgeDirectory = installForgeLayer(fixture);
+        InstanceRequest forgeRequest{forgeDirectory, QStringLiteral("Forge 层"), fixture.java};
+        const auto forge = store.create(forgeRequest, &error);
+        QVERIFY2(forge.isValid(), qPrintable(error));
+        QCOMPARE(forge.components.loader, QStringLiteral("forge"));
+        QCOMPARE(forge.components.loaderVersion, QStringLiteral("47.2.0"));
+        QCOMPARE(forge.components.minecraft, QStringLiteral("1.20.1"));
+        // 篡改/越界的组件方案在创建目录前被拒绝：不新增实例目录，也不改索引。
+        const auto entriesBefore = dirEntries(instancesRoot);
+        const auto indexBefore = fileContents(store.filePath());
+        const auto expectCreateRejected = [&](const components::Plan &bad, const QString &fragment) {
+            InstanceRequest badRequest = fixture.request(QStringLiteral("坏方案"));
+            badRequest.components = bad;
+            QString createError;
+            QVERIFY2(!store.create(badRequest, &createError).isValid(), qPrintable(fragment));
+            QVERIFY2(createError.contains(fragment), qPrintable(createError));
+            QCOMPARE(fileContents(store.filePath()), indexBefore);
+            QCOMPARE(dirEntries(instancesRoot), entriesBefore);
+            QCOMPARE(store.instances().size(), 3);
+        };
+        auto bad = plan;
+        bad.versionDirectory = fixture.temp.filePath("外部/versions/1.20.1");
+        expectCreateRejected(bad, QStringLiteral("不一致"));
+        bad = plan;
+        bad.javaExecutable = QStringLiteral("/no/such/java");
+        expectCreateRejected(bad, QStringLiteral("Java"));
+        bad = plan;
+        bad.minecraft = QStringLiteral("1.20.2");
+        expectCreateRejected(bad, QStringLiteral("Minecraft"));
+        bad = plan;
+        bad.loader = QStringLiteral("optifine");
+        expectCreateRejected(bad, QStringLiteral("加载器"));
+        bad = plan;
+        bad.lwjgl = QStringLiteral("../3.3.2");
+        expectCreateRejected(bad, QStringLiteral("LWJGL"));
+        bad = plan;
+        bad.patches = {components::Patch{sha256Hex(QByteArrayLiteral("evil")), QStringLiteral("../evil.jar"), true}};
+        expectCreateRejected(bad, QStringLiteral("纯文件名"));
+        QVERIFY(!QFileInfo::exists(fixture.game + QStringLiteral("/evil.jar")));
+        QVERIFY(!QFileInfo::exists(fixture.temp.filePath("evil.jar")));
+        bad = plan;
+        bad.replacement = sha256Hex(QByteArrayLiteral("evil"));
+        bad.replacementName = QStringLiteral("../evil.jar");
+        expectCreateRejected(bad, QStringLiteral("替换组件的名称"));
+        bad = plan;
+        bad.optiFine = QStringLiteral("HD_U_I6");
+        bad.optiFineMod = QStringLiteral("../evil.jar");
+        bad.optiFineHash = sha256Hex(QByteArrayLiteral("evil"));
+        expectCreateRejected(bad, QStringLiteral("纯文件名"));
+    }
+
+    // 受管组合 OptiFine 模组：从固定缓存复制到 mods/、禁用/删除、冲突拒绝与写入失败回滚。
+    void managedOptiFineModLifecycle()
+    {
+        Fixture fixture;
+        const auto versionDirectory = QDir(fixture.version).absolutePath();
+        const auto java = QFileInfo(fixture.java).absoluteFilePath();
+        const auto gameBefore = fixture.gameSizes();
+        InstanceStore store(fixture.storeFile);
+        const auto first = store.create(fixture.request(QStringLiteral("模组甲")));
+        const auto second = store.create(fixture.request(QStringLiteral("模组乙")));
+        QVERIFY(first.isValid() && second.isValid());
+        const auto instanceDir = first.directory;
+        const auto modsDir = first.modsDirectory();
+        const QByteArray modV1("optifine-managed-v1-bytes");
+        const QByteArray modV2("optifine-managed-v2-bytes");
+        const auto hash1 = putBlob(instanceDir, modV1);
+        const auto hash2 = putBlob(instanceDir, modV2);
+        const auto blob1 = instanceDir + QStringLiteral("/.launcher/components/blobs/") + hash1 + QStringLiteral(".jar");
+        const auto blob2 = instanceDir + QStringLiteral("/.launcher/components/blobs/") + hash2 + QStringLiteral(".jar");
+        const auto name1 = QStringLiteral("OptiFine-1.20.1_HD_U_I6.jar");
+        const auto name2 = QStringLiteral("OptiFine-1.20.1_HD_U_I5.jar");
+        const auto url1 = modsDir + QStringLiteral("/") + name1;
+        const auto url2 = modsDir + QStringLiteral("/") + name2;
+        const auto comboPlan = [&](const QString &name, const QString &hash, const QString &build) {
+            auto plan = components::current(store.instance(first.id));
+            plan.versionDirectory = versionDirectory;
+            plan.javaExecutable = java;
+            plan.minecraft = QStringLiteral("1.20.1");
+            plan.loader = QStringLiteral("none");
+            plan.optiFine = build;
+            plan.optiFineMod = name;
+            plan.optiFineHash = hash;
+            return plan;
+        };
+        const auto undoDirs = [&]() {
+            return QDir(instanceDir + QStringLiteral("/.launcher/components"))
+                .entryList(QStringList{QStringLiteral(".mods-undo-*")},
+                           QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+        };
+        QString error;
+        // 首次启用组合 OptiFine：只从缓存复制，不改共享游戏目录与其他实例。
+        QVERIFY2(store.applyComponents(first.id, comboPlan(name1, hash1, QStringLiteral("HD_U_I6")), &error), qPrintable(error));
+        QCOMPARE(fileContents(url1), modV1);
+        QVERIFY(!QFileInfo::exists(url2));
+        QVERIFY(dirEntries(second.modsDirectory()).isEmpty());
+        QCOMPARE(fixture.gameSizes(), gameBefore);
+        QVERIFY(store.instance(first.id).hasPreviousComponents);
+        QCOMPARE(store.instance(first.id).components.optiFineHash, hash1);
+        // 缓存内容与哈希不符时不放置，保留现状。
+        putFile(blob2, "corrupted-cache-bytes");
+        const auto beforeTampered = fileContents(store.filePath());
+        error.clear();
+        QVERIFY(!store.applyComponents(first.id, comboPlan(name2, hash2, QStringLiteral("HD_U_I5")), &error));
+        QVERIFY(error.contains(QStringLiteral("缓存")));
+        QCOMPARE(fileContents(store.filePath()), beforeTampered);
+        QCOMPARE(fileContents(url1), modV1);
+        QVERIFY(!QFileInfo::exists(url2));
+        putFile(blob2, modV2);
+        // 切换 OptiFine 版本：旧受管文件被替换，前态保留旧方案。
+        QVERIFY2(store.applyComponents(first.id, comboPlan(name2, hash2, QStringLiteral("HD_U_I5")), &error), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(url1));
+        QCOMPARE(fileContents(url2), modV2);
+        QCOMPARE(store.instance(first.id).previousComponents.optiFineMod, name1);
+        QCOMPARE(store.instance(first.id).previousComponents.optiFineHash, hash1);
+        // 撤销恢复旧模组，并清空前态。
+        QVERIFY2(store.rollbackComponents(first.id, &error), qPrintable(error));
+        QCOMPARE(fileContents(url1), modV1);
+        QVERIFY(!QFileInfo::exists(url2));
+        QCOMPARE(store.instance(first.id).components.optiFineHash, hash1);
+        QVERIFY(!store.instance(first.id).hasPreviousComponents);
+        // 禁用 -> 启用的可逆改名。
+        auto disabled = components::current(store.instance(first.id));
+        disabled.optiFine.clear();
+        disabled.disabledOptiFine = QStringLiteral("HD_U_I6");
+        QVERIFY2(store.applyComponents(first.id, disabled, &error), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(url1));
+        QCOMPARE(fileContents(url1 + QStringLiteral(".disabled")), modV1);
+        auto enabled = components::current(store.instance(first.id));
+        enabled.optiFine = enabled.disabledOptiFine;
+        enabled.disabledOptiFine.clear();
+        QVERIFY2(store.applyComponents(first.id, enabled, &error), qPrintable(error));
+        QCOMPARE(fileContents(url1), modV1);
+        QVERIFY(!QFileInfo::exists(url1 + QStringLiteral(".disabled")));
+        // 删除受管 OptiFine：文件被移除；撤销从缓存恢复。
+        auto removed = components::current(store.instance(first.id));
+        removed.optiFine.clear();
+        removed.disabledOptiFine.clear();
+        removed.optiFineMod.clear();
+        removed.optiFineHash.clear();
+        QVERIFY2(store.applyComponents(first.id, removed, &error), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(url1));
+        QVERIFY(!QFileInfo::exists(url1 + QStringLiteral(".disabled")));
+        QVERIFY2(store.rollbackComponents(first.id, &error), qPrintable(error));
+        QCOMPARE(fileContents(url1), modV1);
+        QVERIFY(!store.instance(first.id).hasPreviousComponents);
+        // 索引写入失败：模组文件改动被完整回滚，状态与索引保持原样。
+        // 故障注入只作用于 QTemporaryDir 的临时索引：先把原索引文件改名为备份，再在原位置
+        // 放一个同名空目录，让 QSaveFile 的打开或提交确定性失败。只读目录在 unshare -rn 的
+        // root 映射下仍可写，不能用来触发失败。
+        const auto indexDirectory = QFileInfo(store.filePath()).absolutePath();
+        const auto indexBackup = store.filePath() + QStringLiteral(".index-backup");
+        const auto beforeFailure = fileContents(store.filePath());
+        const auto beforeFailureInstance = store.instance(first.id);
+        QVERIFY(store.filePath().startsWith(QDir::tempPath() + QLatin1Char('/')));
+        QVERIFY(QFileInfo(indexDirectory).isDir());
+        QVERIFY(QFileInfo(store.filePath()).isFile());
+        QVERIFY(!beforeFailureInstance.hasPreviousComponents);
+        QVERIFY(beforeFailureInstance.previousComponents == components::Plan{});
+        QVERIFY(!beforeFailure.isEmpty());
+        QVERIFY(!QFileInfo::exists(indexBackup));
+        QVERIFY2(QFile::rename(store.filePath(), indexBackup), qPrintable(store.filePath()));
+        QVERIFY(QDir().mkdir(store.filePath()));
+        QVERIFY(QFileInfo(store.filePath()).isDir());
+        QVERIFY(QFileInfo(indexBackup).isFile());
+        QCOMPARE(fileContents(indexBackup), beforeFailure);
+        error.clear();
+        const bool failedAtIndex = store.applyComponents(first.id, comboPlan(name2, hash2, QStringLiteral("HD_U_I5")), &error);
+        const auto afterFailureInstance = store.instance(first.id);
+        // 失败位置必须是索引写入：错误明确指向临时实例数据文件，且备份索引仍完好。
+        QVERIFY2(!failedAtIndex, qPrintable(error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY2(error.contains(QStringLiteral("数据文件")), qPrintable(error));
+        QVERIFY2(error.startsWith(QStringLiteral("无法写入实例数据文件"))
+                     || error.startsWith(QStringLiteral("无法保存实例数据文件")),
+                 qPrintable(error));
+        QVERIFY2(error.contains(store.filePath()), qPrintable(error));
+        QCOMPARE(fileContents(indexBackup), beforeFailure);
+        QCOMPARE(afterFailureInstance.hasPreviousComponents, beforeFailureInstance.hasPreviousComponents);
+        QVERIFY(afterFailureInstance.previousComponents == beforeFailureInstance.previousComponents);
+        QVERIFY(afterFailureInstance.components == beforeFailureInstance.components);
+        // 故障注入仍生效时，模组文件、内存状态与撤销目录均已回滚。
+        QCOMPARE(fileContents(url1), modV1);
+        QVERIFY(!QFileInfo::exists(url2));
+        QVERIFY(!QFileInfo::exists(url1 + QStringLiteral(".disabled")));
+        QVERIFY(undoDirs().isEmpty());
+        // 原样恢复临时索引：移除注入目录，把备份改回原名；不留下备份、临时文件或撤销目录。
+        QVERIFY(QDir().rmdir(store.filePath()));
+        QVERIFY2(QFile::rename(indexBackup, store.filePath()), qPrintable(store.filePath()));
+        QVERIFY(QFileInfo(store.filePath()).isFile());
+        QVERIFY(!QFileInfo::exists(indexBackup));
+        QCOMPARE(fileContents(store.filePath()), beforeFailure);
+        const QStringList restoredEntries =
+            QDir(indexDirectory).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name);
+        const QStringList expectedEntries{QStringLiteral("game"), QStringLiteral("instances.json")};
+        QCOMPARE(restoredEntries, expectedEntries);
+        // 恢复后保留原有断言：既有索引内容、模组文件、内存状态与无残留撤销目录。
+        QCOMPARE(fileContents(store.filePath()), beforeFailure);
+        QCOMPARE(fileContents(url1), modV1);
+        QVERIFY(!QFileInfo::exists(url2));
+        QVERIFY(!QFileInfo::exists(url1 + QStringLiteral(".disabled")));
+        QCOMPARE(fileContents(blob1), modV1);
+        QCOMPARE(fileContents(blob2), modV2);
+        QVERIFY(!QFileInfo::exists(indexBackup));
+        QVERIFY(!store.instance(first.id).hasPreviousComponents);
+        QVERIFY(store.instance(first.id).previousComponents == beforeFailureInstance.previousComponents);
+        QVERIFY(store.instance(first.id).components == beforeFailureInstance.components);
+        QCOMPARE(store.instance(first.id).components.optiFineHash, hash1);
+        QVERIFY(undoDirs().isEmpty());
+        // 同名但内容不同的无关文件不会被覆盖。
+        putFile(url1, "unrelated-user-file");
+        const auto beforeConflict = fileContents(store.filePath());
+        error.clear();
+        QVERIFY(!store.applyComponents(first.id, comboPlan(name1, hash2, QStringLiteral("HD_U_I5")), &error));
+        QVERIFY(error.contains(QStringLiteral("同名文件")));
+        QCOMPARE(fileContents(url1), QByteArray("unrelated-user-file"));
+        QCOMPARE(fileContents(store.filePath()), beforeConflict);
+        QCOMPARE(fileContents(blob1), modV1);
+        QCOMPARE(fileContents(blob2), modV2);
+        QCOMPARE(fixture.gameSizes(), gameBefore);
+    }
+
+    // 路径迁移同时改写当前方案与唯一前态快照里的版本目录，并保留受管模组与缓存。
+    void relocateRewritesComponentPlansAndRestoresMods()
+    {
+        Fixture fixture;
+        const auto data = fixture.temp.filePath(QStringLiteral("数据"));
+        const auto game = data + QStringLiteral("/game");
+        const auto version = game + QStringLiteral("/versions/1.20.1");
+        putFile(version + QStringLiteral("/1.20.1.json"), versionJson);
+        putFile(version + QStringLiteral("/1.20.1.jar"), "abc");
+        putFile(game + QStringLiteral("/libraries/org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1.jar"), "lib");
+        const auto storeFile = data + QStringLiteral("/instances.json");
+        const auto oldRoot = data + QStringLiteral("/instances");
+        QVERIFY(QDir().mkpath(oldRoot));
+        InstanceStore store(storeFile);
+        QVERIFY(store.needsMigration());
+        const auto created = store.create({version, QStringLiteral("迁移组件"), fixture.java});
+        QVERIFY(created.isValid());
+        QCOMPARE(created.components.versionDirectory, version);
+        const QByteArray modV1("optifine-old-bytes");
+        const QByteArray modV2("optifine-new-bytes");
+        const auto name1 = QStringLiteral("OptiFine-1.20.1_HD_U_I6.jar");
+        const auto name2 = QStringLiteral("OptiFine-1.20.1_HD_U_I5.jar");
+        const auto hash1 = putBlob(created.directory, modV1);
+        const auto hash2 = putBlob(created.directory, modV2);
+        auto first = components::current(store.instance(created.id));
+        first.optiFine = QStringLiteral("HD_U_I6");
+        first.optiFineMod = name1;
+        first.optiFineHash = hash1;
+        QString error;
+        QVERIFY2(store.applyComponents(created.id, first, &error), qPrintable(error));
+        auto second = first;
+        second.optiFine = QStringLiteral("HD_U_I5");
+        second.optiFineMod = name2;
+        second.optiFineHash = hash2;
+        second.lwjgl = QStringLiteral("3.3.2");
+        QVERIFY2(store.applyComponents(created.id, second, &error), qPrintable(error));
+        QCOMPARE(fileContents(created.directory + QStringLiteral("/mods/") + name2), modV2);
+        const auto target = fixture.temp.filePath(QStringLiteral("新游戏"));
+        QVERIFY2(store.relocate(target, &error), qPrintable(error));
+        QVERIFY(store.load());
+        const auto moved = store.instance(created.id);
+        QVERIFY(moved.isValid());
+        QCOMPARE(moved.versionDirectory, target + QStringLiteral("/versions/1.20.1"));
+        QCOMPARE(moved.components.versionDirectory, target + QStringLiteral("/versions/1.20.1"));
+        QCOMPARE(moved.previousComponents.versionDirectory, target + QStringLiteral("/versions/1.20.1"));
+        QCOMPARE(moved.previousComponents.optiFine, QStringLiteral("HD_U_I6"));
+        QCOMPARE(moved.previousComponents.optiFineMod, name1);
+        QCOMPARE(moved.previousComponents.lwjgl, QString());
+        QCOMPARE(moved.components.optiFine, QStringLiteral("HD_U_I5"));
+        QCOMPARE(moved.components.optiFineHash, hash2);
+        QCOMPARE(moved.components.lwjgl, QStringLiteral("3.3.2"));
+        QCOMPARE(moved.components.javaExecutable, QFileInfo(fixture.java).absoluteFilePath());
+        QCOMPARE(fileContents(moved.modsDirectory() + QStringLiteral("/") + name2), modV2);
+        QVERIFY(QFileInfo::exists(moved.directory + QStringLiteral("/.launcher/components/blobs/") + hash1 + QStringLiteral(".jar")));
+        QVERIFY(QFileInfo::exists(moved.directory + QStringLiteral("/.launcher/components/blobs/") + hash2 + QStringLiteral(".jar")));
+        QVERIFY2(store.rollbackComponents(created.id, &error), qPrintable(error));
+        const auto restored = store.instance(created.id);
+        QCOMPARE(restored.versionDirectory, target + QStringLiteral("/versions/1.20.1"));
+        QCOMPARE(restored.components.versionDirectory, target + QStringLiteral("/versions/1.20.1"));
+        QCOMPARE(restored.components.optiFine, QStringLiteral("HD_U_I6"));
+        QCOMPARE(restored.components.optiFineMod, name1);
+        QCOMPARE(restored.components.lwjgl, QString());
+        QCOMPARE(fileContents(restored.modsDirectory() + QStringLiteral("/") + name1), modV1);
+        QVERIFY(!QFileInfo::exists(restored.modsDirectory() + QStringLiteral("/") + name2));
+        QVERIFY(!restored.hasPreviousComponents);
+    }
+
+    // 组件方案的 JSON 读写与整合包导出：本机绝对路径不进入包。
+    void componentPlanJsonRoundTripAndPackStripsHostPaths()
+    {
+        for (const auto &key : components::loaderKeys()) QVERIFY(components::validLoaderKey(key));
+        QVERIFY(components::loaderKeys().contains(QStringLiteral("legacyfabric")));
+        QVERIFY(components::loaderKeys().contains(QStringLiteral("liteloader")));
+        QVERIFY(components::loaderKeys().contains(QStringLiteral("neoforge")));
+        QVERIFY(!components::validLoaderKey(QStringLiteral("optifine")));
+        QCOMPARE(components::blobRelativePath(QStringLiteral("abc")), QStringLiteral(".launcher/components/blobs/abc.jar"));
+        components::Plan plan;
+        plan.versionDirectory = QStringLiteral("/游戏/versions/1.20.1");
+        plan.javaExecutable = QStringLiteral("/java/bin/java");
+        plan.minecraft = QStringLiteral("1.20.1");
+        plan.loader = QStringLiteral("forge");
+        plan.loaderVersion = QStringLiteral("47.2.0");
+        plan.optiFine = QStringLiteral("HD_U_I6");
+        plan.lwjgl = QStringLiteral("3.3.2");
+        plan.patches = {components::Patch{sha256Hex(QByteArrayLiteral("a")), QStringLiteral("a.jar"), true},
+                        components::Patch{sha256Hex(QByteArrayLiteral("b")), QStringLiteral("b.jar"), false}};
+        plan.replacement = sha256Hex(QByteArrayLiteral("c"));
+        plan.replacementName = QStringLiteral("Client.jar");
+        plan.replacementEnabled = false;
+        plan.optiFineMod = QStringLiteral("OptiFine-1.20.1_HD_U_I6.jar");
+        plan.optiFineHash = sha256Hex(QByteArrayLiteral("d"));
+        const auto json = components::toJson(plan);
+        QVERIFY(components::fromJson(json) == plan);
+        QCOMPARE(json.value("versionDirectory").toString(), plan.versionDirectory);
+        QCOMPARE(json.value("javaExecutable").toString(), plan.javaExecutable);
+        QCOMPARE(json.value("patches").toArray().size(), 2);
+        QCOMPARE(json.value("patches").toArray().at(1).toObject().value("enabled").toBool(true), false);
+        QCOMPARE(json.value("patches").toArray().at(0).toObject().value("name").toString(), QStringLiteral("a.jar"));
+        const auto packed = components::toPackJson(plan);
+        QVERIFY(!packed.contains("versionDirectory") || packed.value("versionDirectory").toString().isEmpty());
+        QVERIFY(!packed.contains("javaExecutable") || packed.value("javaExecutable").toString().isEmpty());
+        QCOMPARE(packed.value("minecraft").toString(), QStringLiteral("1.20.1"));
+        QCOMPARE(packed.value("loader").toString(), QStringLiteral("forge"));
+        QCOMPARE(packed.value("optiFine").toString(), QStringLiteral("HD_U_I6"));
+        QCOMPARE(packed.value("optiFineMod").toString(), plan.optiFineMod);
+        QCOMPARE(packed.value("patches").toArray().size(), 2);
+        const auto withoutHost = components::withoutHostPaths(plan);
+        QVERIFY(withoutHost.versionDirectory.isEmpty());
+        QVERIFY(withoutHost.javaExecutable.isEmpty());
+        QVERIFY(withoutHost.patches == plan.patches);
+        QCOMPARE(withoutHost.minecraft, plan.minecraft);
+        // 宽容读取：类型不符的字段回落默认，不抛出错误。
+        const auto tolerant = components::fromJson(QJsonObject{{QStringLiteral("minecraft"), 5},
+                                                              {QStringLiteral("patches"), QStringLiteral("bad")},
+                                                              {QStringLiteral("optiFineMod"), QStringLiteral("../x.jar")},
+                                                              {QStringLiteral("replacementEnabled"), QStringLiteral("no")}});
+        QVERIFY(tolerant.minecraft.isEmpty());
+        QVERIFY(tolerant.patches.isEmpty());
+        QVERIFY(tolerant.replacementEnabled);
+        QVERIFY(tolerant.versionDirectory.isEmpty());
+    }
     void defaultStoreUsesTheApplicationDataDirectory()
     {
         const auto appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);

@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/i18n">
+        <file alias="zh_CN.lang">zh_CN.lang</file>
+        <file alias="en_US.lang">en_US.lang</file>
+    </qresource>
+</RCC>

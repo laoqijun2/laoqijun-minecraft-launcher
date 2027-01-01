@@ -15,7 +15,7 @@ import org.kde.kirigami as Kirigami
 QQC2.ApplicationWindow {
     id: win
     objectName: "newInstanceWindow"
-    title: "新建实例"
+    title: qsTrId("download.newInstance.title")
     width: 980
     height: 680
     minimumWidth: 720
@@ -40,7 +40,15 @@ QQC2.ApplicationWindow {
     // 本次窗口是否已在自定义页发起过安装（用于区分 packs.error 是否属于本次操作）。
     property bool installAttempted: false
     // 同步校验/守卫错误（packs.createInstance 返回 false 时的错误文案）。
-    property string actionError: ""
+    // 保存“文案工厂 + 原始动态文本”，展示为只读绑定；切换界面语言后随重译自动刷新。
+    property var actionErrorSpec: null
+    property string actionErrorRaw: ""
+    readonly property string actionError: win.actionErrorRaw.length > 0 ? win.actionErrorRaw : (win.actionErrorSpec ? win.actionErrorSpec() : "")
+
+    function setActionError(spec, raw) {
+        win.actionErrorSpec = spec || null
+        win.actionErrorRaw = raw || ""
+    }
     // 首次访问后保留的标签页 Loader，避免切换时丢失整合包预览的页面状态。
     property bool packTabVisited: false
     property bool importTabVisited: false
@@ -62,16 +70,16 @@ QQC2.ApplicationWindow {
     property var packPane: null
 
     readonly property var iconChoices: [
-        { icon: "applications-games", label: "游戏" },
-        { icon: "package-x-generic", label: "整合包" },
-        { icon: "starred", label: "收藏" },
-        { icon: "emblem-favorite", label: "喜爱" },
-        { icon: "folder-games", label: "目录" },
-        { icon: "input-gaming", label: "手柄" },
-        { icon: "applications-education", label: "教育" },
-        { icon: "media-playback-start", label: "启动" },
-        { icon: "preferences-system", label: "设置" },
-        { icon: "applications-internet", label: "网络" }
+        { icon: "applications-games", label: qsTrId("download.newInstance.icon.game") },
+        { icon: "package-x-generic", label: qsTrId("download.newInstance.icon.modpack") },
+        { icon: "starred", label: qsTrId("download.newInstance.icon.favorite") },
+        { icon: "emblem-favorite", label: qsTrId("download.newInstance.icon.like") },
+        { icon: "folder-games", label: qsTrId("download.newInstance.icon.folder") },
+        { icon: "input-gaming", label: qsTrId("download.newInstance.icon.gamepad") },
+        { icon: "applications-education", label: qsTrId("download.newInstance.icon.education") },
+        { icon: "media-playback-start", label: qsTrId("download.newInstance.icon.launch") },
+        { icon: "preferences-system", label: qsTrId("download.newInstance.icon.setting") },
+        { icon: "applications-internet", label: qsTrId("download.newInstance.icon.network") }
     ]
 
     readonly property bool packBusy: win.packsController ? win.packsController.busy === true : false
@@ -117,7 +125,7 @@ QQC2.ApplicationWindow {
         }
         if (win.packTabBusy) {
             var packStatus = win.packsController ? (win.packsController.status || "") : ""
-            return packStatus !== "" ? packStatus : "正在处理整合包…"
+            return packStatus !== "" ? packStatus : qsTrId("download.newInstance.pack.busy")
         }
         return ""
     }
@@ -179,7 +187,7 @@ QQC2.ApplicationWindow {
             return
         win._prepared = true
         win.installAttempted = false
-        win.actionError = ""
+        win.setActionError(null, "")
         win.createError = ""
         win.createAwaitingCreated = false
         win.ownCreate = false
@@ -275,7 +283,7 @@ QQC2.ApplicationWindow {
             return
         if (tab === "import") {
             win.installAttempted = false
-            win.actionError = ""
+            win.setActionError(null, "")
             win.createError = ""
             win.createAwaitingCreated = false
             win.importTabVisited = true
@@ -291,7 +299,7 @@ QQC2.ApplicationWindow {
             return
         }
         win.installAttempted = false
-        win.actionError = ""
+        win.setActionError(null, "")
         win.createError = ""
         win.createAwaitingCreated = false
         win.currentTab = tab
@@ -307,7 +315,7 @@ QQC2.ApplicationWindow {
         if (suggestedName && String(suggestedName).length > 0) {
             nameField.text = String(suggestedName).slice(0, 48)
             win.nameEdited = true
-            win.actionError = ""
+            win.setActionError(null, "")
         }
         if (suggestedIcon && String(suggestedIcon).length > 0)
             win.iconName = String(suggestedIcon)
@@ -315,7 +323,7 @@ QQC2.ApplicationWindow {
 
     // 用户修改名称/分组/图标后收起上一次的校验或失败提示；再次点「确定」时由 packs 重新校验。
     function clearStaleError() {
-        win.actionError = ""
+        win.setActionError(null, "")
         win.createError = ""
         if (win.installAttempted && !win.busy && !win.ownCreate)
             win.installAttempted = false
@@ -333,22 +341,22 @@ QQC2.ApplicationWindow {
 
     // ---- 自定义安装：统一经 packs.createInstance 启动，进度/取消/重试读 creator 与 packs ----
     function confirmCreate() {
-        win.actionError = ""
+        win.setActionError(null, "")
         win.createError = ""
         win.createAwaitingCreated = false
         win.installAttempted = true
         if (!win.packsController) {
-            win.actionError = "整合包控制器不可用，无法创建实例。"
+            win.setActionError(function() { return qsTrId("download.newInstance.error.packsUnavailable") })
             return
         }
         if (!win.creatorController) {
-            win.actionError = "下载控制器不可用，无法安装所选版本。"
+            win.setActionError(function() { return qsTrId("download.newInstance.error.downloadUnavailable") })
             return
         }
         // 共享 packs 正被别的窗口的任务占用（如 LQJ 导出、另一处导入）：不误当成本窗口的创建，
         // 不进入进度/取消态，也不去取消它；等它结束后可重试。
         if (win.packsController.busy) {
-            win.actionError = "另一个实例任务正在进行，请等待完成后再试。"
+            win.setActionError(function() { return qsTrId("download.newInstance.error.otherTask") })
             return
         }
         // 名称/分组/图标交给 packs 统一校验与存储（createInstance 返回 false 时 packs.error 即原因）。
@@ -363,7 +371,7 @@ QQC2.ApplicationWindow {
                 reason = win.creatorController.installError
             if (reason === "" && win.creatorController.installBlockedReason)
                 reason = win.creatorController.installBlockedReason
-            win.actionError = reason !== "" ? reason : "无法开始安装所选版本。"
+            win.setActionError(reason !== "" ? null : function() { return qsTrId("download.newInstance.error.cannotStart") }, reason)
         }
     }
 
@@ -397,7 +405,7 @@ QQC2.ApplicationWindow {
 
     function acceptAndClose() {
         win.installAttempted = false
-        win.actionError = ""
+        win.setActionError(null, "")
         win.createError = ""
         win.createAwaitingCreated = false
         win.ownCreate = false
@@ -521,9 +529,9 @@ QQC2.ApplicationWindow {
                         icon.name: win.iconName
                         icon.width: Kirigami.Units.iconSizes.large
                         icon.height: Kirigami.Units.iconSizes.large
-                        Accessible.name: "实例图标，当前 " + win.iconName + "，点击更换"
+                        Accessible.name: qsTrId("download.newInstance.icon.a11y").arg(win.iconName)
                         QQC2.ToolTip.visible: iconHover.hovered
-                        QQC2.ToolTip.text: "点击更换图标"
+                        QQC2.ToolTip.text: qsTrId("download.newInstance.icon.tooltip")
                         HoverHandler { id: iconHover }
                         onClicked: iconPopup.open()
                     }
@@ -535,7 +543,7 @@ QQC2.ApplicationWindow {
                         rowSpacing: Kirigami.Units.smallSpacing
 
                         QQC2.Label {
-                            text: "名称"
+                            text: qsTrId("download.newInstance.name")
                             font.bold: true
                             color: Kirigami.Theme.textColor
                             Layout.alignment: Qt.AlignVCenter
@@ -546,17 +554,17 @@ QQC2.ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             enabled: !win.busy
-                            placeholderText: "实例名称（1–48 个字符）"
+                            placeholderText: qsTrId("download.newInstance.name.placeholder")
                             maximumLength: 48
                             selectByMouse: true
-                            Accessible.name: "实例名称"
+                            Accessible.name: qsTrId("download.newInstance.name.a11y")
                             onTextEdited: {
                                 win.nameEdited = true
                                 win.clearStaleError()
                             }
                         }
                         QQC2.Label {
-                            text: "分组"
+                            text: qsTrId("download.newInstance.group")
                             font.bold: true
                             color: Kirigami.Theme.textColor
                             Layout.alignment: Qt.AlignVCenter
@@ -567,9 +575,9 @@ QQC2.ApplicationWindow {
                             Layout.preferredWidth: Kirigami.Units.gridUnit * 11
                             Layout.minimumWidth: Kirigami.Units.gridUnit * 7
                             enabled: !win.busy
-                            placeholderText: "可选，如 生存 / 模组"
+                            placeholderText: qsTrId("download.newInstance.group.placeholder")
                             selectByMouse: true
-                            Accessible.name: "分组"
+                            Accessible.name: qsTrId("download.newInstance.group")
                             onTextEdited: win.clearStaleError()
                         }
                     }
@@ -580,7 +588,7 @@ QQC2.ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Label {
-                        text: "游戏位置"
+                        text: qsTrId("download.newInstance.gameDir")
                         font.bold: true
                         color: Kirigami.Theme.textColor
                     }
@@ -591,7 +599,7 @@ QQC2.ApplicationWindow {
                         Layout.minimumWidth: 0
                         elide: Text.ElideMiddle
                         textFormat: Text.PlainText
-                        text: win.directory ? win.directory.path : "（未配置游戏目录）"
+                        text: win.directory ? win.directory.path : qsTrId("download.newInstance.gameDir.unconfigured")
                         color: win.directory && (win.directory.error || "") !== ""
                                ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                         HoverHandler { id: dirHover }
@@ -601,7 +609,7 @@ QQC2.ApplicationWindow {
                     QQC2.Button {
                         objectName: "newInstanceChangeDirectoryButton"
                         icon.name: "folder-open"
-                        text: win.directory && win.directory.needsMigration ? "归并旧实例…" : "更改目录…"
+                        text: win.directory && win.directory.needsMigration ? qsTrId("download.newInstance.gameDir.merge") : qsTrId("download.newInstance.gameDir.change")
                         enabled: win.directory !== null && !win.dirBusy && !win.busy
                         onClicked: win.openDirectoryDialog()
                     }
@@ -613,12 +621,12 @@ QQC2.ApplicationWindow {
                     visible: text.length > 0
                     text: {
                         if (!win.directory)
-                            return "未配置游戏目录，无法创建实例。"
+                            return qsTrId("download.newInstance.gameDir.error.unconfigured")
                         if ((win.directory.error || "") !== "")
-                            return "游戏位置不可用：" + win.directory.error
+                            return qsTrId("download.newInstance.gameDir.error.unavailable").arg(win.directory.error)
                         if (win.directory.needsMigration)
-                            return "旧实例与游戏文件目前分开保存。建议先点「归并旧实例…」统一到当前游戏位置；不归并也可新建，新实例会保存在当前游戏位置。"
-                        return "新建的实例保存在该游戏位置下，存档、模组与配置相互独立。"
+                            return qsTrId("download.newInstance.gameDir.hint.migration")
+                        return qsTrId("download.newInstance.gameDir.hint.normal")
                     }
                     color: win.directory && (win.directory.error || "") !== ""
                            ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
@@ -642,38 +650,38 @@ QQC2.ApplicationWindow {
                 QQC2.Button {
                     objectName: "newInstanceTabCustom"
                     Layout.fillWidth: true
-                    text: "自定义"
+                    text: qsTrId("download.newInstance.tab.custom")
                     icon.name: "applications-games"
                     highlighted: win.currentTab === "custom"
                     enabled: !win.busy
-                    Accessible.name: "自定义游戏版本"
+                    Accessible.name: qsTrId("download.newInstance.tab.custom.a11y")
                     onClicked: win.switchTab("custom")
                 }
                 QQC2.Button {
                     objectName: "newInstanceTabPack"
                     Layout.fillWidth: true
-                    text: "导入整合包"
+                    text: qsTrId("download.newInstance.tab.pack")
                     icon.name: "package-x-generic"
                     highlighted: win.currentTab === "pack"
                     enabled: !win.busy
-                    Accessible.name: "导入整合包"
+                    Accessible.name: qsTrId("download.newInstance.tab.pack")
                     onClicked: win.switchTab("pack")
                 }
                 QQC2.Button {
                     objectName: "newInstanceTabImport"
                     Layout.fillWidth: true
-                    text: "导入已有游戏"
+                    text: qsTrId("download.newInstance.tab.import")
                     icon.name: "folder-open"
                     highlighted: win.currentTab === "import"
                     enabled: !win.busy
-                    Accessible.name: "导入已有游戏"
+                    Accessible.name: qsTrId("download.newInstance.tab.import")
                     onClicked: win.switchTab("import")
                 }
                 Item { Layout.fillHeight: true }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: "同一游戏版本可以创建多套实例；存档、模组和配置各自独立。"
+                    text: qsTrId("download.newInstance.tabs.note")
                     color: Kirigami.Theme.neutralTextColor
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
                 }
@@ -753,7 +761,7 @@ QQC2.ApplicationWindow {
 
                 QQC2.Button {
                     objectName: "newInstanceCancelButton"
-                    text: (win.creationRunning || win.packTabBusy) ? "取消任务" : "取消"
+                    text: (win.creationRunning || win.packTabBusy) ? qsTrId("download.newInstance.cancelTask") : qsTrId("download.common.cancel")
                     enabled: !win.dirBusy
                     onClicked: {
                         // 只取消本窗口发起的任务；别的窗口在忙时此按钮是「取消」并正常关闭本窗口。
@@ -769,7 +777,7 @@ QQC2.ApplicationWindow {
                     objectName: "createInstanceConfirmButton"
                     visible: win.currentTab === "custom"
                     highlighted: true
-                    text: win.customFailed ? "重试" : "确定"
+                    text: win.customFailed ? qsTrId("download.common.retry") : qsTrId("download.newInstance.confirm")
                     enabled: !win.busy && win.packsController !== null && win.creatorController !== null
                     onClicked: win.confirmCreate()
                 }
@@ -791,7 +799,7 @@ QQC2.ApplicationWindow {
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Label {
-                text: "选择图标"
+                text: qsTrId("download.newInstance.icon.choose")
                 font.bold: true
                 color: Kirigami.Theme.textColor
             }
@@ -825,7 +833,7 @@ QQC2.ApplicationWindow {
                 }
             }
             QQC2.Label {
-                text: "当前图标：" + win.iconName
+                text: qsTrId("download.newInstance.icon.current").arg(win.iconName)
                 color: Kirigami.Theme.neutralTextColor
                 font.pointSize: Kirigami.Theme.smallFont.pointSize
             }
@@ -916,14 +924,14 @@ QQC2.ApplicationWindow {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: "整合包页面加载失败。"
+                    text: qsTrId("download.newInstance.pack.loadFailed")
                     color: Kirigami.Theme.negativeTextColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: "请确认 PackImportPane.qml 已随界面一起打包；也可以改用「自定义」或「导入已有游戏」。"
+                    text: qsTrId("download.newInstance.pack.loadFailedHint")
                     color: Kirigami.Theme.neutralTextColor
                 }
             }
@@ -950,14 +958,14 @@ QQC2.ApplicationWindow {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: "导入已有游戏"
+                    text: qsTrId("download.newInstance.tab.import")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: "从本机已有的 Minecraft 目录、版本文件夹或实验版压缩包复制选定内容，创建独立的游戏实例；原来的文件和存档保留在原处。"
+                    text: qsTrId("download.newInstance.import.intro")
                     color: Kirigami.Theme.neutralTextColor
                 }
                 QQC2.Label {
@@ -971,7 +979,7 @@ QQC2.ApplicationWindow {
                 QQC2.Button {
                     objectName: "newInstanceOpenImportButton"
                     Layout.alignment: Qt.AlignHCenter
-                    text: "打开导入对话框"
+                    text: qsTrId("download.newInstance.import.open")
                     icon.name: "folder-open"
                     highlighted: true
                     enabled: !win.busy
@@ -981,7 +989,7 @@ QQC2.ApplicationWindow {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: "导入完成后会自动关闭新建实例窗口。"
+                    text: qsTrId("download.newInstance.import.autoCloseNote")
                     color: Kirigami.Theme.disabledTextColor
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
                 }

@@ -1,5 +1,6 @@
 #include "download.h"
 #include "downloadsupport.h"
+#include "i18n.h"
 
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -111,15 +112,15 @@ DownloadFetch httpDownloadFetch()
     return [proxy](const QUrl &url, const DownloadResume &resume, DownloadResponse *response,
                    QString *error) {
         if (!response) {
-            *error = QStringLiteral("下载实现没有提供响应对象");
+            *error = i18n::text("fetch.fetch.no_response");
             return false;
         }
         if (!url.isValid() || !httpScheme(url)) {
-            *error = QStringLiteral("下载地址无效");
+            *error = i18n::text("fetch.fetch.invalid_url");
             return false;
         }
         if (urlCarriesCredentials(url)) {
-            *error = QStringLiteral("下载地址包含登录凭据，已拒绝发送");
+            *error = i18n::text("fetch.fetch.credentials_rejected");
             return false;
         }
         const auto userCancelled = [&resume]() {
@@ -127,7 +128,7 @@ DownloadFetch httpDownloadFetch()
         };
         if (userCancelled()) {
             response->cancelled = true;
-            *error = QStringLiteral("已取消");
+            *error = i18n::text("fetch.cancelled");
             return false;
         }
         const qint64 offset = qMax<qint64>(0, resume.offset);
@@ -142,12 +143,12 @@ DownloadFetch httpDownloadFetch()
         QUrl target = url;
         for (int hop = 0; hop <= kMaxRedirects; ++hop) {
             if (!httpScheme(target) || urlCarriesCredentials(target)) {
-                *error = QStringLiteral("下载地址跳转到不允许的地址，已拒绝发送");
+                *error = i18n::text("fetch.fetch.redirect_rejected");
                 return false;
             }
             if (userCancelled()) {
                 response->cancelled = true;
-                *error = QStringLiteral("已取消");
+                *error = i18n::text("fetch.cancelled");
                 return false;
             }
             QNetworkRequest request(target);
@@ -227,7 +228,7 @@ DownloadFetch httpDownloadFetch()
                     ? (QIODevice::ReadWrite | QIODevice::Truncate)
                     : QIODevice::ReadWrite;
                 if (!sink.open(openMode) || !sink.seek(start)) {
-                    *error = QStringLiteral("无法写入 %1：%2")
+                    *error = i18n::text("fetch.download.error.write_failed")
                                  .arg(resume.partPath, sink.errorString());
                     writeFailed = true;
                     discardBody = true;
@@ -249,7 +250,7 @@ DownloadFetch httpDownloadFetch()
                 }
                 if (sink.isOpen()) {
                     if (sink.write(chunk) != chunk.size()) {
-                        *error = QStringLiteral("写入 %1 中断：%2")
+                        *error = i18n::text("fetch.download.error.write_interrupted")
                                      .arg(resume.partPath, sink.errorString());
                         writeFailed = true;
                         reply->abort();
@@ -351,17 +352,17 @@ DownloadFetch httpDownloadFetch()
             response->cancelled = cancelledNow;
             reply->deleteLater();
             if (cancelledNow) {
-                *error = QStringLiteral("已取消");
+                *error = i18n::text("fetch.cancelled");
                 return false;
             }
             if (abortedSlow) {
-                *error = QStringLiteral("来源过慢，已中止");
+                *error = i18n::text("fetch.fetch.slow_aborted");
                 return false;
             }
             if (status >= 300 && status < 400) {
                 const auto location = redirect.toUrl();
                 if (!location.isValid()) {
-                    *error = QStringLiteral("HTTP %1 重定向缺少目标地址").arg(status);
+                    *error = i18n::text("fetch.fetch.redirect_missing_location").arg(status);
                     return false;
                 }
                 target = replyUrl.resolved(location);
@@ -372,7 +373,7 @@ DownloadFetch httpDownloadFetch()
             }
             if (writeFailed) return false;
             if (failure != QNetworkReply::NoError) {
-                *error = status > 0 ? QStringLiteral("HTTP %1：%2").arg(status).arg(message)
+                *error = status > 0 ? i18n::text("fetch.fetch.http_error_detail").arg(status).arg(message)
                                     : message;
                 return false;
             }
@@ -381,7 +382,7 @@ DownloadFetch httpDownloadFetch()
                 return false;
             }
             if (oversize || bodySize > kMaxBodyBytes) {
-                *error = QStringLiteral("响应过大，无法安全落盘");
+                *error = i18n::text("fetch.fetch.response_too_large");
                 response->body.clear();
                 response->streamed = false;
                 response->streamedBytes = 0;
@@ -389,7 +390,7 @@ DownloadFetch httpDownloadFetch()
             }
             return true;
         }
-        *error = QStringLiteral("下载地址重定向次数过多");
+        *error = i18n::text("fetch.fetch.too_many_redirects");
         return false;
     };
 }

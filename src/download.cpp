@@ -1,5 +1,6 @@
 #include "download.h"
 #include "downloadsupport.h"
+#include "i18n.h"
 
 #include "versionmeta.h"
 
@@ -43,11 +44,6 @@ bool sleepCancellable(int ms, const DownloadCancelPtr &cancel)
         QThread::msleep(static_cast<unsigned long>(qMin(20, ms - waited)));
     }
     return !cancelledNow(cancel);
-}
-
-bool isCancelError(const QString &error)
-{
-    return error.contains(QStringLiteral("已取消"));
 }
 
 // 进程级全局在途连接预算：文件下载、分块与元数据请求共用一个上限，
@@ -190,6 +186,13 @@ bool rateLimited(const QString &error)
         || error.contains(QStringLiteral("Too Many Requests"), Qt::CaseInsensitive);
 }
 
+// 错误分类不能依赖可被外置语言覆盖的译文：只匹配稳定的英文技术词与内置简中原值
+// （i18n::source 不受外置 .lang 影响）。
+bool errorMentions(const QString &error, const char *key)
+{
+    return error.contains(i18n::source(key));
+}
+
 DownloadFailureKind classifyFetchError(const QString &error)
 {
     if (error.contains(QStringLiteral("429"))
@@ -199,20 +202,14 @@ DownloadFailureKind classifyFetchError(const QString &error)
         || error.contains(QStringLiteral("Not Found"), Qt::CaseInsensitive))
         return DownloadFailureKind::Missing;
     if (error.contains(QStringLiteral("416"))) return DownloadFailureKind::Incomplete;
-    if (error.contains(QStringLiteral("超时")) || error.contains(QStringLiteral("timeout"),
-                                                                 Qt::CaseInsensitive)
+    if (errorMentions(error, "fetch.match.timeout") || errorMentions(error, "fetch.match.network")
+        || errorMentions(error, "fetch.match.connection")
+        || error.contains(QStringLiteral("timeout"), Qt::CaseInsensitive)
         || error.contains(QStringLiteral("timed out"), Qt::CaseInsensitive)
-        || error.contains(QStringLiteral("网络")) || error.contains(QStringLiteral("连接")))
+        || error.contains(QStringLiteral("network"), Qt::CaseInsensitive)
+        || error.contains(QStringLiteral("connection"), Qt::CaseInsensitive))
         return DownloadFailureKind::Timeout;
     return DownloadFailureKind::Unknown;
-}
-
-DownloadFailureKind classifyPublishError(const QString &error)
-{
-    if (error.contains(QStringLiteral("SHA1")) || error.contains(QStringLiteral("MD5"))
-        || error.contains(QStringLiteral("校验")) || error.contains(QStringLiteral("大小")))
-        return DownloadFailureKind::Checksum;
-    return DownloadFailureKind::Io;
 }
 
 bool digestOf(const QString &path, QCryptographicHash::Algorithm algorithm, QString *hex)
@@ -255,8 +252,10 @@ struct ItemOutcome {
     int attempts = 0;
     DownloadFailureKind failureKind = DownloadFailureKind::None;
     QString failure;
+    i18n::Message failureMessage;
     QVector<DownloadRecovery> recoveryOptions;
     QString recoveryHint;
+    i18n::Message recoveryHintMessage;
     qint64 bytes = 0;
     bool cancelled = false;
     qint64 reportedBytes = 0;  // 本次运行已上报的在途字节（供完工时从在途计数中扣除）
@@ -365,46 +364,46 @@ bool writePart(const QString &partPath, const QByteArray &body, bool append, QSt
     const auto mode = append ? (QIODevice::WriteOnly | QIODevice::Append)
                              : (QIODevice::WriteOnly | QIODevice::Truncate);
     if (!file.open(mode)) {
-        *error = QStringLiteral("无法写入 %1：%2").arg(partPath, file.errorString());
+        *error = i18n::text("fetch.download.error.write_failed").arg(partPath, file.errorString());
         return false;
     }
     if (file.write(body) != body.size()) {
-        *error = QStringLiteral("写入 %1 中断：%2").arg(partPath, file.errorString());
+        *error = i18n::text("fetch.download.error.write_interrupted").arg(partPath, file.errorString());
         return false;
     }
     return true;
 }
 
-bool verifyStagedFile(const QString &path, const DownloadItem &item, QString *error)
+bool verifyStagedFile(const QString &path, const DownloadItem &item, QString *error,
+                      DownloadFailureKind *failureKind = nullptr)
 {
+    if (failureKind) *failureKind = DownloadFailureKind::Checksum;
     const auto label = item.label.isEmpty() ? item.relativePath : item.label;
     const auto size = QFileInfo(path).size();
     if (item.size >= 0 && size != item.size) {
-        *error = QStringLiteral("%1 的大小为 %2，与声明的 %3 不符")
-                     .arg(label)
-                     .arg(size)
-                     .arg(item.size);
+        *error = i18n::text("fetch.download.error.size_mismatch")
+                     .arg(label, QString::number(size), QString::number(item.size));
         return false;
     }
     if (!item.sha1.isEmpty()) {
         QString actual;
         if (!sha1Of(path, &actual)) {
-            *error = QStringLiteral("无法读取 %1 以校验内容").arg(item.relativePath);
+            *error = i18n::text("fetch.download.error.read_for_verify").arg(item.relativePath);
             return false;
         }
         if (actual.compare(item.sha1, Qt::CaseInsensitive) != 0) {
-            *error = QStringLiteral("%1 的 SHA1 校验未通过").arg(label);
+            *error = i18n::text("fetch.download.error.sha1_mismatch").arg(label);
             return false;
         }
     }
     if (!item.md5.isEmpty()) {
         QString actual;
         if (!md5Of(path, &actual)) {
-            *error = QStringLiteral("无法读取 %1 以校验内容").arg(item.relativePath);
+            *error = i18n::text("fetch.download.error.read_for_verify").arg(item.relativePath);
             return false;
         }
         if (actual.compare(item.md5, Qt::CaseInsensitive) != 0) {
-            *error = QStringLiteral("%1 的 MD5 校验未通过").arg(label);
+            *error = i18n::text("fetch.download.error.md5_mismatch").arg(label);
             return false;
         }
     }
@@ -416,12 +415,14 @@ bool verifyStagedFile(const QString &path, const DownloadItem &item, QString *er
 // 改名失败时恢复原文件。这样下载或校验失败不会破坏已经存在的目标文件，
 // 崩溃在两步之间时由 recoverDownloadTarget() 继续或回滚。
 bool publishPart(const QString &partPath, const QString &finalPath, const DownloadItem &item,
-                  QString *error)
+                  QString *error, DownloadFailureKind *failureKind = nullptr)
 {
-    if (!verifyStagedFile(partPath, item, error)) {
+    if (!verifyStagedFile(partPath, item, error, failureKind)) {
         QFile::remove(partPath);
         return false;
     }
+    // 校验已通过；之后的改名/替换失败属于本地 I/O 失败，不是内容校验失败。
+    if (failureKind) *failureKind = DownloadFailureKind::Io;
     if (!activateStagedFile(partPath, finalPath, error)) return false;
     clearChunkMeta(finalPath);
     return true;
@@ -600,7 +601,7 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
                             stopRound.store(true);
                             QMutexLocker lock(&errorMutex);
                             if (roundError.isEmpty())
-                                roundError = QStringLiteral("来源过慢，已中止分块下载");
+                                roundError = i18n::text("fetch.download.chunk.slow_aborted");
                             return;
                         }
                         if (!ok) {
@@ -608,7 +609,7 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
                             QMutexLocker lock(&errorMutex);
                             if (roundError.isEmpty())
                                 roundError = chunkError.isEmpty()
-                                    ? QStringLiteral("分块取数失败") : chunkError;
+                                    ? i18n::text("fetch.download.chunk.fetch_failed") : chunkError;
                             if (lastWasRateLimit) {
                                 // 429 只降级该文件：不重试分块，交给单连接顺序下载按退避处理。
                                 rateLimitedSeen.store(true);
@@ -622,7 +623,7 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
                             stopRound.store(true);
                             QMutexLocker lock(&errorMutex);
                             if (roundError.isEmpty())
-                                roundError = QStringLiteral("来源不支持 Range 分块，改用单连接下载");
+                                roundError = i18n::text("fetch.download.chunk.range_unsupported");
                             return;
                         }
                         if (!response.streamed) {
@@ -632,7 +633,7 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
                                 || writer.write(response.body) != response.body.size()) {
                                 QMutexLocker lock(&errorMutex);
                                 if (roundError.isEmpty())
-                                    roundError = QStringLiteral("无法写入分块 %1-%2")
+                                    roundError = i18n::text("fetch.download.chunk.write_failed")
                                                      .arg(range.start).arg(range.end);
                                 exhausted.store(true);
                                 stopRound.store(true);
@@ -644,7 +645,7 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
                         if (got != range.end - range.start) {
                             QMutexLocker lock(&errorMutex);
                             if (roundError.isEmpty())
-                                roundError = QStringLiteral("分块 %1-%2 只取得 %3 字节")
+                                roundError = i18n::text("fetch.download.chunk.partial_bytes")
                                                  .arg(range.start).arg(range.end).arg(got);
                             continue;  // 只重试本区间
                         }
@@ -677,7 +678,7 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
             slowSeenAny = true;
             QMutexLocker lock(&errorMutex);
             if (roundError.isEmpty())
-                roundError = QStringLiteral("来源过慢，已中止分块下载");
+                roundError = i18n::text("fetch.download.chunk.slow_aborted");
             continue;  // 换下一来源，已完成区间保留
         }
         if (exhausted.load()) {
@@ -710,10 +711,10 @@ ChunkAttempt fetchChunked(const QString &partPath, const QString &finalPath,
     // 所有来源都未能完成分块：说明原因并降级为单连接顺序下载。
     QMutexLocker lock(&errorMutex);
     if (!roundError.isEmpty()) *error = roundError;
-    else if (rateLimitedAny) *error = QStringLiteral("HTTP 429：分块请求被限流，改用单连接下载");
-    else if (rangeIgnoredAny) *error = QStringLiteral("来源不支持 Range 分块，改用单连接下载");
-    else if (slowSeenAny) *error = QStringLiteral("来源过慢，已中止分块下载");
-    else if (exhaustedAny) *error = QStringLiteral("分块重试耗尽，改用单连接下载");
+    else if (rateLimitedAny) *error = i18n::text("fetch.download.chunk.rate_limited");
+    else if (rangeIgnoredAny) *error = i18n::text("fetch.download.chunk.range_unsupported");
+    else if (slowSeenAny) *error = i18n::text("fetch.download.chunk.slow_aborted");
+    else if (exhaustedAny) *error = i18n::text("fetch.download.chunk.retries_exhausted");
     return ChunkAttempt::Degrade;
 }
 
@@ -744,7 +745,8 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
     if (cancelled()) {
         outcome->cancelled = true;
         outcome->failureKind = DownloadFailureKind::Cancelled;
-        outcome->failure = QStringLiteral("已取消");
+        outcome->failureMessage = i18n::message("fetch.cancelled");
+        outcome->failure = outcome->failureMessage.render();
         return false;
     }
 
@@ -766,16 +768,19 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
         QStringList actions;
         for (const auto action : outcome->recoveryOptions) {
             if (action == DownloadRecovery::OtherSource)
-                actions << QStringLiteral("仅为该文件临时改用%1")
+                actions << i18n::text("fetch.download.recovery.other_source_action")
                                .arg(downloadSourceName(other));
             else
                 actions << downloadRecoveryName(action);
         }
-        outcome->recoveryHint = QStringLiteral("可%1；其他文件与之后的安装继续遵守锁定设置")
-                                    .arg(actions.join(QStringLiteral("、")));
-        outcome->failure = QStringLiteral("%1（%2）：%3；%4")
-                               .arg(label, item.relativePath, reason,
-                                    outcome->recoveryHint);
+        outcome->recoveryHintMessage = i18n::message(
+            "fetch.download.recovery.locked_hint",
+            {actions.join(i18n::text("fetch.list.ideographic_comma"))});
+        outcome->recoveryHint = outcome->recoveryHintMessage.render();
+        outcome->failureMessage = i18n::message(
+            "fetch.download.failure.with_recovery",
+            {label, item.relativePath, reason, outcome->recoveryHint});
+        outcome->failure = outcome->failureMessage.render();
     };
 
     // 玩家提供的本地补件：只核对清单声明的内容标识，不向任何来源发出请求。
@@ -784,11 +789,13 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             outcome->failureKind = DownloadFailureKind::Checksum;
             outcome->paused = true;
             outcome->recoveryOptions = {DownloadRecovery::LocalFile, DownloadRecovery::Retry};
-            outcome->recoveryHint =
-                QStringLiteral("清单没有声明 SHA1 或 MD5，无法核对本地补件；请重试来源下载。");
-            outcome->failure = QStringLiteral("%1（%2）：清单未声明 SHA1 或 MD5，不能确认本地补件，"
-                                              "该文件未被采用；%3")
-                                   .arg(label, item.relativePath, outcome->recoveryHint);
+            outcome->recoveryHintMessage =
+                i18n::message("fetch.download.local.no_identity");
+            outcome->recoveryHint = outcome->recoveryHintMessage.render();
+            outcome->failureMessage = i18n::message(
+                "fetch.download.local.no_identity_failure",
+                {label, item.relativePath, outcome->recoveryHint});
+            outcome->failure = outcome->failureMessage.render();
             return false;
         }
         if (!fileMatches(recovery.localFile, item.sha1, item.size, item.md5)) {
@@ -797,12 +804,13 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             outcome->recoveryOptions = {DownloadRecovery::LocalFile, DownloadRecovery::Retry};
             if (sourceProvidesCategory(other, item.category))
                 outcome->recoveryOptions << DownloadRecovery::OtherSource;
-            outcome->recoveryHint =
-                QStringLiteral("请重新选择与清单 SHA1/MD5 一致的本地文件，或重试%1。")
-                    .arg(downloadSourceName(preferred));
-            outcome->failure = QStringLiteral("%1（%2）：所选本地文件的 SHA1/MD5 或大小与清单不符，"
-                                              "已拒绝且未采用；%3")
-                                   .arg(label, item.relativePath, outcome->recoveryHint);
+            outcome->recoveryHintMessage = i18n::message(
+                "fetch.download.local.mismatch_hint", {downloadSourceName(preferred)});
+            outcome->recoveryHint = outcome->recoveryHintMessage.render();
+            outcome->failureMessage = i18n::message(
+                "fetch.download.local.mismatch_failure",
+                {label, item.relativePath, outcome->recoveryHint});
+            outcome->failure = outcome->failureMessage.render();
             return false;
         }
         QFile::remove(partPath);
@@ -811,21 +819,27 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             outcome->failureKind = DownloadFailureKind::Io;
             outcome->paused = true;
             outcome->recoveryOptions = {DownloadRecovery::LocalFile, DownloadRecovery::Retry};
-            outcome->recoveryHint = QStringLiteral("无法复制所选本地文件，请确认它可以读取后重试。");
-            outcome->failure = QStringLiteral("%1（%2）：%3")
-                                   .arg(label, item.relativePath, outcome->recoveryHint);
+            outcome->recoveryHintMessage = i18n::message("fetch.download.local.copy_failed");
+            outcome->recoveryHint = outcome->recoveryHintMessage.render();
+            outcome->failureMessage = i18n::message(
+                "fetch.download.failure.plain",
+                {label, item.relativePath, outcome->recoveryHint});
+            outcome->failure = outcome->failureMessage.render();
             return false;
         }
         QString localError;
-        if (!publishPart(partPath, finalPath, item, &localError)) {
+        DownloadFailureKind localErrorKind = DownloadFailureKind::Io;
+        if (!publishPart(partPath, finalPath, item, &localError, &localErrorKind)) {
             QFile::remove(partPath);
-            outcome->failureKind = classifyPublishError(localError);
+            outcome->failureKind = localErrorKind;
             outcome->paused = true;
             outcome->recoveryOptions = {DownloadRecovery::LocalFile, DownloadRecovery::Retry};
-            outcome->recoveryHint = QStringLiteral("请重新选择本地补件或重试来源下载。");
-            outcome->failure = QStringLiteral("%1（%2）：无法采用本地补件：%3；%4")
-                                   .arg(label, item.relativePath, localError,
-                                        outcome->recoveryHint);
+            outcome->recoveryHintMessage = i18n::message("fetch.download.local.retry_hint");
+            outcome->recoveryHint = outcome->recoveryHintMessage.render();
+            outcome->failureMessage = i18n::message(
+                "fetch.download.local.publish_failed",
+                {label, item.relativePath, localError, outcome->recoveryHint});
+            outcome->failure = outcome->failureMessage.render();
             return false;
         }
         outcome->downloaded = true;
@@ -890,9 +904,9 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
         targets = limited;
         if (targets.isEmpty()) {
             pauseForLock(DownloadFailureKind::Missing,
-                         QStringLiteral("锁定的%1不提供%2（该内容未镜像），未向其他来源发出请求")
+                         i18n::text("fetch.download.locked.unavailable")
                              .arg(downloadSourceName(preferred),
-                                  item.category.isEmpty() ? label : item.category));
+                                  item.category.isEmpty() ? label : installCategoryDisplayName(item.category)));
             return false;
         }
     }
@@ -933,7 +947,8 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                                           &chunkUrl, &chunkError);
         if (attempt == ChunkAttempt::Success) {
             QString publishError;
-            if (publishPart(partPath, finalPath, item, &publishError)) {
+            DownloadFailureKind publishErrorKind = DownloadFailureKind::Io;
+            if (publishPart(partPath, finalPath, item, &publishError, &publishErrorKind)) {
                 outcome->downloaded = true;
                 outcome->source = chunkSource;
                 outcome->switched = chunkSource != preferred && chunkUrl != preferredUrl;
@@ -942,15 +957,15 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 return true;
             }
             lastError = publishError;
-            lastFailureKind = classifyPublishError(publishError);
+            lastFailureKind = publishErrorKind;
             clearTransferState(finalPath);
         } else if (attempt == ChunkAttempt::Cancelled) {
             outcome->cancelled = true;
-            lastError = QStringLiteral("已取消");
+            lastError = i18n::text("fetch.cancelled");
             lastFailureKind = DownloadFailureKind::Cancelled;
             stopAll = true;
         } else {
-            lastError = chunkError.isEmpty() ? QStringLiteral("分块取数失败") : chunkError;
+            lastError = chunkError.isEmpty() ? i18n::text("fetch.download.chunk.fetch_failed") : chunkError;
             lastFailureKind = classifyFetchError(lastError);
             clearTransferState(finalPath);
             // 分块阶段若已判定慢源，健康度已更新：顺序下载按健康顺序重排来源。
@@ -973,7 +988,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
         for (int index = 0; index < targets.size() && !stopAll; ++index) {
         if (cancelled()) {
             outcome->cancelled = true;
-            lastError = QStringLiteral("已取消");
+            lastError = i18n::text("fetch.cancelled");
             lastFailureKind = DownloadFailureKind::Cancelled;
             break;
         }
@@ -983,14 +998,14 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
         if (index > 0 && options.sourceSwitchDelayMs > 0
             && !sleepCancellable(options.sourceSwitchDelayMs, cancel)) {
             outcome->cancelled = true;
-            lastError = QStringLiteral("已取消");
+            lastError = i18n::text("fetch.cancelled");
             lastFailureKind = DownloadFailureKind::Cancelled;
             break;
         }
         for (int attempt = 0; attempt < attemptsPerSource; ++attempt) {
             if (cancelled()) {
                 outcome->cancelled = true;
-                lastError = QStringLiteral("已取消");
+                lastError = i18n::text("fetch.cancelled");
                 lastFailureKind = DownloadFailureKind::Cancelled;
                 stopAll = true;
                 break;
@@ -1000,7 +1015,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                                                         : options.retryDelayMs;
                 if (delay > 0 && !sleepCancellable(delay, cancel)) {
                     outcome->cancelled = true;
-                    lastError = QStringLiteral("已取消");
+                    lastError = i18n::text("fetch.cancelled");
                     lastFailureKind = DownloadFailureKind::Cancelled;
                     stopAll = true;
                     break;
@@ -1014,7 +1029,8 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             const qint64 completeSize = item.size >= 0 ? item.size : state.totalSize;
             if (round > 0 && completeSize >= 0 && round == completeSize) {
                 QString publishError;
-                if (publishPart(partPath, finalPath, item, &publishError)) {
+                DownloadFailureKind publishErrorKind = DownloadFailureKind::Io;
+                if (publishPart(partPath, finalPath, item, &publishError, &publishErrorKind)) {
                     outcome->downloaded = true;
                     outcome->source = source;
                     outcome->switched = source != preferred && url != preferredUrl;
@@ -1023,7 +1039,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                     return true;
                 }
                 lastError = publishError;
-                lastFailureKind = classifyPublishError(publishError);
+                lastFailureKind = publishErrorKind;
                 if (QFileInfo(partPath).isFile()) {
                     offset = QFileInfo(partPath).size();
                     saveTransferState(finalPath,
@@ -1078,7 +1094,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 ConnectionPermit permit(cancel);
                 if (!permit.held) {
                     outcome->cancelled = true;
-                    lastError = QStringLiteral("已取消");
+                    lastError = i18n::text("fetch.cancelled");
                     lastFailureKind = DownloadFailureKind::Cancelled;
                     stopAll = true;
                     break;
@@ -1086,7 +1102,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 fetched = fetch(url, resume, &response, &error);
             }
             if (!fetched) {
-                lastError = error.isEmpty() ? QStringLiteral("取数失败") : error;
+                lastError = error.isEmpty() ? i18n::text("fetch.download.fetch_failed") : error;
                 lastErrorWasRateLimit = rateLimited(lastError);
                 lastFailureKind = classifyFetchError(lastError);
                 // 真实中断时取数实现可能已经收到部分内容：把它落成断点，下一轮从这里继续。
@@ -1124,7 +1140,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 if (cancelled() || response.cancelled) {
                     // 取消：保留已写入的 .part/.part.meta 断点，不计为失败。
                     outcome->cancelled = true;
-                    lastError = QStringLiteral("已取消");
+                    lastError = i18n::text("fetch.cancelled");
                     lastFailureKind = DownloadFailureKind::Cancelled;
                     stopAll = true;
                     break;
@@ -1133,7 +1149,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                     // 慢源：已收字节已落成断点，标记来源不健康并立即换到下一来源。
                     slowAbortedTargets.append(DownloadSourceTarget{source, url});
                     markSourceSlow(source);
-                    lastError = QStringLiteral("%1 来源响应过慢，已换到下一来源")
+                    lastError = i18n::text("fetch.download.slow_switched")
                                     .arg(downloadSourceName(source));
                     lastFailureKind = DownloadFailureKind::Timeout;
                     ++outcome->attempts;
@@ -1155,7 +1171,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
                 offset = 0;
                 validator.clear();
                 lastFailureKind = DownloadFailureKind::Incomplete;
-                lastError = QStringLiteral("%1 的来源内容已变化，重新下载该文件").arg(label);
+                lastError = i18n::text("fetch.download.content_changed").arg(label);
                 continue;
             }
             QString writeError;
@@ -1170,22 +1186,22 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             if (expected >= 0 && offset < expected) {
                 saveTransferState(finalPath,
                                   TransferState{offset, validator, response.totalSize});
-                lastError = QStringLiteral("%1 仅取得 %2/%3 字节")
-                                .arg(item.relativePath)
-                                .arg(offset)
-                                .arg(expected);
+                lastError = i18n::text("fetch.download.incomplete_bytes")
+                                .arg(item.relativePath, QString::number(offset),
+                                     QString::number(expected));
                 lastFailureKind = DownloadFailureKind::Incomplete;
                 continue;
             }
             if (item.size < 0 && response.partial && response.totalSize < 0) {
-                lastError = QStringLiteral("%1 未取得完整内容").arg(item.relativePath);
+                lastError = i18n::text("fetch.download.incomplete").arg(item.relativePath);
                 lastFailureKind = DownloadFailureKind::Incomplete;
                 saveTransferState(finalPath,
                                   TransferState{offset, validator, response.totalSize});
                 continue;
             }
             QString publishError;
-            if (publishPart(partPath, finalPath, item, &publishError)) {
+            DownloadFailureKind publishErrorKind = DownloadFailureKind::Io;
+            if (publishPart(partPath, finalPath, item, &publishError, &publishErrorKind)) {
                 outcome->downloaded = true;
                 outcome->source = source;
                 // 仅当地址确实换了来源才算换源：未镜像发布方的两个来源解析成同一地址。
@@ -1198,7 +1214,7 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
             // 校验失败的内容已被删除，下一轮从零开始；生效失败时保留已下载的内容，
             // 下一轮先重试生效，不必重新消耗流量。
             lastError = publishError;
-            lastFailureKind = classifyPublishError(publishError);
+            lastFailureKind = publishErrorKind;
             if (QFileInfo(partPath).isFile()) {
                 offset = QFileInfo(partPath).size();
                 saveTransferState(finalPath,
@@ -1226,25 +1242,87 @@ bool fetchItem(const DownloadItem &item, const QString &root, const DownloadFetc
     outcome->resolvedUrl = lastAttemptedUrl;
     if (outcome->cancelled) {
         outcome->failureKind = DownloadFailureKind::Cancelled;
-        outcome->failure = QStringLiteral("已取消");
+        outcome->failureMessage = i18n::message("fetch.cancelled");
+        outcome->failure = outcome->failureMessage.render();
         return false;
     }
-    const auto failureText = lastError.isEmpty() ? QStringLiteral("未知错误") : lastError;
+    const auto failureText = lastError.isEmpty() ? i18n::text("fetch.common.unknown_error") : lastError;
     if (!options.allowSourceSwitch && !recovery.allowOtherSource) {
         pauseForLock(lastFailureKind,
-                     QStringLiteral("锁定的%1未能取得通过校验的内容：%2")
+                     i18n::text("fetch.download.locked.verify_failed")
                          .arg(downloadSourceName(preferred), failureText));
         return false;
     }
     const auto action = sourceNames.size() > 1
-        ? QStringLiteral("%1 与 %2 均").arg(sourceNames.first(), sourceNames.last())
+        ? i18n::text("fetch.download.sources.both").arg(sourceNames.first(), sourceNames.last())
         : sourceNames.first();
-    outcome->failure = QStringLiteral("%1（%2）：%3未能取得通过校验的内容：%4")
-                           .arg(label, item.relativePath, action, failureText);
+    outcome->failureMessage = i18n::message(
+        "fetch.download.failure.verified_failed",
+        {label, item.relativePath, action, failureText});
+    outcome->failure = outcome->failureMessage.render();
     return false;
 }
 
 } // namespace
+
+QString installCategoryDisplayName(const QString &category)
+{
+    if (category.isEmpty()) return category;
+    // 静态类别：机器值是内置简中原值，展示时按稳定键译为当前语言。
+    static const char *const keys[] = {
+        "install.category.manifest",
+        "install.category.versionBody",
+        "install.category.client",
+        "install.category.libraries",
+        "install.category.assetIndex",
+        "install.category.assets",
+        "install.category.logging",
+        "install.category.javaRuntime",
+        "install.category.javaRuntimeManifest",
+        "install.category.loaderMetadata",
+        "install.category.loaderDescription",
+        "install.category.fabricApi",
+        "install.category.optifinePackage",
+        "install.category.optifineProduct",
+        "install.category.optifineModPlaced",
+        "loaders.category.fabric_api",
+        "loaders.category.fabric_libraries",
+        "loaders.category.fabric_loader",
+        "loaders.category.legacy_fabric_libraries",
+        "loaders.category.legacy_fabric_loader",
+        "loaders.category.liteloader_libraries",
+        "loaders.category.liteloader_loader",
+        "loaders.category.loader_description",
+        "loaders.category.quilt_libraries",
+        "loaders.category.quilt_loader",
+        "loaders.meta_category.fabric",
+        "loaders.meta_category.forge",
+        "loaders.meta_category.generic",
+        "loaders.meta_category.legacy_fabric",
+        "loaders.meta_category.neoforge",
+        "loaders.meta_category.neoforge_checksum",
+        "loaders.meta_category.neoforge_installer_signature",
+        "loaders.meta_category.quilt",
+        "opti.install.category.base_game_reuse",
+        "opti.install.category.package",
+        "opti.install.category.artifacts",
+        "forge.neoforge.install.category.installer_deps",
+    };
+    for (const char *key : keys) {
+        if (category == i18n::source(key)) return i18n::text(key);
+    }
+    // 动态类别：Forge/NeoForge 安装器与 OptiFine 模组安装包。机器值由同一模板与加载器名
+    // 生成，展示时用当前语言的模板重算，加载器名原样保留。
+    static const char *const families[] = {"Forge", "NeoForge"};
+    for (const char *family : families) {
+        const QString loader = QString::fromLatin1(family);
+        if (category == i18n::source("forge.category.installer").arg(loader))
+            return i18n::text("forge.category.installer").arg(loader);
+        if (category == i18n::source("install.category.optifinePackageMod").arg(loader))
+            return i18n::text("install.category.optifinePackageMod").arg(loader);
+    }
+    return category;
+}
 
 bool activateStagedFile(const QString &stagedPath, const QString &finalPath, QString *error)
 {
@@ -1253,9 +1331,9 @@ bool activateStagedFile(const QString &stagedPath, const QString &finalPath, QSt
         return false;
     };
     if (!QFileInfo(stagedPath).isFile())
-        return fail(QStringLiteral("找不到待生效的暂存文件 %1").arg(stagedPath));
+        return fail(i18n::text("fetch.download.activate.staged_missing").arg(stagedPath));
     if (!QDir().mkpath(QFileInfo(finalPath).absolutePath()))
-        return fail(QStringLiteral("无法建立目标目录 %1")
+        return fail(i18n::text("fetch.download.activate.mkdir_failed")
                         .arg(QFileInfo(finalPath).absolutePath()));
 
     // 暂存文件与目标不在同一文件系统时，先把内容复制到目标目录内的临时文件，
@@ -1266,7 +1344,7 @@ bool activateStagedFile(const QString &stagedPath, const QString &finalPath, QSt
         incoming = finalPath + QStringLiteral(".incoming");
         QFile::remove(incoming);
         if (!QFile::copy(stagedPath, incoming))
-            return fail(QStringLiteral("无法把暂存内容复制到目标目录 %1")
+            return fail(i18n::text("fetch.download.activate.copy_failed")
                             .arg(QFileInfo(finalPath).absolutePath()));
         copied = true;
     }
@@ -1278,17 +1356,17 @@ bool activateStagedFile(const QString &stagedPath, const QString &finalPath, QSt
         // 不冒险动目标文件。
         if (QFileInfo::exists(backupPath) && !QFile::remove(backupPath)) {
             if (copied) QFile::remove(incoming);
-            return fail(QStringLiteral("无法清理上次留下的备份 %1").arg(backupPath));
+            return fail(i18n::text("fetch.download.activate.cleanup_backup_failed").arg(backupPath));
         }
         if (!QFile::rename(finalPath, backupPath)) {
             if (copied) QFile::remove(incoming);
-            return fail(QStringLiteral("无法暂存已有文件 %1").arg(finalPath));
+            return fail(i18n::text("fetch.download.activate.backup_failed").arg(finalPath));
         }
     }
     if (!QFile::rename(incoming, finalPath)) {
         if (hadTarget) QFile::rename(backupPath, finalPath);
         if (copied) QFile::remove(incoming);
-        return fail(QStringLiteral("无法把 %1 移动到目标位置").arg(stagedPath));
+        return fail(i18n::text("fetch.download.activate.move_failed").arg(stagedPath));
     }
     // 生效后遗留的备份（不论目标原本是否存在）都已被新内容取代。
     QFile::remove(backupPath);
@@ -1315,7 +1393,7 @@ DownloadRecoveryOutcome recoverDownloadTarget(const QString &root, const Downloa
                 // 生效已完成，只是上次没来得及删除备份。
                 if (QFile::remove(backupPath)) {
                     outcome.discarded = true;
-                    outcome.note = QStringLiteral("%1 上次已安装完成，已清理遗留的备份")
+                    outcome.note = i18n::text("fetch.download.recover.cleaned_backup")
                                        .arg(item.relativePath);
                 }
             } else if (fileMatches(backupPath, item.sha1, item.size, item.md5)) {
@@ -1323,7 +1401,7 @@ DownloadRecoveryOutcome recoverDownloadTarget(const QString &root, const Downloa
                 QFile::remove(finalPath);
                 if (QFile::rename(backupPath, finalPath)) {
                     outcome.restored = true;
-                    outcome.note = QStringLiteral("%1 已恢复为上次可用的内容")
+                    outcome.note = i18n::text("fetch.download.recover.restored")
                                        .arg(item.relativePath);
                 }
             } else {
@@ -1351,7 +1429,7 @@ DownloadRecoveryOutcome recoverDownloadTarget(const QString &root, const Downloa
             QString publishError;
             if (publishPart(partPath, finalPath, item, &publishError)) {
                 outcome.activated = true;
-                outcome.note = QStringLiteral("%1 上次中断的下载已校验并生效")
+                outcome.note = i18n::text("fetch.download.recover.activated")
                                    .arg(item.relativePath);
                 return outcome;
             }
@@ -1361,7 +1439,7 @@ DownloadRecoveryOutcome recoverDownloadTarget(const QString &root, const Downloa
         if (fileMatches(backupPath, item.sha1, item.size, item.md5)) {
             if (QFile::rename(backupPath, finalPath)) {
                 outcome.restored = true;
-                outcome.note = QStringLiteral("%1 已恢复为上次可用的内容")
+                outcome.note = i18n::text("fetch.download.recover.restored")
                                    .arg(item.relativePath);
             }
         } else if (!hasPart) {
@@ -1376,7 +1454,7 @@ DownloadRecoveryOutcome recoverDownloadTarget(const QString &root, const Downloa
 QString downloadSourceName(DownloadSource source)
 {
     return source == DownloadSource::BmclApi ? QStringLiteral("BMCLAPI")
-                                             : QStringLiteral("官方源");
+                                             : i18n::text("fetch.source.official");
 }
 
 QString downloadSourceKey(DownloadSource source)
@@ -1398,11 +1476,11 @@ QString downloadSourceModeKey(DownloadSourceMode mode)
 QString downloadSourceModeName(DownloadSourceMode mode)
 {
     switch (mode) {
-    case DownloadSourceMode::Auto: return QStringLiteral("自动");
-    case DownloadSourceMode::OfficialOnly: return QStringLiteral("仅官方源");
-    case DownloadSourceMode::BmclApiOnly: return QStringLiteral("仅 BMCLAPI");
+    case DownloadSourceMode::Auto: return i18n::text("fetch.source.mode.auto");
+    case DownloadSourceMode::OfficialOnly: return i18n::text("fetch.source.mode.official_only");
+    case DownloadSourceMode::BmclApiOnly: return i18n::text("fetch.source.mode.bmclapi_only");
     }
-    return QStringLiteral("自动");
+    return i18n::text("fetch.source.mode.auto");
 }
 
 bool parseDownloadSourceMode(const QString &value, DownloadSourceMode *mode)
@@ -1447,11 +1525,11 @@ QString DownloadSourcePolicy::name() const
 {
     switch (mode) {
     case DownloadSourceMode::Auto:
-        return QStringLiteral("自动（首选%1）").arg(downloadSourceName(preferred));
+        return i18n::text("fetch.source.mode.auto_preferred").arg(downloadSourceName(preferred));
     case DownloadSourceMode::OfficialOnly:
-        return QStringLiteral("仅官方源");
+        return i18n::text("fetch.source.mode.official_only");
     case DownloadSourceMode::BmclApiOnly:
-        return QStringLiteral("仅 BMCLAPI");
+        return i18n::text("fetch.source.mode.bmclapi_only");
     }
     return downloadSourceModeName(mode);
 }
@@ -1536,17 +1614,17 @@ bool SourcePreferenceStore::save(DownloadSourceMode mode, QString *error)
                            {QStringLiteral("mode"), downloadSourceModeKey(mode)}};
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建设置目录 %1").arg(info.absolutePath());
+        if (error) *error = i18n::text("fetch.download.error.mkdir_failed").arg(info.absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("无法写入下载源设置 %1").arg(path);
+        if (error) *error = i18n::text("fetch.source.store.write_failed").arg(path);
         return false;
     }
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!file.commit()) {
-        if (error) *error = QStringLiteral("无法保存下载源设置 %1").arg(path);
+        if (error) *error = i18n::text("fetch.source.store.save_failed").arg(path);
         return false;
     }
     current = mode;
@@ -1567,11 +1645,11 @@ QString downloadProfileKey(DownloadProfile profile)
 QString downloadProfileName(DownloadProfile profile)
 {
     switch (profile) {
-    case DownloadProfile::LowFootprint: return QStringLiteral("低占用");
-    case DownloadProfile::Fast: return QStringLiteral("高速");
+    case DownloadProfile::LowFootprint: return i18n::text("fetch.download.profile.low");
+    case DownloadProfile::Fast: return i18n::text("fetch.download.profile.fast");
     case DownloadProfile::Balanced: break;
     }
-    return QStringLiteral("平衡");
+    return i18n::text("fetch.download.profile.balanced");
 }
 
 bool parseDownloadProfile(const QString &value, DownloadProfile *profile)
@@ -1662,17 +1740,17 @@ bool DownloadTuningStore::save(const DownloadTuning &tuning, QString *error)
                            {QStringLiteral("rateLimitKBps"), rate}};
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建设置目录 %1").arg(info.absolutePath());
+        if (error) *error = i18n::text("fetch.download.error.mkdir_failed").arg(info.absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("无法写入下载设置 %1").arg(path);
+        if (error) *error = i18n::text("fetch.download.tuning.write_failed").arg(path);
         return false;
     }
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!file.commit()) {
-        if (error) *error = QStringLiteral("无法保存下载设置 %1").arg(path);
+        if (error) *error = i18n::text("fetch.download.tuning.save_failed").arg(path);
         return false;
     }
     current.profile = tuning.profile;
@@ -1692,25 +1770,26 @@ bool sourceProvidesCategory(DownloadSource source, const QString &category)
     if (source == DownloadSource::Official) return true;
     // BMCLAPI 镜像 Mojang 发布的内容，但未镜像日志配置：实测 1.20.1 的
     // piston-data/v1/objects/<sha1>/client-1.12.xml 在 BMCLAPI 返回 404。
-    if (category == QStringLiteral("日志配置")) return false;
+    if (category == i18n::source("install.category.logging")) return false;
     // BMCLAPI 也没有镜像 Quilt Meta 与 Quilt/Fabric Maven：2026-12-22 实测
     // /quilt-meta/v3/versions/loader/1.20.1、/maven/org/quiltmc/quilt-loader/...
     // 与 /maven/net/fabricmc/intermediary/... 均返回 404。Quilt 加载器及其依赖
     // 只能由发布方的官方来源提供；锁定 BMCLAPI 时按缺项处理，不改用其他来源。
-    if (category == QStringLiteral("Quilt Loader") || category == QStringLiteral("Quilt 依赖库"))
+    if (category == i18n::source("loaders.category.quilt_loader")
+        || category == i18n::source("loaders.category.quilt_libraries"))
         return false;
     // Legacy Fabric Meta 与它使用的两个 Maven 也没有 BMCLAPI 镜像：2026-12-22
     // 实测 /maven/net/legacyfabric/intermediary/... 与 /maven/org/lwjgl/lwjgl/...
     // 均返回 404；Legacy Fabric 只由发布方官方来源提供，锁定 BMCLAPI 时按缺项处理。
-    if (category == QStringLiteral("Legacy Fabric Loader")
-        || category == QStringLiteral("Legacy Fabric 依赖库")
-        || category == QStringLiteral("Legacy Fabric 加载器元数据"))
+    if (category == i18n::source("loaders.category.legacy_fabric_loader")
+        || category == i18n::source("loaders.category.legacy_fabric_libraries")
+        || category == i18n::source("loaders.meta_category.legacy_fabric"))
         return false;
     // BMCLAPI 镜像 NeoForge Maven 的安装器与 .asc 签名（2026-12-22 实测
     // /maven/net/neoforged/forge/...-installer.jar 与 .asc 可用），但没有同步
     // .sha1/.sha256 校验值（同目录的 .sha1 返回 404）。校验值只向官方源请求，
     // 不向镜像发一个注定缺失的请求；签名和安装器仍可由 BMCLAPI 提供。
-    if (category == QStringLiteral("NeoForge 校验值")) return false;
+    if (category == i18n::source("loaders.meta_category.neoforge_checksum")) return false;
     return true;
 }
 
@@ -1775,12 +1854,27 @@ DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &categ
     meta.category = category;
     meta.preferred = policy.preferred;
     meta.attemptedUrl = official.toString();
+    auto setError = [&meta](const char *key, const QVariantList &args) {
+        meta.errorMessage = i18n::message(key, args);
+        meta.error = meta.errorMessage.render();
+    };
+    auto appendRecovery = [&meta](const char *key, const QVariantList &args) {
+        const auto message = i18n::message(key, args);
+        meta.recoveryMessages.append(message);
+        meta.recovery.append(message.render());
+    };
+    auto markCancelled = [&meta]() {
+        // 取消是机器状态：流程只认 cancelled 标志；说明文本仍按当前语言展示。
+        meta.cancelled = true;
+        meta.errorMessage = i18n::message("fetch.cancelled");
+        meta.error = meta.errorMessage.render();
+    };
     if (!fetch) {
-        meta.error = QStringLiteral("未配置取数实现");
+        setError("fetch.download.metadata.not_configured", {});
         return meta;
     }
     if (cancelledNow(cancel)) {
-        meta.error = QStringLiteral("已取消");
+        markCancelled();
         return meta;
     }
     const auto other = policy.preferred == DownloadSource::Official ? DownloadSource::BmclApi
@@ -1794,15 +1888,15 @@ DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &categ
     if (allowed.isEmpty()) {
         // 锁定来源不提供该类内容（例如 BMCLAPI 没有日志配置）：不发请求，直接说明缺项。
         meta.gated = true;
-        meta.error = QStringLiteral("锁定的%1不提供%2（该内容未镜像），未向其他来源发出请求")
-                         .arg(downloadSourceName(policy.preferred), category);
-        meta.recovery << QStringLiteral("重试");
+        setError("fetch.download.locked.unavailable",
+                 {downloadSourceName(policy.preferred), installCategoryDisplayName(category)});
+        appendRecovery("fetch.download.recovery.retry", {});
         if (maySwitch)
-            meta.recovery << QStringLiteral("仅为%1临时改用%2")
-                                 .arg(category, downloadSourceName(other));
+            appendRecovery("fetch.download.recovery.other_source",
+                           {installCategoryDisplayName(category), downloadSourceName(other)});
         else
-            meta.recovery << QStringLiteral("仅为%1临时改用%2（需要你的明确授权）")
-                                 .arg(category, downloadSourceName(other));
+            appendRecovery("fetch.download.recovery.other_source_authorized",
+                           {installCategoryDisplayName(category), downloadSourceName(other)});
         return meta;
     }
     QStringList failures;
@@ -1811,7 +1905,7 @@ DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &categ
         if (cancelledNow(cancel)) {
             meta.ok = false;
             meta.gated = false;
-            meta.error = QStringLiteral("已取消");
+            markCancelled();
             return meta;
         }
         meta.attemptedUrl = target.url.toString();
@@ -1849,7 +1943,8 @@ DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &categ
             }
             if (fetched) {
                 if (maxBytes > 0 && body.size() > maxBytes) {
-                    lastFailure = QStringLiteral("%1 响应过大").arg(category);
+                    lastFailure = i18n::text("fetch.download.metadata.response_too_large")
+                                      .arg(installCategoryDisplayName(category));
                     break;
                 }
                 meta.ok = true;
@@ -1858,7 +1953,7 @@ DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &categ
                 meta.switched = target.source != policy.preferred;
                 return meta;
             }
-            lastFailure = failure.isEmpty() ? QStringLiteral("取数失败") : failure;
+            lastFailure = failure.isEmpty() ? i18n::text("fetch.download.fetch_failed") : failure;
             if (attempt + 1 < attemptsPerSource && retryableMetadataError(lastFailure))
                 continue;
             break;
@@ -1867,21 +1962,25 @@ DownloadMetadata downloadMetadataImpl(const QUrl &official, const QString &categ
             // 取消是中止而不是缺项：不设置 gated，不给出锁定恢复动作。
             meta.ok = false;
             meta.gated = false;
-            meta.error = QStringLiteral("已取消");
+            markCancelled();
             return meta;
         }
-        failures << QStringLiteral("%1：%2")
+        failures << i18n::text("fetch.download.source_failure")
                         .arg(downloadSourceName(target.source), lastFailure);
     }
-    meta.error = failures.join(QStringLiteral("；"));
+    meta.error = failures.join(i18n::text("fetch.list.semicolon"));
     if (policy.locked()) {
         meta.gated = true;
-        meta.error = QStringLiteral("锁定的%1未能提供%2：%3")
-                         .arg(downloadSourceName(policy.preferred), category, meta.error);
-        meta.recovery << QStringLiteral("重试");
+        meta.error = i18n::text("fetch.download.locked.metadata_unavailable")
+                         .arg(downloadSourceName(policy.preferred), installCategoryDisplayName(category), meta.error);
+        // 拼接了外部取数原始错误的说明整体保留为原始文本；动作列表逐条保存稳定键消息。
+        meta.errorMessage = i18n::Message::raw(meta.error);
+        appendRecovery("fetch.download.recovery.retry", {});
         if (!maySwitch)
-            meta.recovery << QStringLiteral("仅为%1临时改用%2（需要你的明确授权）")
-                                 .arg(category, downloadSourceName(other));
+            appendRecovery("fetch.download.recovery.other_source_authorized",
+                           {installCategoryDisplayName(category), downloadSourceName(other)});
+    } else {
+        meta.errorMessage = i18n::Message::raw(meta.error);
     }
     return meta;
 }
@@ -1918,7 +2017,9 @@ MetadataPrefetchResult downloadMetadataBatch(const QVector<MetadataPrefetchItem>
         meta.category = items.at(index).category;
         meta.preferred = policy.preferred;
         meta.attemptedUrl = items.at(index).official.toString();
-        meta.error = QStringLiteral("已取消");
+        meta.cancelled = true;
+        meta.errorMessage = i18n::message("fetch.cancelled");
+        meta.error = meta.errorMessage.render();
     };
     if (!fetch) {
         for (int index = 0; index < items.size(); ++index) {
@@ -1957,7 +2058,7 @@ MetadataPrefetchResult downloadMetadataBatch(const QVector<MetadataPrefetchItem>
     // 取消后未开始或未完成的项统一标为「已取消」；不误报缺项，也不算锁定 gating。
     for (int index = 0; index < items.size(); ++index) {
         const auto &meta = result.items.at(index);
-        if (!meta.ok && (meta.error.isEmpty() || isCancelError(meta.error)))
+        if (!meta.ok && (meta.error.isEmpty() || meta.cancelled))
             fillCancelled(index);
     }
     return result;
@@ -2020,15 +2121,15 @@ QString downloadSourceSummary(int reused, int downloadedOfficial, int downloaded
 {
     QStringList parts;
     if (downloadedOfficial > 0)
-        parts << QStringLiteral("官方源 %1 个").arg(downloadedOfficial);
+        parts << i18n::text("fetch.download.summary.official").arg(downloadedOfficial);
     if (downloadedBmclapi > 0)
-        parts << QStringLiteral("BMCLAPI %1 个").arg(downloadedBmclapi);
-    if (local > 0) parts << QStringLiteral("本地补件 %1 个").arg(local);
-    if (reused > 0) parts << QStringLiteral("复用 %1 个").arg(reused);
-    if (switched > 0) parts << QStringLiteral("%1 个文件已换源").arg(switched);
-    if (paused > 0) parts << QStringLiteral("%1 个文件已暂停").arg(paused);
-    if (parts.isEmpty()) return QStringLiteral("没有需要下载的文件");
-    return parts.join(QStringLiteral("，"));
+        parts << i18n::text("fetch.download.summary.bmclapi").arg(downloadedBmclapi);
+    if (local > 0) parts << i18n::text("fetch.download.summary.local").arg(local);
+    if (reused > 0) parts << i18n::text("fetch.download.summary.reused").arg(reused);
+    if (switched > 0) parts << i18n::text("fetch.download.summary.switched").arg(switched);
+    if (paused > 0) parts << i18n::text("fetch.download.summary.paused").arg(paused);
+    if (parts.isEmpty()) return i18n::text("fetch.download.summary.nothing");
+    return parts.join(i18n::text("fetch.list.comma"));
 }
 
 QString DownloadResult::sourceSummary() const
@@ -2046,9 +2147,11 @@ QString DownloadResult::pauseSummary() const
         names << file.label;
         if (names.size() >= 3) break;
     }
-    if (names.isEmpty()) return QStringLiteral("%1 个文件已暂停").arg(paused);
-    auto text = QStringLiteral("%1 个文件已暂停：%2").arg(paused).arg(names.join(QStringLiteral("，")));
-    if (paused > names.size()) text += QStringLiteral("…");
+    if (names.isEmpty()) return i18n::text("fetch.download.summary.paused").arg(paused);
+    auto text = i18n::text("fetch.download.summary.paused_with_names")
+                    .arg(paused)
+                    .arg(names.join(i18n::text("fetch.list.comma")));
+    if (paused > names.size()) text += i18n::text("fetch.ellipsis");
     return text;
 }
 
@@ -2065,11 +2168,11 @@ QString downloadRecoveryKey(DownloadRecovery recovery)
 QString downloadRecoveryName(DownloadRecovery recovery)
 {
     switch (recovery) {
-    case DownloadRecovery::Retry: return QStringLiteral("重试");
-    case DownloadRecovery::LocalFile: return QStringLiteral("提供经校验的本地补件");
-    case DownloadRecovery::OtherSource: return QStringLiteral("仅为该文件临时改用另一来源");
+    case DownloadRecovery::Retry: return i18n::text("fetch.download.recovery.retry");
+    case DownloadRecovery::LocalFile: return i18n::text("fetch.download.recovery.local_file");
+    case DownloadRecovery::OtherSource: return i18n::text("fetch.download.recovery.other_source_short");
     }
-    return QStringLiteral("重试");
+    return i18n::text("fetch.download.recovery.retry");
 }
 
 QString downloadFailureKindKey(DownloadFailureKind kind)
@@ -2115,11 +2218,11 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
     DownloadResult result;
     result.total = items.size();
     if (!fetch) {
-        result.error = QStringLiteral("未配置下载实现");
+        result.error = i18n::text("fetch.download.not_configured");
         return result;
     }
     if (root.isEmpty()) {
-        result.error = QStringLiteral("没有指定下载目录");
+        result.error = i18n::text("fetch.download.no_root");
         return result;
     }
     QDir().mkpath(root);
@@ -2137,7 +2240,7 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
         if (validItem(items.at(index))) {
             pending.append(items.at(index));
         } else {
-            rejected << QStringLiteral("无效的文件路径：%1").arg(items.at(index).relativePath);
+            rejected << i18n::text("fetch.download.invalid_path").arg(items.at(index).relativePath);
         }
     }
     if (pending.isEmpty()) {
@@ -2148,7 +2251,7 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
         if (progress) progress(snapshot(items, emptyCounters, emptyShared, true, cancelledNow(cancel)));
         if (cancelledNow(cancel)) {
             result.cancelled = true;
-            result.error = QStringLiteral("已取消");
+            result.error = i18n::text("fetch.cancelled");
         }
         return result;
     }
@@ -2212,7 +2315,7 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
                         ? pending.at(index).relativePath
                         : pending.at(index).label;
                     shared.currentSource = outcome.reused ? downloadSourceName(source)
-                        : outcome.local                  ? QStringLiteral("本地补件")
+                        : outcome.local                  ? i18n::text("fetch.download.source.local")
                                                          : downloadSourceName(outcome.source);
                 } else {
                     counters.failed.fetch_add(1);
@@ -2277,8 +2380,10 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
         file.bytes = outcome.bytes;
         file.failureKind = outcome.failureKind;
         file.failure = outcome.failure;
+        file.failureMessage = outcome.failureMessage;
         file.recoveryOptions = outcome.recoveryOptions;
         file.recoveryHint = outcome.recoveryHint;
+        file.recoveryHintMessage = outcome.recoveryHintMessage;
         result.files.append(file);
         // 取消不是失败：不进入 failures，也不计入失败数。
         if (!outcome.cancelled && !outcome.failure.isEmpty())
@@ -2286,7 +2391,7 @@ DownloadResult downloadFiles(const QVector<DownloadItem> &items, const QString &
     }
     result.downloadedBytes = counters.completedBytes.load() - counters.reusedBytes.load()
         - counters.localBytes.load();
-    if (result.cancelled) result.error = QStringLiteral("已取消");
+    if (result.cancelled) result.error = i18n::text("fetch.cancelled");
     if (progress) progress(snapshot(items, counters, shared, true, result.cancelled));
     return result;
 }

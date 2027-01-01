@@ -1,5 +1,6 @@
 #include "accounts.h"
 
+#include "i18n.h"
 #include "launch.h"
 
 #include <QDir>
@@ -81,17 +82,17 @@ bool AccountStore::write(QString *error) const
                            {QStringLiteral("accounts"), list}};
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        assignError(error, QStringLiteral("无法创建账号目录 %1").arg(info.absolutePath()));
+        assignError(error, i18n::text("accounts.store.error.create_dir").arg(info.absolutePath()));
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        assignError(error, QStringLiteral("无法写入账号文件 %1").arg(path));
+        assignError(error, i18n::text("accounts.store.error.write_file").arg(path));
         return false;
     }
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!file.commit()) {
-        assignError(error, QStringLiteral("无法保存账号文件 %1").arg(path));
+        assignError(error, i18n::text("accounts.store.error.save_file").arg(path));
         return false;
     }
     return true;
@@ -121,7 +122,7 @@ OfflineAccount AccountStore::add(const QString &name, QString *error)
 {
     const auto clean = normalizedPlayerName(name);
     if (clean.isEmpty()) {
-        assignError(error, QStringLiteral("离线玩家名需要 1–%1 个字符，且不能包含空白")
+        assignError(error, i18n::text("accounts.store.error.invalid_player_name")
                                .arg(maxNameLength));
         return {};
     }
@@ -139,7 +140,7 @@ OfflineAccount AccountStore::add(const QString &name, QString *error)
 bool AccountStore::select(const QString &uuid, QString *error)
 {
     if (indexOf(uuid) < 0) {
-        assignError(error, QStringLiteral("没有保存过这个离线账号"));
+        assignError(error, i18n::text("accounts.common.error.offline_account_missing"));
         return false;
     }
     if (chosen == uuid) return true;
@@ -164,7 +165,7 @@ bool AccountStore::remove(const QString &uuid, QString *error)
 {
     const auto index = indexOf(uuid);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个离线账号"));
+        assignError(error, i18n::text("accounts.common.error.offline_account_missing"));
         return false;
     }
     const auto removed = items.at(index);

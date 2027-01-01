@@ -1,5 +1,7 @@
 #include "neoforgemeta.h"
 
+#include "i18n.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -138,14 +140,14 @@ QString neoforgeMavenVersion(const QString &gameVersion, const QString &build, Q
         return QString();
     };
     const auto mc = gameVersion.trimmed();
-    if (mc.isEmpty()) return fail(QStringLiteral("没有指定目标游戏版本"));
-    if (!safeToken(mc)) return fail(QStringLiteral("游戏版本标识不能用作文件路径：%1").arg(mc));
+    if (mc.isEmpty()) return fail(i18n::text("forge.meta.error.game_version_missing"));
+    if (!safeToken(mc)) return fail(i18n::text("forge.meta.error.game_version_unsafe_path").arg(mc));
     const auto artifact = neoforgeArtifact(mc);
     if (artifact.isEmpty())
-        return fail(QStringLiteral("NeoForge 没有适用于 Minecraft %1 的发行版").arg(mc));
+        return fail(i18n::text("forge.neoforge.meta.error.no_release_for_version").arg(mc));
     auto value = build.trimmed();
     if (value.isEmpty())
-        return fail(QStringLiteral("需要 NeoForge 版本号，例如 %1")
+        return fail(i18n::text("forge.neoforge.meta.error.version_required")
                         .arg(mc == QStringLiteral("1.20.1") ? QStringLiteral("47.1.106")
                                                             : QStringLiteral("21.1.209")));
     const auto prefix = neoforgeGameVersionPrefix(mc);
@@ -159,29 +161,28 @@ QString neoforgeMavenVersion(const QString &gameVersion, const QString &build, Q
                  && QRegularExpression(QStringLiteral("^\\d+\\.\\d+(?:\\.\\d+)?-"))
                         .match(value)
                         .hasMatch())
-            return fail(QStringLiteral("NeoForge 构建 %1 不属于游戏版本 %2").arg(build.trimmed(), mc));
+            return fail(i18n::text("forge.neoforge.meta.error.build_wrong_game_version").arg(build.trimmed(), mc));
         if (!safeToken(value))
-            return fail(QStringLiteral("NeoForge 构建号包含不能用于文件路径的字符：%1")
+            return fail(i18n::text("forge.neoforge.meta.error.build_unsafe_path")
                             .arg(build.trimmed()));
         // 1.20.1 的 NeoForge 发布线是 47.1.x；47.4.x 属于 Forge，不能混用。
         if (!value.startsWith(QStringLiteral("47.1.")))
-            return fail(QStringLiteral("NeoForge 1.20.1 的构建号应为 47.1.x，例如 47.1.106：%1")
+            return fail(i18n::text("forge.neoforge.meta.error.legacy_build_format")
                             .arg(build.trimmed()));
         if (error) error->clear();
         return QStringLiteral("1.20.1-") + value;
     }
     if (value.startsWith(QStringLiteral("neoforge-"))) value = value.mid(9);
     if (!safeToken(value))
-        return fail(QStringLiteral("NeoForge 构建号包含不能用于文件路径的字符：%1").arg(build.trimmed()));
+        return fail(i18n::text("forge.neoforge.meta.error.build_unsafe_path").arg(build.trimmed()));
     // 明确的 Forge 风格（1.21.1-47.x）不能当作 NeoForge 构建。
     if (QRegularExpression(QStringLiteral("^\\d+\\.\\d+(?:\\.\\d+)?-"))
             .match(value)
             .hasMatch())
-        return fail(QStringLiteral("NeoForge 构建 %1 不属于游戏版本 %2；NeoForge 使用 %3.* "
-                                   "形式的版本号，而不是 Forge 的 1.x-y 形式")
+        return fail(i18n::text("forge.neoforge.meta.error.forge_style_build")
                         .arg(build.trimmed(), mc, prefix));
     if (!value.startsWith(prefix + QLatin1Char('.')))
-        return fail(QStringLiteral("NeoForge 构建 %1 不属于游戏版本 %2（应为 %3.*）")
+        return fail(i18n::text("forge.neoforge.meta.error.build_prefix_mismatch")
                         .arg(build.trimmed(), mc, prefix));
     if (error) error->clear();
     return value;
@@ -210,8 +211,8 @@ bool parseNeoForgeMavenMetadata(const QByteArray &xml, const QString &gameVersio
     catalog->gameVersion = mc;
     const auto artifact = neoforgeArtifact(mc);
     if (artifact.isEmpty())
-        return fail(QStringLiteral("NeoForge 没有适用于 Minecraft %1 的发行版").arg(mc));
-    if (xml.isEmpty()) return fail(QStringLiteral("NeoForge 官方 Maven 元数据为空"));
+        return fail(i18n::text("forge.neoforge.meta.error.no_release_for_version").arg(mc));
+    if (xml.isEmpty()) return fail(i18n::text("forge.neoforge.meta.error.maven_metadata_empty"));
 
     QXmlStreamReader reader(xml);
     QStringList rawVersions;
@@ -223,10 +224,10 @@ bool parseNeoForgeMavenMetadata(const QByteArray &xml, const QString &gameVersio
         if (safeToken(text)) rawVersions << text;
     }
     if (reader.hasError())
-        return fail(QStringLiteral("NeoForge 官方 Maven 元数据不是有效的 XML：%1")
+        return fail(i18n::text("forge.neoforge.meta.error.maven_metadata_invalid_xml")
                         .arg(reader.errorString()));
     if (rawVersions.isEmpty())
-        return fail(QStringLiteral("NeoForge 官方 Maven 元数据没有列出任何版本"));
+        return fail(i18n::text("forge.neoforge.meta.error.maven_metadata_no_versions"));
 
     const auto prefix = neoforgeGameVersionPrefix(mc);
     const bool legacy = artifact == QStringLiteral("forge");
@@ -263,11 +264,11 @@ bool parseNeoForgeMavenMetadata(const QByteArray &xml, const QString &gameVersio
         const bool prerelease = version.contains(QLatin1Char('-'))
             || version.contains(QLatin1Char('+'));
         if (prerelease)
-            entry.notes << QStringLiteral("测试版（%1）").arg(build);
+            entry.notes << i18n::text("forge.neoforge.meta.note.prerelease").arg(build);
         catalog->builds.append(entry);
     }
     if (catalog->builds.isEmpty())
-        return fail(QStringLiteral("NeoForge 官方 Maven 中没有适用于 Minecraft %1 的发行版")
+        return fail(i18n::text("forge.neoforge.meta.error.no_release_in_metadata")
                         .arg(mc));
 
     // 版本从新到旧；同一版本号下稳定版排在测试版之前，避免把测试版当作推荐。
@@ -303,15 +304,15 @@ bool parseNeoForgeMavenMetadata(const QByteArray &xml, const QString &gameVersio
         catalog->recommendedBuild = recommended->build;
         for (auto &entry : catalog->builds)
             entry.recommended = entry.build == catalog->recommendedBuild;
-        catalog->notes << QStringLiteral("推荐使用最新稳定版 %1").arg(recommended->build);
+        catalog->notes << i18n::text("forge.neoforge.meta.note.recommended_stable").arg(recommended->build);
     } else {
-        catalog->notes << QStringLiteral("NeoForge 目前没有稳定版，界面会列出测试版");
+        catalog->notes << i18n::text("forge.neoforge.meta.note.no_stable_release");
     }
     catalog->latestBuild = catalog->builds.first().build;
     for (auto &entry : catalog->builds)
         entry.latest = entry.build == catalog->latestBuild;
     if (catalog->builds.first().requiredJavaMajor <= 0)
-        catalog->notes << QStringLiteral("Java 要求以 Minecraft %1 的版本描述为准").arg(mc);
+        catalog->notes << i18n::text("forge.neoforge.meta.note.java_from_vanilla").arg(mc);
     if (error) error->clear();
     return true;
 }
@@ -328,12 +329,11 @@ bool loadNeoForgeCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     *catalog = ForgeCatalog{};
     catalog->kind = LoaderKind::NeoForge;
     catalog->gameVersion = mc;
-    if (mc.isEmpty()) return fail(QStringLiteral("没有指定目标游戏版本"));
+    if (mc.isEmpty()) return fail(i18n::text("forge.meta.error.game_version_missing"));
     if (!neoforgeSupportsGameVersion(mc))
-        return fail(QStringLiteral("NeoForge 没有适用于 Minecraft %1 的发行版（支持 1.20.1 与 "
-                                   "1.20.2 及之后的正式版）")
+        return fail(i18n::text("forge.neoforge.meta.error.unsupported_game_version")
                         .arg(mc));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+    if (!fetch) return fail(i18n::text("forge.common.no_fetch"));
 
     const auto metadataUrl = neoforgeMavenMetadataUrl(mc);
     const auto artifact = neoforgeArtifact(mc);
@@ -351,12 +351,12 @@ bool loadNeoForgeCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     if (online) {
         writeCachedBody(cacheFile, body);
     } else if (!readCachedBody(cacheFile, &body)) {
-        return fail(QStringLiteral("无法获取官方 NeoForge Maven 元数据（%1），也没有可用的本地缓存")
-                        .arg(failure.isEmpty() ? QStringLiteral("取数失败") : failure));
+        return fail(i18n::text("forge.neoforge.meta.error.metadata_unavailable")
+                        .arg(failure.isEmpty() ? i18n::text("forge.common.fetch_failed") : failure));
     } else {
         catalog->fromCache = true;
-        catalog->notes << QStringLiteral("使用缓存的官方 NeoForge 元数据（%1）")
-                              .arg(failure.isEmpty() ? QStringLiteral("取数失败") : failure);
+        catalog->notes << i18n::text("forge.neoforge.meta.note.using_cached_metadata")
+                              .arg(failure.isEmpty() ? i18n::text("forge.common.fetch_failed") : failure);
     }
 
     ForgeCatalog parsed;
@@ -379,21 +379,21 @@ bool fetchNeoForgeInstallerSha1(const QUrl &installerUrl, const CatalogFetch &fe
         return false;
     };
     if (!neoforgeInstallerUrlTrusted(installerUrl))
-        return fail(QStringLiteral("只接受 NeoForge 官方 Maven 的安装器地址：%1")
+        return fail(i18n::text("forge.neoforge.meta.error.untrusted_installer_url")
                         .arg(installerUrl.toString()));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+    if (!fetch) return fail(i18n::text("forge.common.no_fetch"));
     const auto sidecarUrl = sidecar(installerUrl, QStringLiteral(".sha1"));
     QByteArray body;
     QString failure;
     // fetch 已按来源策略包装；loaderMetadataCategory 把 .sha1 归为 BMCLAPI 不提供的
     // 「NeoForge 校验值」，自动模式只向官方源请求，锁定 BMCLAPI 时不发出越权请求。
     if (!fetch(sidecarUrl, &body, &failure))
-        return fail(QStringLiteral("无法获取 NeoForge 官方安装器 SHA1（%1）")
-                        .arg(failure.isEmpty() ? QStringLiteral("取数失败") : failure));
+        return fail(i18n::text("forge.neoforge.meta.error.installer_sha1_fetch_failed")
+                        .arg(failure.isEmpty() ? i18n::text("forge.common.fetch_failed") : failure));
     QString parseError;
     const auto parsed = parseForgeInstallerSha1(body, &parseError);
     if (parsed.isEmpty())
-        return fail(QStringLiteral("NeoForge 官方 SHA1 文件内容不可识别：%1").arg(parseError));
+        return fail(i18n::text("forge.neoforge.meta.error.sha1_unrecognized").arg(parseError));
     if (sha1) *sha1 = parsed;
     if (error) error->clear();
     return true;
@@ -408,19 +408,19 @@ bool fetchNeoForgeInstallerSignature(const QUrl &installerUrl, const CatalogFetc
         return false;
     };
     if (!neoforgeInstallerUrlTrusted(installerUrl))
-        return fail(QStringLiteral("只接受 NeoForge 官方 Maven 的安装器地址：%1")
+        return fail(i18n::text("forge.neoforge.meta.error.untrusted_installer_url")
                         .arg(installerUrl.toString()));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+    if (!fetch) return fail(i18n::text("forge.common.no_fetch"));
     const auto url = sidecar(installerUrl, QStringLiteral(".asc"));
     QByteArray body;
     QString failure;
     // 官方 .asc 同时由官方源与 BMCLAPI 映射提供；来源策略负责选择/锁定。
     if (!fetch(url, &body, &failure))
-        return fail(QStringLiteral("无法获取 NeoForge 官方安装器签名（%1）")
-                        .arg(failure.isEmpty() ? QStringLiteral("取数失败") : failure));
+        return fail(i18n::text("forge.neoforge.meta.error.installer_signature_fetch_failed")
+                        .arg(failure.isEmpty() ? i18n::text("forge.common.fetch_failed") : failure));
     if (body.size() > 64 * 1024 || !body.contains("-----BEGIN PGP SIGNATURE-----")
         || !body.contains("-----END PGP SIGNATURE-----"))
-        return fail(QStringLiteral("NeoForge 官方安装器签名不是有效的 PGP 分离签名"));
+        return fail(i18n::text("forge.neoforge.meta.error.invalid_installer_signature"));
     if (armored) *armored = body;
     if (error) error->clear();
     return true;

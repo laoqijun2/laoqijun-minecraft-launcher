@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 InstancePane {
     id: root
@@ -16,7 +17,19 @@ InstancePane {
     readonly property bool otherGroup: root.group === "other"
 
     property var entries: []
-    property var logLabels: []
+    // 日志分类前缀按当前语言从 entry.kind 重新求值：读取 localeRevision 建立语言依赖，
+    // 切换语言只重算标签；不重读日志、不清空日志内容与选区。
+    readonly property var logLabels: {
+        var lang = root.localeRevision
+        return root.entries.map(function(entry) {
+            var kind = String(entry.kind || "")
+            var prefix = ""
+            if (kind === "crash") prefix = qsTrId("imports.files.logs.label_crash")
+            else if (kind === "launcher") prefix = qsTrId("imports.files.logs.label_launcher")
+            else if (kind === "archive") prefix = qsTrId("imports.files.logs.label_archive")
+            return prefix + String(entry.name || entry.path || "")
+        })
+    }
     property int logIndex: -1
     property string currentPath: ""
     property string logText: ""
@@ -28,31 +41,51 @@ InstancePane {
     property int matchIndex: -1
     property bool wordWrap: true
     property bool followTail: true
-    property string notice: ""
-    property string errorText: ""
+    property var noticeSpec: null
+    property string noticeRaw: ""
+    // 局部提示/错误与文件服务错误快照都依赖 localeRevision 重算；语言热切换只重渲染文本，
+    // 不重读日志、不改选中文件/日志内容/搜索/滚动位置。
+    readonly property string notice: {
+        var lang = root.localeRevision
+        return root.noticeRaw.length > 0 ? root.noticeRaw : (root.noticeSpec ? root.noticeSpec() : "")
+    }
+    property var errorSpec: null
+    property string errorRaw: ""
+    readonly property string errorText: {
+        var lang = root.localeRevision
+        if (root.fileErrorSnapshot) return root.renderFileErrorSnapshot(root.fileErrorSnapshot)
+        return root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
+    }
+
+    function setNotice(spec, raw) { root.noticeSpec = spec || null; root.noticeRaw = raw || "" }
+    function setError(spec, raw, snapshot) {
+        root.errorSpec = spec || null
+        root.errorRaw = raw || ""
+        root.fileErrorSnapshot = snapshot || null
+    }
     readonly property bool hasLogs: root.entries.length > 0
     readonly property bool hasCurrent: root.currentPath.length > 0
 
     function statusText() {
+        var lang = root.localeRevision
         if (root.errorText.length > 0)
             return root.errorText
         if (!root.hasCurrent)
             return root.notice
         var parts = []
         if (root.truncated) {
-            parts.push("仅显示末尾 " + root.formatSize(root.logText.length) + "（共 " + root.formatSize(root.totalBytes) + "）")
+            parts.push(Format.formatArgs(qsTrId("files.logs.status.truncated"), [root.formatSize(root.logText.length), root.formatSize(root.totalBytes)]))
         } else {
-            parts.push("共 " + root.formatSize(root.totalBytes))
+            parts.push(qsTrId("files.logs.status.total").arg(root.formatSize(root.totalBytes)))
         }
         if (root.notice.length > 0) parts.push(root.notice)
         return parts.join(" · ")
     }
 
     function refreshList(keepSelection) {
-        root.notice = ""
+        root.setNotice(null)
         if (!root.files || root.instanceId.length === 0) {
             root.entries = []
-            root.logLabels = []
             root.logIndex = -1
             root.currentPath = ""
             root.logText = ""
@@ -60,17 +93,15 @@ InstancePane {
         }
         var list = root.files.logs(root.instanceId, root.group)
         if (root.files.lastError) {
-            root.errorText = String(root.files.lastError)
+            root.setFileError("")
             root.entries = []
-            root.logLabels = []
             root.logIndex = -1
             root.currentPath = ""
             root.logText = ""
             return
         }
-        root.errorText = ""
+        root.setError(null)
         root.entries = list || []
-        root.logLabels = root.entries.map(function(entry) { return entry.label || entry.name || entry.path })
         var index = -1
         if (keepSelection) {
             for (var i = 0; i < root.entries.length; ++i) {
@@ -91,7 +122,7 @@ InstancePane {
     }
 
     function loadCurrent(keepPosition) {
-        root.notice = ""
+        root.setNotice(null)
         if (!root.hasCurrent || !root.files) {
             root.logText = ""
             root.totalBytes = 0
@@ -105,7 +136,9 @@ InstancePane {
         // 最多读取末尾 512 KiB：日志再大也不会一次性占满界面。
         var result = root.files.readLog(root.instanceId, root.currentPath, 512 * 1024)
         if (!result || result.ok !== true) {
-            root.errorText = (result && result.error) ? String(result.error) : root.fileError()
+            // 失败 map 自带稳定快照；不重读日志即可在语言切换后重渲染失败原因。
+            root.setFileError((result && result.error) ? String(result.error) : "",
+                              (result && result.errorMessage) ? result.errorMessage : null)
             root.logText = ""
             root.totalBytes = 0
             root.truncated = false
@@ -113,7 +146,7 @@ InstancePane {
             root.matchIndex = -1
             return
         }
-        root.errorText = ""
+        root.setError(null)
         root.logText = result.text || ""
         root.totalBytes = Number(result.totalBytes || 0)
         root.truncated = result.truncated === true
@@ -215,16 +248,17 @@ InstancePane {
     }
 
     function copyLog() {
-        root.notice = ""
+        root.setNotice(null)
         if (root.logText.length === 0) {
-            root.notice = "没有可复制的日志"
+            root.setNotice(function() { return qsTrId("files.logs.notice.nothingToCopy") })
             return
         }
+        var copiedSize = root.formatSize(root.logText.length)
         if (root.files && root.files.copyText(root.logText)) {
-            root.errorText = ""
-            root.notice = "已复制当前显示内容（" + root.formatSize(root.logText.length) + "）"
+            root.setError(null)
+            root.setNotice(function() { return qsTrId("files.logs.notice.copied").arg(copiedSize) })
         } else {
-            root.errorText = root.fileError()
+            root.setFileError("")
         }
     }
 
@@ -245,7 +279,7 @@ InstancePane {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
             QQC2.Label {
-                text: "日志文件"
+                text: qsTrId("files.logs.fileLabel")
                 color: Kirigami.Theme.textColor
             }
             QQC2.ComboBox {
@@ -260,20 +294,20 @@ InstancePane {
             }
             QQC2.Button {
                 objectName: "logRefreshButton"
-                text: "刷新"
+                text: qsTrId("files.common.refresh")
                 icon.name: "view-refresh"
                 onClicked: root.refreshList(true)
             }
             QQC2.Button {
                 objectName: "logCopyButton"
-                text: "复制"
+                text: qsTrId("files.logs.copy")
                 icon.name: "edit-copy"
                 enabled: root.logText.length > 0
                 onClicked: root.copyLog()
             }
             QQC2.Button {
                 objectName: "logExportButton"
-                text: "导出…"
+                text: qsTrId("files.logs.export")
                 icon.name: "document-save-as"
                 enabled: root.hasCurrent
                 onClicked: exportDialog.open()
@@ -286,7 +320,7 @@ InstancePane {
 
             QQC2.Button {
                 objectName: "logSearchToggle"
-                text: root.searchVisible ? "关闭搜索" : "搜索"
+                text: root.searchVisible ? qsTrId("files.logs.search.close") : qsTrId("files.logs.search.open")
                 icon.name: "edit-find"
                 checkable: true
                 checked: root.searchVisible
@@ -297,7 +331,7 @@ InstancePane {
                 objectName: "logSearchField"
                 visible: root.searchVisible
                 width: Kirigami.Units.gridUnit * 12
-                placeholderText: "搜索日志（不区分大小写）"
+                placeholderText: qsTrId("files.logs.search.placeholder")
                 onTextChanged: {
                     root.searchQuery = text
                     root.computeMatches(true)
@@ -311,32 +345,32 @@ InstancePane {
                 visible: root.searchVisible
                 color: Kirigami.Theme.neutralTextColor
                 text: root.matches.length === 0
-                      ? (root.searchQuery.length === 0 ? "" : "无匹配")
-                      : (root.matchIndex + 1) + " / " + root.matches.length
+                      ? (root.searchQuery.length === 0 ? "" : qsTrId("files.logs.search.noMatch"))
+                      : Format.formatArgs(qsTrId("files.logs.search.count"), [root.matchIndex + 1, root.matches.length])
             }
             QQC2.Button {
                 objectName: "logSearchPrevButton"
                 visible: root.searchVisible
-                text: "上一处"
+                text: qsTrId("files.logs.search.prev")
                 enabled: root.matches.length > 0
                 onClicked: root.prevMatch()
             }
             QQC2.Button {
                 objectName: "logSearchNextButton"
                 visible: root.searchVisible
-                text: "下一处"
+                text: qsTrId("files.logs.search.next")
                 enabled: root.matches.length > 0
                 onClicked: root.nextMatch()
             }
             QQC2.CheckBox {
                 objectName: "logWrapCheck"
-                text: "换行"
+                text: qsTrId("files.logs.wrap")
                 checked: root.wordWrap
                 onToggled: root.wordWrap = checked
             }
             QQC2.CheckBox {
                 objectName: "logFollowCheck"
-                text: "尾部跟随"
+                text: qsTrId("files.logs.follow")
                 checked: root.followTail
                 onToggled: {
                     root.followTail = checked
@@ -355,8 +389,8 @@ InstancePane {
             color: Kirigami.Theme.neutralTextColor
             visible: !root.hasLogs
             text: root.otherGroup
-                  ? "还没有启动日志、崩溃报告或历史日志归档。\n启动游戏或游戏崩溃后，相关文件会出现在这里；点击「刷新」重新读取。"
-                  : "还没有 Minecraft 日志。\n启动一次游戏后，logs/latest.log 会出现在这里；点击「刷新」重新读取。"
+                  ? qsTrId("files.logs.empty.other")
+                  : qsTrId("files.logs.empty.game")
         }
 
         QQC2.ScrollView {
@@ -402,29 +436,32 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: root.errorText.length > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
             visible: root.errorText.length > 0 || root.hasCurrent || root.notice.length > 0
+            textFormat: Text.PlainText
             text: root.statusText()
         }
     }
 
     FileDialog {
         id: exportDialog
-        title: "导出日志"
+        title: qsTrId("files.logs.export.title")
         fileMode: FileDialog.SaveFile
-        nameFilters: ["日志文件 (*.log *.txt)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.save")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("files.logs.export.filter.log"), qsTrId("files.files.filter.all")]
         defaultSuffix: "log"
         onAccepted: {
             if (!root.files) return
             var target = root.files.localPath(selectedFile)
             if (target.length === 0) {
-                root.errorText = "请选择导出位置"
+                root.setError(function() { return qsTrId("files.logs.export.chooseTarget") })
                 return
             }
             if (root.files.exportLog(root.instanceId, root.currentPath, target)) {
-                root.errorText = ""
-                root.notice = "已导出到 " + target
+                root.setError(null)
+                root.setNotice(function() { return qsTrId("files.logs.notice.exported").arg(target) })
             } else {
-                root.errorText = root.fileError()
-                root.notice = ""
+                root.setFileError("")
+                root.setNotice(null)
             }
         }
     }

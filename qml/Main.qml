@@ -37,15 +37,18 @@ Kirigami.ApplicationWindow {
     property var instanceWindowComponent: null
     property var instanceWindows: ({})
     property var pendingInstanceIds: []
-    property string windowError: ""
+    // 子窗口创建失败提示按“文案工厂 + 原始动态文本”保存，展示为只读绑定，语言切换后自动重译。
+    property var windowErrorSpec: null
+    property string windowErrorRaw: ""
+    readonly property string windowError: root.windowErrorRaw.length > 0 ? root.windowErrorRaw : (root.windowErrorSpec ? root.windowErrorSpec() : "")
 
     readonly property var navItems: [
-        { key: "home", label: "首页", icon: "go-home" },
-        { key: "download", label: "下载", icon: "download" },
-        { key: "instances", label: "实例", icon: "view-list-details" },
-        { key: "mods", label: "模组", icon: "plugins" },
-        { key: "accounts", label: "账号", icon: "user-identity" },
-        { key: "settings", label: "设置", icon: "configure" }
+        { key: "home", label: qsTrId("home.nav.home"), icon: "go-home" },
+        { key: "download", label: qsTrId("home.nav.download"), icon: "download" },
+        { key: "instances", label: qsTrId("home.nav.instances"), icon: "view-list-details" },
+        { key: "mods", label: qsTrId("home.nav.mods"), icon: "plugins" },
+        { key: "accounts", label: qsTrId("home.nav.accounts"), icon: "user-identity" },
+        { key: "settings", label: qsTrId("home.nav.settings"), icon: "configure" }
     ]
     readonly property var pageSources: ({
         "home": "pages/HomePage.qml",
@@ -89,10 +92,15 @@ Kirigami.ApplicationWindow {
         Qt.callLater(function() { root.pageLoadPending = false })
     }
 
+    function setWindowError(spec, raw) {
+        root.windowErrorSpec = spec || null
+        root.windowErrorRaw = raw || ""
+    }
+
     // ---- 添加实例窗口（单个；已打开时切页签并置前，关闭后销毁窗口与组件） ----
     function openNewInstanceWindow(tab) {
         var initial = String(tab || "").trim() === "pack" ? "pack" : "custom"
-        root.windowError = ""
+        root.setWindowError(null, "")
         if (root.newInstanceWindow) {
             if (!root.newInstanceWindow.visible && typeof root.newInstanceWindow.open === "function") {
                 root.newInstanceWindow.open(initial)
@@ -130,7 +138,7 @@ Kirigami.ApplicationWindow {
         root.newInstanceComponent = null
         if (comp && typeof comp.destroy === "function")
             comp.destroy()
-        root.windowError = "无法打开添加实例窗口；请检查安装文件是否完整。"
+        root.setWindowError(function() { return qsTrId("home.shell.windowError.newInstance") })
     }
     function createNewInstanceWindow() {
         var comp = root.newInstanceComponent
@@ -167,7 +175,7 @@ Kirigami.ApplicationWindow {
         var id = String(instanceId || "").trim()
         if (id.length === 0)
             return
-        root.windowError = ""
+        root.setWindowError(null, "")
         var existing = root.instanceWindows[id]
         if (existing) {
             if (typeof existing.open === "function")
@@ -212,7 +220,7 @@ Kirigami.ApplicationWindow {
         root.pendingInstanceIds = []
         if (comp && typeof comp.destroy === "function")
             comp.destroy()
-        root.windowError = "无法打开实例管理窗口；请检查安装文件是否完整。"
+        root.setWindowError(function() { return qsTrId("home.shell.windowError.instanceWindow") })
     }
     function createPendingInstanceWindows() {
         var comp = root.instanceWindowComponent
@@ -228,7 +236,7 @@ Kirigami.ApplicationWindow {
             return
         var win = comp.createObject(null, { "instanceId": id })
         if (!win) {
-            root.windowError = "无法打开实例管理窗口；请检查安装文件是否完整。"
+            root.setWindowError(function() { return qsTrId("home.shell.windowError.instanceWindow") })
             return
         }
         root.instanceWindows[id] = win
@@ -370,7 +378,7 @@ Kirigami.ApplicationWindow {
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
-                        text: "Minecraft 启动器"
+                        text: qsTrId("home.shell.appName")
                         elide: Text.ElideRight
                         font.bold: true
                         color: Kirigami.Theme.textColor
@@ -477,7 +485,7 @@ Kirigami.ApplicationWindow {
                 }
                 QQC2.Label {
                     Layout.alignment: Qt.AlignHCenter
-                    text: "正在加载页面…"
+                    text: qsTrId("home.shell.loadingPage")
                     color: Kirigami.Theme.neutralTextColor
                 }
             }
@@ -508,7 +516,7 @@ Kirigami.ApplicationWindow {
                         objectName: "placeholderTitle"
                         Layout.alignment: Qt.AlignHCenter
                         level: 2
-                        text: "页面加载失败或尚未就绪"
+                        text: qsTrId("home.shell.placeholder.title")
                         color: Kirigami.Theme.textColor
                     }
                     QQC2.Label {
@@ -518,8 +526,8 @@ Kirigami.ApplicationWindow {
                         wrapMode: Text.WordWrap
                         color: Kirigami.Theme.neutralTextColor
                         text: root.currentNav === "home"
-                              ? "QML 首页加载失败或尚未就绪。可以重试加载；也可以重新运行首次运行引导。"
-                              : "这个页面加载失败或尚未就绪。可以重试加载，或返回首页。"
+                              ? qsTrId("home.shell.placeholder.home")
+                              : qsTrId("home.shell.placeholder.other")
                     }
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
@@ -527,19 +535,19 @@ Kirigami.ApplicationWindow {
                         QQC2.Button {
                             objectName: "retryButton"
                             highlighted: true
-                            text: "重试"
+                            text: qsTrId("home.common.retry")
                             onClicked: root.retryPage()
                         }
                         QQC2.Button {
                             objectName: "reopenOnboardingButton"
                             visible: root.currentNav === "home"
-                            text: "重新运行首次运行引导"
+                            text: qsTrId("home.shell.reopenOnboarding")
                             onClicked: root.startOnboarding()
                         }
                         QQC2.Button {
                             objectName: "placeholderBackButton"
                             visible: root.currentNav !== "home"
-                            text: "返回首页"
+                            text: qsTrId("home.shell.backHome")
                             onClicked: root.navigate("home")
                         }
                     }

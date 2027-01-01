@@ -1,6 +1,7 @@
 #include "java.h"
 
 #include "download.h"
+#include "i18n.h"
 #include "versionmeta.h"
 
 #include <QCryptographicHash>
@@ -15,6 +16,7 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -641,7 +643,50 @@ private slots:
         const auto missing = verifyJavaRuntime(missingPath, requirement);
         QVERIFY(!missing.ok);
         QCOMPARE(missing.problem, JavaProblem::Missing);
-        QVERIFY(missing.message.contains(QStringLiteral("不存在")));
+        // 生产路径按稳定键输出；期望用同一稳定键渲染，不锁定某一版译文措辞。
+        QCOMPARE(missing.message,
+                 i18n::text("runtime.java.error.designated_runtime_missing").arg(missingPath));
+
+        // 同一缺失在英文界面语言下按同一稳定键渲染；只在隔离的临时 AppData 中切换并恢复固定简中。
+        {
+            struct TempAppData {
+                QTemporaryDir dir;
+                QByteArray oldXdg;
+                bool hadXdg = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+                TempAppData()
+                {
+                    oldXdg = qgetenv("XDG_DATA_HOME");
+                    qputenv("XDG_DATA_HOME", (dir.path() + QStringLiteral("/share")).toUtf8());
+                }
+                ~TempAppData()
+                {
+                    if (hadXdg) qputenv("XDG_DATA_HOME", oldXdg);
+                    else qunsetenv("XDG_DATA_HOME");
+                }
+            } appData;
+            const QString appDataPath =
+                QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+            QVERIFY2(!appDataPath.isEmpty() && appDataPath.startsWith(appData.dir.path()),
+                     qPrintable(QStringLiteral("AppDataLocation 未隔离到临时目录：%1").arg(appDataPath)));
+            struct RestoreChineseLanguage {
+                ~RestoreChineseLanguage()
+                {
+                    QString ignored;
+                    i18n::selectLanguage(QStringLiteral("zh_CN"), &ignored);
+                }
+            } restoreLanguage;
+            QString languageError;
+            QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &languageError),
+                     qPrintable(languageError));
+            QCOMPARE(i18n::language(), QStringLiteral("en_US"));
+            const auto missingEnglish = verifyJavaRuntime(missingPath, requirement);
+            QVERIFY(!missingEnglish.ok);
+            QCOMPARE(missingEnglish.problem, JavaProblem::Missing);
+            QCOMPARE(missingEnglish.message,
+                     i18n::text("runtime.java.error.designated_runtime_missing").arg(missingPath));
+            QVERIFY(missingEnglish.message != missing.message);
+        }
+        QCOMPARE(i18n::language(), QStringLiteral("zh_CN"));
     }
 
     void listsOnlyCompatibleRuntimes()

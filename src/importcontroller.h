@@ -1,5 +1,6 @@
 #pragma once
 
+#include "i18n.h"
 #include "import.h"
 #include "instances.h"
 
@@ -82,8 +83,8 @@ public:
     bool previewReady() const { return m_previewReady; }
     QString previewKind() const { return m_previewKind; }
     QString previewVersion() const { return m_previewVersion; }
-    QString summary() const { return m_summary; }
-    QString problemsText() const { return m_problemsText; }
+    QString summary() const { return m_summary.render(); }
+    QString problemsText() const { return m_problemsText.render(); }
     int problemsLevel() const { return m_problemsLevel; }
     QStringList problems() const { return m_problems; }
     QVariantList items() const { return m_items; }
@@ -96,12 +97,12 @@ public:
     int pendingCount() const { return m_pendingCount; }
     bool canImport() const;
     bool importing() const { return m_importing; }
-    QString progressText() const { return m_progressText; }
+    QString progressText() const { return m_progressText.render(); }
     int progressCurrent() const { return m_progressCurrent; }
     int progressTotal() const { return m_progressTotal; }
-    QString statusText() const { return m_statusText; }
-    QString resultText() const { return m_resultText; }
-    QString error() const { return m_error; }
+    QString statusText() const { return m_statusText.render(); }
+    QString resultText() const { return m_resultText.render(); }
+    QString error() const { return m_error.render(); }
     bool canceled() const { return m_canceled; }
     bool imported() const { return m_imported; }
     QString importedInstanceId() const { return m_importedInstanceId; }
@@ -130,6 +131,8 @@ signals:
     void progressChanged();
     void statusChanged();
     void resultChanged();
+    // 语言切换只刷新已保存的文案显示；不是新预览/导入结果，不触发 maybeSuggest 等业务处理。
+    void retranslated();
     // 导入成功（实例已建立）；主程序可据此刷新实例列表。
     // 注意：信号名不能与 imported 属性读取函数同名，否则 QObject::connect/QSignalSpy 无法取地址。
     void instanceImported(const QString &instanceId);
@@ -140,7 +143,7 @@ private:
     void refreshItemState();
     void refreshPreviewQuietly();
     void importJobFinished();
-    void setStatus(const QString &text);
+    void setStatus(const i18n::Message &text);
 
     InstanceStore m_store;
     ImportApp m_app;
@@ -159,16 +162,16 @@ private:
     QString m_javaExecutable;
     QString m_previewKind;
     QString m_previewVersion;
-    QString m_summary;
-    QString m_problemsText;
+    i18n::Message m_summary;
+    i18n::Message m_problemsText;
     QStringList m_problems;
     QStringList m_versions;
     QString m_selectedVersion;
     QString m_copySizeText;
-    QString m_statusText;
-    QString m_progressText;
-    QString m_resultText;
-    QString m_error;
+    i18n::Message m_statusText;
+    i18n::Message m_progressText;
+    i18n::Message m_resultText;
+    i18n::Message m_error;
     QString m_importedInstanceId;
     QString m_importedInstanceName;
     int m_problemsLevel = 0;

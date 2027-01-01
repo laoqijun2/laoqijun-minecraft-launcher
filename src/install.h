@@ -11,6 +11,7 @@
 
 #include <QByteArray>
 #include <QFuture>
+#include "i18n.h"
 #include <QMutex>
 #include <QString>
 #include <QStringList>
@@ -113,14 +114,18 @@ bool buildInstallPlan(const CatalogVersion &version, const CatalogFetch &fetch,
 class InstallProgressState {
 public:
     void update(const DownloadProgress &progress);
+    // 阶段是结构化状态：优先保存稳定键消息（读取时按当前语言渲染）；
+    // 子模块回调传入的已渲染文本用 Message::raw 原样直通，不参与错误分类/取消判断。
     void setPhase(const QString &phase);
+    void setPhase(const i18n::Message &phase);
     DownloadProgress progress() const;
     QString phase() const;
+    i18n::Message phaseMessage() const;
 
 private:
     mutable QMutex mutex;
     DownloadProgress data;
-    QString phaseText;
+    i18n::Message phaseData;
 };
 
 // 安装完成后需要由调用方放入某个实例的模组文件（目前只有 Forge+OptiFine 组合）。
@@ -136,6 +141,7 @@ struct InstallResult {
     bool ok = false;
     bool cancelled = false;  // 安装被取消（不视为失败；保留 .part/.part.meta 与已完成内容，可续传）
     QString error;
+    i18n::Message errorMessage;   // 稳定键消息；外部/子模块文本用 Message::raw 原样直通
     QStringList failures;
     QString sourceKey;
     QString sourceName;
@@ -145,6 +151,7 @@ struct InstallResult {
     int local = 0;                 // 由本地补件补齐的文件数
     int paused = 0;                // 锁定来源缺项、等待玩家处理的文件数
     QStringList pausedFiles;       // 暂停文件的名称，供界面列出
+    QVector<i18n::Message> pausedFileMessages;
     bool gated = false;            // 元数据被锁定来源卡住，等待玩家选择
     InstallGate gate;
     int downloadedOfficial = 0;
@@ -173,9 +180,11 @@ struct InstallResult {
     bool javaDownloaded = false;
     QString javaComponent;
     QStringList notes;
+    QVector<i18n::Message> noteMessages;
     // 失败时可直接展示给玩家的恢复操作：已校验内容的复用、重试方式、
     // 以及原有实例与存档未受影响。界面与命令行共用同一份文本。
     QStringList recoveryActions;
+    QVector<i18n::Message> recoveryActionMessages;
     QString recoverySummary() const;
     // OptiFine：独立安装或 Forge 组合安装的实际结果；optiFineInstalled 为 false 时
     // 不得把本次安装当作 OptiFine 已生效。

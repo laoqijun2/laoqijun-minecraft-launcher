@@ -1,5 +1,7 @@
 #include "forgemeta.h"
 
+#include "i18n.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -170,17 +172,17 @@ QString forgeMavenVersion(const QString &gameVersion, const QString &build, QStr
     };
     const auto mc = gameVersion.trimmed();
     auto value = build.trimmed();
-    if (mc.isEmpty()) return fail(QStringLiteral("没有指定目标游戏版本"));
-    if (!safeToken(mc)) return fail(QStringLiteral("游戏版本标识不能用作文件路径：%1").arg(mc));
-    if (value.isEmpty()) return fail(QStringLiteral("需要 Forge 构建号，例如 47.4.32"));
+    if (mc.isEmpty()) return fail(i18n::text("forge.meta.error.game_version_missing"));
+    if (!safeToken(mc)) return fail(i18n::text("forge.meta.error.game_version_unsafe_path").arg(mc));
+    if (value.isEmpty()) return fail(i18n::text("forge.meta.error.forge_build_required"));
     // 允许直接粘贴 Maven 版本号：1.20.1-47.4.32。
     if (value.startsWith(mc + QLatin1Char('-'))) value = value.mid(mc.size() + 1);
-    if (value.isEmpty()) return fail(QStringLiteral("Forge 构建号为空"));
+    if (value.isEmpty()) return fail(i18n::text("forge.meta.error.forge_build_empty"));
     if (!safeToken(value))
-        return fail(QStringLiteral("Forge 构建号包含不能用于文件路径的字符：%1").arg(build.trimmed()));
+        return fail(i18n::text("forge.meta.error.forge_build_unsafe_path").arg(build.trimmed()));
     const auto prefix = leadingGameVersion(value);
     if (!prefix.isEmpty() && prefix != mc)
-        return fail(QStringLiteral("Forge 构建 %1 属于游戏版本 %2，与目标游戏版本 %3 不匹配")
+        return fail(i18n::text("forge.meta.error.forge_build_version_mismatch")
                         .arg(value, prefix, mc));
     if (error) error->clear();
     return mc + QLatin1Char('-') + value;
@@ -218,8 +220,8 @@ bool parseForgeMavenMetadata(const QByteArray &xml, const QString &gameVersion,
     *catalog = ForgeCatalog{};
     catalog->kind = LoaderKind::Forge;
     catalog->gameVersion = mc;
-    if (mc.isEmpty() || !safeToken(mc)) return fail(QStringLiteral("没有指定有效的目标游戏版本"));
-    if (xml.isEmpty()) return fail(QStringLiteral("官方 Maven 元数据为空"));
+    if (mc.isEmpty() || !safeToken(mc)) return fail(i18n::text("forge.meta.error.invalid_game_version"));
+    if (xml.isEmpty()) return fail(i18n::text("forge.meta.error.maven_metadata_empty"));
 
     QXmlStreamReader reader(xml);
     QStringList mavenVersions;
@@ -231,8 +233,8 @@ bool parseForgeMavenMetadata(const QByteArray &xml, const QString &gameVersion,
         if (safeToken(text)) mavenVersions << text;
     }
     if (reader.hasError())
-        return fail(QStringLiteral("官方 Maven 元数据不是有效的 XML：%1").arg(reader.errorString()));
-    if (mavenVersions.isEmpty()) return fail(QStringLiteral("官方 Maven 元数据没有列出任何版本"));
+        return fail(i18n::text("forge.meta.error.maven_metadata_invalid_xml").arg(reader.errorString()));
+    if (mavenVersions.isEmpty()) return fail(i18n::text("forge.meta.error.maven_metadata_no_versions"));
 
     QSet<QString> seen;
     for (const auto &maven : mavenVersions) {
@@ -251,13 +253,13 @@ bool parseForgeMavenMetadata(const QByteArray &xml, const QString &gameVersion,
         entry.requiredJavaMajor = forgeJavaMajorHint(mc);
         entry.modernInstaller = forgeUsesModernInstaller(mc);
         if (!entry.modernInstaller)
-            entry.notes << QStringLiteral("旧版 Forge 安装流程尚未验证（待实测）");
+            entry.notes << i18n::text("forge.meta.note.legacy_installer_unverified");
         if (entry.requiredJavaMajor <= 0)
-            catalog->notes << QStringLiteral("无法确定 %1 的 Java 要求，需要以版本描述为准").arg(mc);
+            catalog->notes << i18n::text("forge.meta.note.java_requirement_unknown").arg(mc);
         catalog->builds.append(entry);
     }
     if (catalog->builds.isEmpty())
-        return fail(QStringLiteral("官方 Maven 元数据中没有与游戏版本 %1 配对的 Forge 构建")
+        return fail(i18n::text("forge.meta.error.no_paired_forge_build")
                         .arg(mc));
     // 官方 Maven 目录的排序不保证按构建号；界面按构建号从新到旧列出。
     std::stable_sort(catalog->builds.begin(), catalog->builds.end(),
@@ -281,10 +283,10 @@ bool markForgePromotions(const QByteArray &json, ForgeCatalog *catalog, QString 
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(json, &parseError);
     if (!document.isObject())
-        return fail(QStringLiteral("官方推荐构建号不是有效的 JSON：%1")
+        return fail(i18n::text("forge.meta.error.promotions_invalid_json")
                         .arg(parseError.errorString()));
     const auto promos = document.object().value(QStringLiteral("promos")).toObject();
-    if (promos.isEmpty()) return fail(QStringLiteral("官方推荐构建号没有 promos 内容"));
+    if (promos.isEmpty()) return fail(i18n::text("forge.meta.error.promotions_missing"));
     const auto recommended = promos.value(catalog->gameVersion + QStringLiteral("-recommended"))
                                  .toString();
     const auto latest = promos.value(catalog->gameVersion + QStringLiteral("-latest")).toString();
@@ -295,7 +297,7 @@ bool markForgePromotions(const QByteArray &json, ForgeCatalog *catalog, QString 
         entry.latest = !latest.isEmpty() && entry.build == latest;
     }
     if (recommended.isEmpty())
-        catalog->notes << QStringLiteral("官方没有为 %1 标注推荐构建，构建列表仍按 Maven 元数据")
+        catalog->notes << i18n::text("forge.meta.note.no_recommended_build")
                               .arg(catalog->gameVersion);
     if (error) error->clear();
     return true;
@@ -307,7 +309,7 @@ QString parseForgeInstallerSha1(const QByteArray &body, QString *error)
     static const QRegularExpression hashPattern(QStringLiteral("(^|[^0-9a-fA-F])([0-9a-fA-F]{40})([^0-9a-fA-F]|$)"));
     const auto match = hashPattern.match(text);
     if (!match.hasMatch()) {
-        if (error) *error = QStringLiteral("官方 SHA1 文件内容不是 40 位校验值");
+        if (error) *error = i18n::text("forge.meta.error.sha1_invalid");
         return {};
     }
     if (error) error->clear();
@@ -323,16 +325,16 @@ bool fetchForgeInstallerSha1(const QUrl &installerUrl, const CatalogFetch &fetch
         return false;
     };
     if (!forgeInstallerUrlTrusted(installerUrl))
-        return fail(QStringLiteral("只接受官方 Maven 的 Forge 安装器地址：%1")
+        return fail(i18n::text("forge.meta.error.untrusted_installer_url")
                         .arg(installerUrl.toString()));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+    if (!fetch) return fail(i18n::text("forge.common.no_fetch"));
     QUrl sidecar = installerUrl;
     sidecar.setPath(sidecar.path() + QStringLiteral(".sha1"));
     QByteArray body;
     QString failure;
     if (!fetch(sidecar, &body, &failure))
-        return fail(QStringLiteral("无法获取官方安装器 SHA1（%1）")
-                        .arg(failure.isEmpty() ? QStringLiteral("取数失败") : failure));
+        return fail(i18n::text("forge.meta.error.installer_sha1_fetch_failed")
+                        .arg(failure.isEmpty() ? i18n::text("forge.common.fetch_failed") : failure));
     QString parseError;
     const auto parsed = parseForgeInstallerSha1(body, &parseError);
     if (parsed.isEmpty()) return fail(parseError);
@@ -352,8 +354,8 @@ bool loadForgeCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     const auto mc = gameVersion.trimmed();
     *catalog = ForgeCatalog{};
     catalog->gameVersion = mc;
-    if (mc.isEmpty()) return fail(QStringLiteral("没有指定目标游戏版本"));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+    if (mc.isEmpty()) return fail(i18n::text("forge.meta.error.game_version_missing"));
+    if (!fetch) return fail(i18n::text("forge.common.no_fetch"));
 
     const auto metadataUrl = forgeMavenMetadataUrl();
     const auto metadataCache = cacheDirectory.isEmpty()
@@ -369,12 +371,12 @@ bool loadForgeCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     if (online) {
         writeCachedBody(metadataCache, body);
     } else if (!readCachedBody(metadataCache, &body)) {
-        return fail(QStringLiteral("无法获取官方 Forge 元数据（%1），也没有可用的本地缓存")
-                        .arg(failure.isEmpty() ? QStringLiteral("取数失败") : failure));
+        return fail(i18n::text("forge.meta.error.forge_metadata_unavailable")
+                        .arg(failure.isEmpty() ? i18n::text("forge.common.fetch_failed") : failure));
     } else {
         catalog->fromCache = true;
-        catalog->notes << QStringLiteral("使用缓存的官方 Forge 元数据（%1）")
-                              .arg(failure.isEmpty() ? QStringLiteral("取数失败") : failure);
+        catalog->notes << i18n::text("forge.meta.note.using_cached_forge_metadata")
+                              .arg(failure.isEmpty() ? i18n::text("forge.common.fetch_failed") : failure);
     }
 
     ForgeCatalog parsed;
@@ -388,11 +390,11 @@ bool loadForgeCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     if (fetch(forgePromotionsUrl(), &promotions, &promotionsFailure)) {
         writeCachedBody(promotionsCache, promotions);
     } else if (!readCachedBody(promotionsCache, &promotions)) {
-        catalog->notes << QStringLiteral("无法读取官方推荐构建号（%1），仍按 Maven 元数据列出构建")
-                              .arg(promotionsFailure.isEmpty() ? QStringLiteral("取数失败")
+        catalog->notes << i18n::text("forge.meta.note.promotions_unavailable")
+                              .arg(promotionsFailure.isEmpty() ? i18n::text("forge.common.fetch_failed")
                                                                : promotionsFailure);
     } else {
-        catalog->notes << QStringLiteral("使用缓存的官方推荐构建号");
+        catalog->notes << i18n::text("forge.meta.note.using_cached_promotions");
     }
     if (!promotions.isEmpty()) {
         ForgeCatalog marked;
@@ -410,7 +412,7 @@ bool loadForgeCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     }
 
     if (catalog->builds.isEmpty())
-        return fail(QStringLiteral("官方 Maven 元数据中没有与游戏版本 %1 配对的 Forge 构建").arg(mc));
+        return fail(i18n::text("forge.meta.error.no_paired_forge_build").arg(mc));
     if (error) error->clear();
     return true;
 }

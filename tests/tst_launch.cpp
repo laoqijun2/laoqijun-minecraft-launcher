@@ -1,6 +1,11 @@
 #include "launch.h"
 
+#include "componentjars.h"
+#include "componentstate.h"
+#include "zip.h"
+
 #include <QCryptographicHash>
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -10,6 +15,10 @@
 #include <thread>
 
 namespace {
+// 组件测试用的可合并 JAR 构造（定义在夹具之后，供 Fixture 与测试共用）。
+QByteArray componentJar(const QByteArray &mainClass,
+                        const QList<QPair<QByteArray, QByteArray>> &extra = {});
+
 struct Fixture {
     QTemporaryDir temp;
     QString game = temp.filePath("游戏");
@@ -140,6 +149,76 @@ struct Fixture {
         put32(out, 0x06054b50); put16(out, 0); put16(out, 0); put16(out, 1); put16(out, 1);
         put32(out, central.size()); put32(out, local.size()); put16(out, 0);
         return out;
+    }
+
+    // prepareLaunch 只核对 Java 文件存在与架构；不实际启动进程的用例用它占位。
+    void inertJava()
+    {
+        write(java, "#!/bin/sh\\nexit 0\\n");
+        QFile::setPermissions(java, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                        | QFileDevice::ExeOwner);
+    }
+
+    // 组件测试用的真实客户端 JAR：可被补丁覆盖的 ZIP 基底（带签名文件与主类）。
+    void componentClient(const QByteArray &mainClass = QByteArrayLiteral("base"))
+    {
+        inertJava();
+        write(version + "/1.20.1.jar", componentJar(mainClass, {
+            {"META-INF/CLIENT.SF", "signature"},
+            {"META-INF/CLIENT.RSA", "signature"},
+        }));
+    }
+
+    // 导入一个组件 JAR 到实例缓存并返回小写 SHA256；导入失败直接终止测试。
+    QString importComponent(const QByteArray &jar, const QString &name)
+    {
+        const auto incoming = temp.filePath("incoming/" + name);
+        write(incoming, jar);
+        QString hash;
+        QString error;
+        if (!components::importArtifact(instance, incoming, &hash, &error))
+            qFatal("component import failed: %s", qPrintable(error));
+        return hash;
+    }
+
+    // 在本机已安装版本中登记另一个同代 LWJGL（供 LWJGL 组件候选扫描）。
+    void installLwjglVersion(const QString &id, const QString &lwjgl)
+    {
+        write(game + "/libraries/org/lwjgl/lwjgl/" + lwjgl + "/lwjgl-" + lwjgl + ".jar", "lwjgl");
+        write(game + "/libraries/org/lwjgl/lwjgl/" + lwjgl + "/lwjgl-" + lwjgl
+                  + "-natives-linux.jar",
+              storedZip("liblwjgl-" + lwjgl.toLatin1() + ".so", "native-" + lwjgl.toLatin1()));
+        write(game + "/versions/" + id + "/" + id + ".json",
+              QStringLiteral(R"({
+                  "id":"%1","type":"release","mainClass":"net.minecraft.client.main.Main",
+                  "arguments":{"jvm":["-cp","${classpath}"],
+                               "game":["--username","${auth_player_name}"]},
+                  "libraries":[
+                    {"name":"org.lwjgl:lwjgl:%2",
+                     "downloads":{"artifact":{"path":"org/lwjgl/lwjgl/%2/lwjgl-%2.jar"}}},
+                    {"name":"org.lwjgl:lwjgl:%2:natives-linux",
+                     "rules":[{"action":"allow","os":{"name":"linux"}}],
+                     "downloads":{"artifact":{"path":"org/lwjgl/lwjgl/%2/lwjgl-%2-natives-linux.jar"}}}
+                  ]
+              })").arg(id, lwjgl).toUtf8());
+    }
+
+    // 安装一个 BootstrapLauncher 启动的 Forge 版本（不使用原版客户端）。
+    QString installForgeVersion()
+    {
+        const QString id = QStringLiteral("1.20.1-forge-47.2.18");
+        const QString directory = game + "/versions/" + id;
+        write(directory + "/" + id + ".json", R"({
+            "id":"1.20.1-forge-47.2.18","inheritsFrom":"1.20.1",
+            "mainClass":"cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "arguments":{"jvm":["-cp","${classpath}"],
+                         "game":["--username","${auth_player_name}","--gameDir","${game_directory}"]},
+            "libraries":[{"name":"net.minecraftforge:forge:1.20.1-47.2.18",
+              "downloads":{"artifact":{"path":"net/minecraftforge/forge/1.20.1-47.2.18/forge-1.20.1-47.2.18.jar","size":3}}}]
+        })");
+        write(game + "/libraries/net/minecraftforge/forge/1.20.1-47.2.18/forge-1.20.1-47.2.18.jar",
+              "forge");
+        return directory;
     }
 
     LaunchRequest request() const
@@ -369,6 +448,91 @@ QByteArray multiEntryZip(const QByteArray &namePrefix, int count, const QByteArr
     put16(out, quint16(count)); put16(out, quint16(count));
     put32(out, central.size()); put32(out, local.size()); put16(out, 0);
     return out;
+}
+
+// ---- 版本组件测试夹具 ----
+
+// 带正确 CRC32 的多条目 stored ZIP：组件补丁/替换与客户端 JAR 的真实压缩包。
+quint32 crc32Of(const QByteArray &data)
+{
+    quint32 crc = 0xffffffffu;
+    for (const char ch : data) {
+        crc ^= quint8(ch);
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+QByteArray zipEntries(const QList<QPair<QByteArray, QByteArray>> &entries)
+{
+    QByteArray local, central;
+    auto put32 = [](QByteArray &out, quint32 value) {
+        for (int i = 0; i < 4; ++i) out.append(char((value >> (8 * i)) & 0xff));
+    };
+    auto put16 = [](QByteArray &out, quint16 value) {
+        for (int i = 0; i < 2; ++i) out.append(char((value >> (8 * i)) & 0xff));
+    };
+    for (const auto &entry : entries) {
+        const auto &name = entry.first;
+        const auto &content = entry.second;
+        const quint32 crc = crc32Of(content);
+        const quint32 offset = quint32(local.size());
+        put32(local, 0x04034b50); put16(local, 20); put16(local, 0); put16(local, 0);
+        put16(local, 0); put16(local, 0); put32(local, crc);
+        put32(local, quint32(content.size())); put32(local, quint32(content.size()));
+        put16(local, quint16(name.size())); put16(local, 0);
+        local += name; local += content;
+        put32(central, 0x02014b50); put16(central, 20); put16(central, 20); put16(central, 0);
+        put16(central, 0); put16(central, 0); put16(central, 0); put32(central, crc);
+        put32(central, quint32(content.size())); put32(central, quint32(content.size()));
+        put16(central, quint16(name.size())); put16(central, 0); put16(central, 0);
+        put16(central, 0); put16(central, 0); put32(central, 0); put32(central, offset);
+        central += name;
+    }
+    QByteArray out = local + central;
+    put32(out, 0x06054b50); put16(out, 0); put16(out, 0);
+    put16(out, quint16(entries.size())); put16(out, quint16(entries.size()));
+    put32(out, quint32(central.size())); put32(out, quint32(local.size())); put16(out, 0);
+    return out;
+}
+
+// 可合并的组件 JAR：MANIFEST、主类与附加条目。
+QByteArray componentJar(const QByteArray &mainClass,
+                        const QList<QPair<QByteArray, QByteArray>> &extra)
+{
+    QList<QPair<QByteArray, QByteArray>> entries{
+        {"META-INF/MANIFEST.MF",
+         "Manifest-Version: 1.0\r\nMain-Class: net.minecraft.client.main.Main\r\n\r\n"},
+        {"net/minecraft/client/Main.class", mainClass},
+    };
+    entries += extra;
+    return zipEntries(entries);
+}
+
+QString sha256Of(const QByteArray &bytes)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+QStringList classpathOf(const LaunchPreparation &preparation)
+{
+    const int index = preparation.arguments.indexOf(QStringLiteral("-cp"));
+    if (index < 0 || index + 1 >= preparation.arguments.size()) return {};
+    return preparation.arguments.at(index + 1).split(QDir::listSeparator(), Qt::SkipEmptyParts);
+}
+
+QByteArray entryOf(const QString &jar, const QByteArray &name, bool *found = nullptr)
+{
+    QByteArray content;
+    bool present = false;
+    QString error;
+    if (!readZipEntry(jar, QString::fromLatin1(name), &content, &present, &error)) {
+        if (found) *found = false;
+        return {};
+    }
+    if (found) *found = present;
+    return content;
 }
 }
 
@@ -1224,6 +1388,514 @@ private slots:
         QVERIFY2(detail.contains(QStringLiteral("游戏运行架构为 x86_64")), qPrintable(detail));
         QVERIFY2(detail.contains(QStringLiteral("arm64")), qPrintable(detail));
         QVERIFY(fixture.read("args.txt").isEmpty());
+    }
+
+    // 核心补丁按核心覆盖顺序合并进实例客户端 JAR，并在 classpath 中取代原版客户端；
+    // 共享原版 JAR 只读，其他实例不受影响。
+    void patchOrderReplacesOriginalClientInClasspath()
+    {
+        Fixture fixture;
+        fixture.componentClient("base");
+        const auto baseBytes = readFile(fixture.version + "/1.20.1.jar");
+        const auto hashA = fixture.importComponent(componentJar("patchA", {
+            {"patch/a.txt", "A"}, {"META-INF/CLIENT.SF", "signature-a"}}), "a.jar");
+        const auto hashB = fixture.importComponent(componentJar("patchB", {
+            {"patch/b.txt", "B"}}), "b.jar");
+        const auto other = fixture.temp.filePath("other-instance");
+        QDir().mkpath(other);
+
+        auto request = fixture.request();
+        request.components.versionDirectory = fixture.version;
+        request.components.patches = {
+            components::Patch{hashA, QStringLiteral("a.jar"), true},
+            components::Patch{hashB, QStringLiteral("b.jar"), true},
+        };
+        auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        auto classpath = classpathOf(preparation);
+        QVERIFY(!classpath.isEmpty());
+        const auto merged = classpath.first();
+        QVERIFY2(merged.startsWith(fixture.instance + "/.launcher/components/clients/"), qPrintable(merged));
+        QVERIFY2(!classpath.contains(fixture.version + "/1.20.1.jar"), "合并后的客户端应取代原版客户端");
+        QCOMPARE(entryOf(merged, "net/minecraft/client/Main.class"), QByteArray("patchB"));
+        QCOMPARE(entryOf(merged, "patch/a.txt"), QByteArray("A"));
+        QCOMPARE(entryOf(merged, "patch/b.txt"), QByteArray("B"));
+        bool found = false;
+        entryOf(merged, "META-INF/CLIENT.SF", &found);
+        QVERIFY2(!found, "合并后的 JAR 不应保留失效签名文件");
+        // 共享原版 JAR 只读，其他实例没有被写入。
+        QCOMPARE(readFile(fixture.version + "/1.20.1.jar"), baseBytes);
+        QVERIFY(!QFileInfo::exists(other + "/.launcher/components"));
+
+        // 调整核心覆盖顺序：越靠后的补丁越优先。
+        request.components.patches = {
+            components::Patch{hashB, QStringLiteral("b.jar"), true},
+            components::Patch{hashA, QStringLiteral("a.jar"), true},
+        };
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        classpath = classpathOf(preparation);
+        QCOMPARE(entryOf(classpath.first(), "net/minecraft/client/Main.class"), QByteArray("patchA"));
+
+        // 禁用补丁保留在方案里但不参与合成。
+        request.components.patches = {
+            components::Patch{hashA, QStringLiteral("a.jar"), true},
+            components::Patch{hashB, QStringLiteral("b.jar"), false},
+        };
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        const auto mergedAgain = classpathOf(preparation).first();
+        QCOMPARE(entryOf(mergedAgain, "net/minecraft/client/Main.class"), QByteArray("patchA"));
+        entryOf(mergedAgain, "patch/b.txt", &found);
+        QVERIFY2(!found, "禁用的补丁不应参与合成");
+
+        // 没有任何核心变更时原样使用共享原版客户端，不写合成缓存。
+        request.components.patches = {components::Patch{hashA, QStringLiteral("a.jar"), false}};
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        QCOMPARE(classpathOf(preparation).first(), fixture.version + "/1.20.1.jar");
+        QCOMPARE(readFile(fixture.version + "/1.20.1.jar"), baseBytes);
+    }
+
+    // 核心替换整体替换原版客户端；有补丁时作为覆盖基底；禁用替换后回到原版基底。
+    void replacementIsBaseForPatchesAndStaysPerInstance()
+    {
+        Fixture fixture;
+        fixture.componentClient("base");
+        const auto baseBytes = readFile(fixture.version + "/1.20.1.jar");
+        const auto replacementHash = fixture.importComponent(componentJar("replacement", {
+            {"core/only.txt", "replacement-only"}, {"META-INF/REPL.SF", "signature-repl"}}),
+            "replacement.jar");
+        const auto hashA = fixture.importComponent(componentJar("patchA", {{"patch/a.txt", "A"}}),
+                                                   "a.jar");
+
+        auto request = fixture.request();
+        request.components.versionDirectory = fixture.version;
+        request.components.replacement = replacementHash;
+        request.components.replacementName = QStringLiteral("client.jar");
+        request.components.replacementEnabled = true;
+
+        // 只有启用替换、没有补丁：classpath 用替换缓存本身，共享原版客户端不进入。
+        auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        auto classpath = classpathOf(preparation);
+        QCOMPARE(classpath.first(),
+                 fixture.instance + "/.launcher/components/blobs/" + replacementHash + ".jar");
+        QVERIFY2(!classpath.contains(fixture.version + "/1.20.1.jar"),
+                 "替换后原版客户端不应再进入 classpath");
+        QCOMPARE(entryOf(classpath.first(), "net/minecraft/client/Main.class"), QByteArray("replacement"));
+        QCOMPARE(entryOf(classpath.first(), "core/only.txt"), QByteArray("replacement-only"));
+        bool found = false;
+        entryOf(classpath.first(), "META-INF/REPL.SF", &found);
+        QVERIFY2(found, "只有替换、没有补丁时字节不变，原签名保留");
+        QCOMPARE(readFile(fixture.version + "/1.20.1.jar"), baseBytes);
+
+        // 替换作为补丁的覆盖基底：补丁覆盖替换里的同名内容，替换独有内容保留。
+        request.components.patches = {components::Patch{hashA, QStringLiteral("a.jar"), true}};
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        classpath = classpathOf(preparation);
+        const auto merged = classpath.first();
+        QVERIFY2(merged.startsWith(fixture.instance + "/.launcher/components/clients/"), qPrintable(merged));
+        QCOMPARE(entryOf(merged, "net/minecraft/client/Main.class"), QByteArray("patchA"));
+        QCOMPARE(entryOf(merged, "core/only.txt"), QByteArray("replacement-only"));
+        QCOMPARE(entryOf(merged, "patch/a.txt"), QByteArray("A"));
+        QVERIFY(!classpath.contains(fixture.version + "/1.20.1.jar"));
+        QCOMPARE(readFile(fixture.version + "/1.20.1.jar"), baseBytes);
+
+        // 禁用替换：补丁改为叠加在原版客户端上，替换独有内容不出现。
+        request.components.replacementEnabled = false;
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        classpath = classpathOf(preparation);
+        QCOMPARE(entryOf(classpath.first(), "net/minecraft/client/Main.class"), QByteArray("patchA"));
+        entryOf(classpath.first(), "core/only.txt", &found);
+        QVERIFY2(!found, "禁用的替换不应参与合成");
+    }
+
+    // Forge/NeoForge 的 BootstrapLauncher 不使用原版客户端：声明的核心补丁/替换不能静默无效，
+    // 报明原因并提示切换加载器或移除补丁；禁用/移除后正常准备。
+    void forgeBootstrapRejectsDeclaredCorePatches()
+    {
+        Fixture fixture;
+        fixture.componentClient("base");
+        const auto baseBytes = readFile(fixture.version + "/1.20.1.jar");
+        const auto forge = fixture.installForgeVersion();
+        const auto hashA = fixture.importComponent(componentJar("patchA", {{"patch/a.txt", "A"}}),
+                                                   "a.jar");
+        const auto replacementHash = fixture.importComponent(componentJar("replacement"), "replacement.jar");
+
+        auto request = fixture.request();
+        request.versionDirectory = forge;
+        request.components.versionDirectory = forge;
+        request.components.loader = QStringLiteral("forge");
+        request.components.loaderVersion = QStringLiteral("47.2.18");
+        request.components.patches = {components::Patch{hashA, QStringLiteral("a.jar"), true}};
+
+        auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(!preparation.ready, "Forge bootstrap 不把原版客户端放进 classpath，补丁不能静默无效");
+        QVERIFY2(preparation.error.contains(QStringLiteral("BootstrapLauncher")), qPrintable(preparation.error));
+        QVERIFY2(preparation.error.contains(QStringLiteral("Forge")), qPrintable(preparation.error));
+        QVERIFY2(preparation.error.contains(QStringLiteral("不会生效")), qPrintable(preparation.error));
+        QVERIFY2(preparation.error.contains(QStringLiteral("Fabric"))
+                     && preparation.error.contains(QStringLiteral("Quilt")),
+                 qPrintable(preparation.error));
+        QVERIFY2(!QFileInfo::exists(fixture.instance + "/.launcher/components/clients"),
+                 "被拒绝的补丁不应合成客户端");
+        QCOMPARE(readFile(fixture.version + "/1.20.1.jar"), baseBytes);
+
+        // 核心替换同样不能静默失效。
+        request.components.patches.clear();
+        request.components.replacement = replacementHash;
+        request.components.replacementName = QStringLiteral("client.jar");
+        request.components.replacementEnabled = true;
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(!preparation.ready, "Forge bootstrap 下核心替换也不能静默无效");
+        QVERIFY2(preparation.error.contains(QStringLiteral("BootstrapLauncher")), qPrintable(preparation.error));
+
+        // 禁用补丁与替换后仍可正常准备：Forge 自己使用 patched 客户端，原版客户端不进入 classpath。
+        request.components.replacementEnabled = false;
+        request.components.patches = {components::Patch{hashA, QStringLiteral("a.jar"), false}};
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        const auto classpath = classpathOf(preparation);
+        QVERIFY2(!classpath.contains(fixture.version + "/1.20.1.jar"),
+                 "Forge 启动不应把原版客户端放进 classpath");
+        QVERIFY(classpath.join('\n').contains(QStringLiteral("forge-1.20.1-47.2.18.jar")));
+        QVERIFY(preparation.arguments.contains(QStringLiteral("cpw.mods.bootstraplauncher.BootstrapLauncher")));
+    }
+
+    // LWJGL 组件：应用后重新计算运行架构与依赖，classpath 与原生库换成目标版本；
+    // 本机没有的目标版本明确失败，不启动半成品；空值保持随版本。
+    void lwjglComponentSwapsLibrariesAndRecomputesRuntime()
+    {
+        Fixture fixture;
+        fixture.inertJava();
+        fixture.installLwjglVersion(QStringLiteral("1.21"), QStringLiteral("3.3.3"));
+        const auto baseline = prepareLaunch(fixture.request(), RuntimeEnvironment::detected());
+        QVERIFY2(baseline.ready, qPrintable(baseline.error));
+        QVERIFY(classpathOf(baseline).join('\n').contains(QStringLiteral("lwjgl-3.3.1.jar")));
+
+        auto request = fixture.request();
+        request.components.versionDirectory = fixture.version;
+        request.components.lwjgl = QStringLiteral("3.3.3");
+        auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        const auto classpath = classpathOf(preparation);
+        QVERIFY2(classpath.join('\n').contains(QStringLiteral("lwjgl-3.3.3.jar")),
+                 qPrintable(classpath.join('\n')));
+        QVERIFY2(!classpath.join('\n').contains(QStringLiteral("lwjgl-3.3.1.jar")),
+                 "换成目标 LWJGL 后旧库不应残留");
+        QString natives;
+        for (const auto &argument : preparation.arguments) {
+            if (argument.startsWith(QStringLiteral("-Djava.library.path=")))
+                natives = argument.mid(QStringLiteral("-Djava.library.path=").size());
+        }
+        QVERIFY(!natives.isEmpty());
+        QVERIFY2(QFileInfo::exists(natives + "/liblwjgl-3.3.3.so"), qPrintable(natives));
+        QVERIFY2(!QFileInfo::exists(natives + "/liblwjgl.so"), "旧版原生库不应混入");
+        QVERIFY(!preparation.gameArchitecture.isEmpty());
+        QCOMPARE(preparation.gameArchitecture, baseline.gameArchitecture);
+
+        // 指定本机不可用的 LWJGL 版本：明确失败并保留现状，不启动半成品。
+        request.components.lwjgl = QStringLiteral("3.9.9");
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(!preparation.ready, "本机没有的目标 LWJGL 版本不能用于启动");
+        QVERIFY2(preparation.error.contains(QStringLiteral("LWJGL")), qPrintable(preparation.error));
+        QVERIFY2(preparation.error.contains(QStringLiteral("3.9.9")), qPrintable(preparation.error));
+        QVERIFY2(preparation.error.contains(QStringLiteral("随版本")), qPrintable(preparation.error));
+
+        // 目标版本等于当前生效版本：等价于不替换，正常准备。
+        request.components.lwjgl = QStringLiteral("3.3.1");
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        QVERIFY(classpathOf(preparation).join('\n').contains(QStringLiteral("lwjgl-3.3.1.jar")));
+
+        // 空 = 随版本：保持原有 LWJGL。
+        request.components.lwjgl.clear();
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        QVERIFY(classpathOf(preparation).join('\n').contains(QStringLiteral("lwjgl-3.3.1.jar")));
+    }
+
+    // 受管组合 OptiFine 模组：启用时从实例组件缓存补齐，禁用时移出 mods，缓存保留；
+    // 同名冲突不覆盖玩家文件；缓存缺失不静默当作 OptiFine 已生效。
+    void managedOptiFineModFollowsPlanAndNeverOverwritesPlayerFiles()
+    {
+        Fixture fixture;
+        fixture.inertJava();
+        QDir().mkpath(fixture.instance + "/mods");
+        fixture.write(fixture.instance + "/mods/keep.jar", "player-mod");
+        const QByteArray modBytes("managed-optifine-mod");
+        const auto hash = sha256Of(modBytes);
+        fixture.write(fixture.instance + "/.launcher/components/blobs/" + hash + ".jar", modBytes);
+
+        auto request = fixture.request();
+        request.components.versionDirectory = fixture.version;
+        request.components.optiFine = QStringLiteral("HD_U_I6");
+        request.components.optiFineMod = QStringLiteral("OptiFine-1.20.1_HD_U_I6.jar");
+        request.components.optiFineHash = hash;
+
+        // 启用：从实例组件缓存补齐 mods 下的受管组合模组，玩家自己的模组保持原样。
+        auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        QCOMPARE(readFile(fixture.instance + "/mods/OptiFine-1.20.1_HD_U_I6.jar"), modBytes);
+        QCOMPARE(readFile(fixture.instance + "/mods/keep.jar"), QByteArray("player-mod"));
+
+        // 禁用：移出受管模组（缓存保留供重新启用），玩家模组保留。
+        request.components.disabledOptiFine = QStringLiteral("HD_U_I6");
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        QVERIFY2(!QFileInfo::exists(fixture.instance + "/mods/OptiFine-1.20.1_HD_U_I6.jar"),
+                 "禁用的 OptiFine 受管组合模组不能继续留在 mods 里被加载器加载");
+        QVERIFY(QFileInfo::exists(fixture.instance + "/.launcher/components/blobs/" + hash + ".jar"));
+        QCOMPARE(readFile(fixture.instance + "/mods/keep.jar"), QByteArray("player-mod"));
+
+        // 重新启用：从缓存恢复。
+        request.components.disabledOptiFine.clear();
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(preparation.ready, qPrintable(preparation.error));
+        QCOMPARE(readFile(fixture.instance + "/mods/OptiFine-1.20.1_HD_U_I6.jar"), modBytes);
+
+        // 同名的玩家文件内容不同：冲突时拒绝启动并说明，不覆盖玩家文件。
+        fixture.write(fixture.instance + "/mods/OptiFine-1.20.1_HD_U_I6.jar", "player-version");
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(!preparation.ready, "受管模组同名冲突不能静默覆盖");
+        QVERIFY2(preparation.error.contains(QStringLiteral("不一致")), qPrintable(preparation.error));
+        QCOMPARE(readFile(fixture.instance + "/mods/OptiFine-1.20.1_HD_U_I6.jar"),
+                 QByteArray("player-version"));
+
+        // 缓存缺失且 mods 里也没有受管模组：明确失败，不静默当作 OptiFine 已生效。
+        QVERIFY(QFile::remove(fixture.instance + "/mods/OptiFine-1.20.1_HD_U_I6.jar"));
+        QVERIFY(QFile::remove(fixture.instance + "/.launcher/components/blobs/" + hash + ".jar"));
+        preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+        QVERIFY2(!preparation.ready, "缺少 OptiFine 组合模组时不能静默启动");
+        QVERIFY2(preparation.error.contains(QStringLiteral("OptiFine")), qPrintable(preparation.error));
+        QVERIFY2(preparation.error.contains(QStringLiteral("HD_U_I6")), qPrintable(preparation.error));
+    }
+
+    // 受管组合 OptiFine 模组的路径边界：实例目录、mods、组件缓存目录、缓存文件和 mods
+    // 目标任何一层被链接到实例外时，不写、不删外部文件，也不拿外部文件冒充受管模组；
+    // 真实路径下启用/禁用/同名玩家文件与其他实例、存档保持隔离。
+    void managedOptiFineModProtectsPathBoundariesAndKeepsPlayerContent()
+    {
+#ifndef Q_OS_UNIX
+        QSKIP("符号链接样本需要 POSIX 符号链接支持。");
+#endif
+        const QByteArray modBytes("managed-optifine-mod");
+        const auto hash = sha256Of(modBytes);
+        const QString modName = QStringLiteral("OptiFine-1.20.1_HD_U_I6.jar");
+        const auto requestFor = [&](Fixture &fixture) {
+            auto request = fixture.request();
+            request.components.versionDirectory = fixture.version;
+            request.components.optiFine = QStringLiteral("HD_U_I6");
+            request.components.optiFineMod = modName;
+            request.components.optiFineHash = hash;
+            return request;
+        };
+
+        // 1. mods 是指向实例外的目录链接：启用不写外部，禁用不删外部同 hash 文件。
+        {
+            Fixture fixture;
+            fixture.inertJava();
+            const auto external = fixture.temp.filePath(QStringLiteral("外部mods"));
+            fixture.write(external + "/" + modName, modBytes);
+            fixture.write(external + "/keep.jar", "outside-mod");
+            fixture.write(fixture.instance + "/saves/world/level.dat", "player-save");
+            QVERIFY(QFile::link(external, fixture.instance + "/mods"));
+
+            auto request = requestFor(fixture);
+            auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "mods 是外部目录链接时不能写入或沿用外部文件");
+            QVERIFY2(preparation.error.contains(QStringLiteral("mods")), qPrintable(preparation.error));
+            QCOMPARE(readFile(external + "/" + modName), modBytes);
+            QCOMPARE(readFile(external + "/keep.jar"), QByteArray("outside-mod"));
+
+            request.components.disabledOptiFine = QStringLiteral("HD_U_I6");
+            preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "禁用时不能沿 mods 链接删除外部同 hash 文件");
+            QVERIFY2(preparation.error.contains(QStringLiteral("mods")), qPrintable(preparation.error));
+            QCOMPARE(readFile(external + "/" + modName), modBytes);
+            QCOMPARE(readFile(external + "/keep.jar"), QByteArray("outside-mod"));
+            QCOMPARE(readFile(fixture.instance + "/saves/world/level.dat"), QByteArray("player-save"));
+        }
+
+        // 2. 实例目录本身是外部目录链接：启停都不越界，外部挂载的 mods 文件不动。
+        {
+            Fixture fixture;
+            fixture.inertJava();
+            const auto externalInstance = fixture.temp.filePath(QStringLiteral("外部实例"));
+            fixture.write(externalInstance + "/mods/" + modName, modBytes);
+            fixture.write(externalInstance + "/mods/keep.jar", "outside-mod");
+            QVERIFY(QDir(fixture.instance).removeRecursively());
+            QVERIFY(QFile::link(externalInstance, fixture.instance));
+
+            auto request = requestFor(fixture);
+            auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "实例目录是符号链接时不能写入或沿用外部文件");
+            QVERIFY2(preparation.error.contains(QStringLiteral("实例目录")), qPrintable(preparation.error));
+            QCOMPARE(readFile(externalInstance + "/mods/" + modName), modBytes);
+
+            request.components.disabledOptiFine = QStringLiteral("HD_U_I6");
+            preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "禁用时不能沿实例目录链接删除外部同 hash 文件");
+            QVERIFY2(preparation.error.contains(QStringLiteral("实例目录")), qPrintable(preparation.error));
+            QCOMPARE(readFile(externalInstance + "/mods/" + modName), modBytes);
+            QCOMPARE(readFile(externalInstance + "/mods/keep.jar"), QByteArray("outside-mod"));
+        }
+
+        // 3. 组件缓存目录任一层是外部目录链接：启用时不读取/复制外部缓存，不生成 mods 目标。
+        for (const auto &linkedDir : {QStringLiteral(".launcher"),
+                                      QStringLiteral(".launcher/components"),
+                                      QStringLiteral(".launcher/components/blobs")}) {
+            Fixture fixture;
+            fixture.inertJava();
+            const auto external = fixture.temp.filePath(QStringLiteral("外部缓存-")
+                                                       + linkedDir.section(QLatin1Char('/'), -1));
+            fixture.write(external + "/" + hash + ".jar", modBytes);
+            const auto link = fixture.instance + "/" + linkedDir;
+            QVERIFY(QDir().mkpath(QFileInfo(link).absolutePath()));
+            QVERIFY(QFile::link(external, link));
+
+            auto request = requestFor(fixture);
+            auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, qPrintable(QStringLiteral("缓存目录 %1 指向实例外时不能启动")
+                                                       .arg(linkedDir)));
+            QVERIFY2(preparation.error.contains(QStringLiteral("缓存")), qPrintable(preparation.error));
+            QVERIFY2(!QFileInfo::exists(fixture.instance + "/mods/" + modName),
+                     "不能把外部缓存复制成 mods 中的受管模组");
+            QCOMPARE(readFile(external + "/" + hash + ".jar"), modBytes);
+        }
+
+        // 4. 缓存里的受管 jar 本身是外部文件链接：不把它当权威缓存复制，外部文件与 mods 均不变。
+        {
+            Fixture fixture;
+            fixture.inertJava();
+            const auto external = fixture.temp.filePath(QStringLiteral("外部缓存文件"));
+            fixture.write(external + "/" + hash + ".jar", modBytes);
+            const auto blobDir = fixture.instance + "/.launcher/components/blobs";
+            QVERIFY(QDir().mkpath(blobDir));
+            QVERIFY(QFile::link(external + "/" + hash + ".jar", blobDir + "/" + hash + ".jar"));
+
+            auto request = requestFor(fixture);
+            auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "受管缓存文件是符号链接时不能启动");
+            QVERIFY2(preparation.error.contains(QStringLiteral("缓存")), qPrintable(preparation.error));
+            QVERIFY2(!QFileInfo::exists(fixture.instance + "/mods/" + modName),
+                     "不能把外部缓存文件复制成 mods 中的受管模组");
+            QCOMPARE(readFile(external + "/" + hash + ".jar"), modBytes);
+        }
+
+        // 5. mods 目标本身是外部文件链接：启停都不沿链接替换或删除，外部文件与玩家模组不变。
+        {
+            Fixture fixture;
+            fixture.inertJava();
+            const auto external = fixture.temp.filePath(QStringLiteral("外部目标"));
+            fixture.write(external + "/outside.jar", modBytes);
+            fixture.write(fixture.instance + "/mods/keep.jar", "player-mod");
+            fixture.write(fixture.instance + "/.launcher/components/blobs/" + hash + ".jar", modBytes);
+            QVERIFY(QFile::link(external + "/outside.jar", fixture.instance + "/mods/" + modName));
+
+            auto request = requestFor(fixture);
+            auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "mods 中的受管目标是指向外部的符号链接时不能启动");
+            QVERIFY2(preparation.error.contains(QStringLiteral("符号链接")), qPrintable(preparation.error));
+            QVERIFY(QFileInfo(fixture.instance + "/mods/" + modName).isSymLink());
+            QCOMPARE(readFile(external + "/outside.jar"), modBytes);
+            QCOMPARE(readFile(fixture.instance + "/mods/keep.jar"), QByteArray("player-mod"));
+
+            request.components.disabledOptiFine = QStringLiteral("HD_U_I6");
+            preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "禁用时不能删除指向外部文件的符号链接目标");
+            QVERIFY2(preparation.error.contains(QStringLiteral("符号链接")), qPrintable(preparation.error));
+            QVERIFY(QFileInfo(fixture.instance + "/mods/" + modName).isSymLink());
+            QCOMPARE(readFile(external + "/outside.jar"), modBytes);
+            QCOMPARE(readFile(fixture.instance + "/mods/keep.jar"), QByteArray("player-mod"));
+        }
+
+        // 6. 真实路径照常工作：启用从本实例缓存复制且内容一致；禁用只删本实例里哈希匹配的
+        //    受管文件；玩家同名不同内容的文件保留；存档与其他实例不受影响。
+        {
+            Fixture fixture;
+            fixture.inertJava();
+            const auto other = fixture.temp.filePath(QStringLiteral("另一实例"));
+            fixture.write(fixture.instance + "/saves/world/level.dat", "player-save");
+            fixture.write(fixture.instance + "/mods/keep.jar", "player-mod");
+            fixture.write(fixture.instance + "/.launcher/components/blobs/" + hash + ".jar", modBytes);
+            fixture.write(other + "/mods/" + modName, modBytes);
+            fixture.write(other + "/saves/world/level.dat", "other-save");
+
+            auto request = requestFor(fixture);
+            auto preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(preparation.ready, qPrintable(preparation.error));
+            QCOMPARE(readFile(fixture.instance + "/mods/" + modName), modBytes);
+            QCOMPARE(readFile(fixture.instance + "/mods/keep.jar"), QByteArray("player-mod"));
+            QCOMPARE(readFile(fixture.instance + "/saves/world/level.dat"), QByteArray("player-save"));
+            QCOMPARE(readFile(other + "/mods/" + modName), modBytes);
+            QCOMPARE(readFile(other + "/saves/world/level.dat"), QByteArray("other-save"));
+
+            request.components.disabledOptiFine = QStringLiteral("HD_U_I6");
+            preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(preparation.ready, qPrintable(preparation.error));
+            QVERIFY(!QFileInfo::exists(fixture.instance + "/mods/" + modName));
+            QCOMPARE(readFile(fixture.instance + "/mods/keep.jar"), QByteArray("player-mod"));
+            QCOMPARE(readFile(fixture.instance + "/saves/world/level.dat"), QByteArray("player-save"));
+            QCOMPARE(readFile(other + "/mods/" + modName), modBytes);
+            QCOMPARE(readFile(other + "/saves/world/level.dat"), QByteArray("other-save"));
+            QVERIFY(QFileInfo(fixture.instance + "/.launcher/components/blobs/" + hash + ".jar").isFile());
+
+            // 同名玩家文件内容不同：禁用时按非受管哈希保留，不删除玩家内容。
+            fixture.write(fixture.instance + "/mods/" + modName, "player-version");
+            preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(preparation.ready, qPrintable(preparation.error));
+            QCOMPARE(readFile(fixture.instance + "/mods/" + modName), QByteArray("player-version"));
+
+            // 重新启用但同名玩家文件内容冲突：拒绝启动、不覆盖玩家内容。
+            request.components.disabledOptiFine.clear();
+            preparation = prepareLaunch(request, RuntimeEnvironment::detected());
+            QVERIFY2(!preparation.ready, "同名玩家文件与受管模组冲突时不能覆盖");
+            QCOMPARE(readFile(fixture.instance + "/mods/" + modName), QByteArray("player-version"));
+        }
+    }
+
+    // 真实启动路径：组件方案随 LaunchRequest 传入，实际 Java 参数里的 classpath 使用合并后的客户端。
+    void realLaunchUsesMergedClientFromComponents()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        Fixture fixture;
+        fixture.componentClient("base");
+        const auto baseBytes = readFile(fixture.version + "/1.20.1.jar");
+        fixture.fakeJava("printf 'Setting user: Steve\\n'\n"
+                         "printf 'Created: 1024x512x4 minecraft:textures/atlas/blocks.png-atlas\\n'\n"
+                         "sleep 30\n");
+        const auto hashA = fixture.importComponent(componentJar("patchA", {{"patch/a.txt", "A"}}),
+                                                   "a.jar");
+        auto request = fixture.request();
+        request.components.versionDirectory = fixture.version;
+        request.components.patches = {components::Patch{hashA, QStringLiteral("a.jar"), true}};
+        qputenv("CAPTURE", fixture.capture.toUtf8());
+        GameLauncher launcher;
+        QSignalSpy spy(&launcher, &GameLauncher::phaseChanged);
+        launcher.start(request);
+        QCOMPARE(waitForPhase(spy, LaunchPhase::Running), LaunchPhase::Running);
+        launcher.stop();
+        waitForPhase(spy, LaunchPhase::Exited);
+
+        const auto args = QString::fromUtf8(fixture.read("args.txt")).split('\n', Qt::SkipEmptyParts);
+        QVERIFY2(args.contains("net.minecraft.client.main.Main"), qPrintable(args.join(' ')));
+        const int cpIndex = args.indexOf("-cp");
+        QVERIFY(cpIndex >= 0);
+        const auto classpath = args.value(cpIndex + 1).split(QDir::listSeparator(), Qt::SkipEmptyParts);
+        QVERIFY(!classpath.isEmpty());
+        const auto merged = classpath.first();
+        QVERIFY2(merged.startsWith(fixture.instance + "/.launcher/components/clients/"), qPrintable(merged));
+        QVERIFY2(!classpath.contains(fixture.version + "/1.20.1.jar"),
+                 "真实启动的 classpath 必须使用合并后的客户端");
+        QCOMPARE(entryOf(merged, "net/minecraft/client/Main.class"), QByteArray("patchA"));
+        QCOMPARE(entryOf(merged, "patch/a.txt"), QByteArray("A"));
+        QCOMPARE(readFile(fixture.version + "/1.20.1.jar"), baseBytes);
     }
 };
 

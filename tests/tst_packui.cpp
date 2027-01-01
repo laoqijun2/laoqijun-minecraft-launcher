@@ -162,6 +162,26 @@ bool invokeTwoVariants(QObject *object, const char *method, const QVariant &firs
     return object && QMetaObject::invokeMethod(object, method, Q_ARG(QVariant, first), Q_ARG(QVariant, second));
 }
 
+// 读取三态复选框的 checkState（Qt.Unchecked=0 / Qt.PartiallyChecked=1 / Qt.Checked=2）；找不到返回 -1。
+int checkStateOf(QObject *root, const char *name)
+{
+    QObject *object = findDeep(root, name);
+    return object ? object->property("checkState").toInt() : -1;
+}
+
+// 触发 QQC2.ComboBox 的 activated(index) 信号，等价于用户在下拉列表中选定一项。
+bool activateCombo(QObject *combo, int index)
+{
+    return combo && QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, index));
+}
+
+// 控件左上角在窗口场景中的 x：用于断言层级缩进（子项比父项靠右）。
+double sceneXOf(QObject *root, const char *name)
+{
+    auto *item = qobject_cast<QQuickItem *>(findDeep(root, name));
+    return item ? item->mapToScene(QPointF(0, 0)).x() : -1.0;
+}
+
 // 与 PackController 公开契约一致的假控制器。所有异步操作先进入 busy，由测试显式“完成”以验证
 // 进度、取消、失败与重试；状态变更顺序尽量贴近真实控制器（finished 先发 busyChanged，再发数据信号）。
 class FakePacks : public QObject {
@@ -178,11 +198,18 @@ public:
     struct Entry {
         int index = -1;
         QString path, title, platform, projectId, versionId, error, replacement;
+        // 导出树字段（与 src/packworkflow.h Selection 约定一致）：depth 顶层 0；mode 为 bundle/manifest/exclude；
+        // isDir/partial/isPatch 与 path 一起用于层级缩进、三态勾选与补丁分发确认。
+        QString mode;
+        int depth = 0;
         bool required = true;
         bool selected = false;
         bool local = false;
         bool missing = false;
         bool isMod = false;
+        bool isDir = false;
+        bool partial = false;
+        bool isPatch = false;
         qint64 size = -1;
 
         QVariantMap map() const
@@ -192,6 +219,8 @@ public:
                 {"projectId", projectId}, {"versionId", versionId}, {"required", required},
                 {"selected", selected}, {"local", local}, {"isMod", isMod}, {"missing", missing},
                 {"error", error}, {"replacement", replacement}, {"size", size},
+                {"depth", depth}, {"isDir", isDir}, {"partial", partial}, {"mode", mode},
+                {"isPatch", isPatch},
             };
         }
     };
@@ -322,6 +351,11 @@ public:
         return true;
     }
 
+    // 与 src/packcontroller.cpp 的 selectExport 一致：
+    //  - 单个 JAR 勾选=随包；取消勾选恢复「仅写清单」；普通文件/补丁勾选=随包，取消=排除；
+    //  - 目录递归：勾选=目录内可随包项随包（mods 子树只含启用的 .jar，.disabled/其他文件仍不导出）；
+    //    解除勾选只把已随包项恢复为仅写清单（JAR）或排除，显式排除保持排除；
+    //  - 补丁只由作者逐项确认，不在任何目录递归范围内。
     Q_INVOKABLE void selectExport(int index, bool enabled)
     {
         ++selectExportCalls;
@@ -329,9 +363,130 @@ public:
         lastSelectExportEnabled = enabled;
         if (m_busy || index < 0 || index >= m_exportItems.size())
             return;
-        if (m_exportItems[index].selected == enabled)
+        auto &entry = m_exportItems[index];
+        if (entry.isPatch) {
+            if (entry.selected == enabled)
+                return;
+            setFileMode(entry, enabled ? QStringLiteral("bundle") : QStringLiteral("exclude"));
+            emit exportChanged();
             return;
-        m_exportItems[index].selected = enabled;
+        }
+        if (entry.isDir) {
+            if (enabled) {
+                if (entry.selected && !entry.partial)
+                    return;
+                applyExportMode(index, QStringLiteral("bundle"));
+            } else {
+                if (!entry.selected && !entry.partial)
+                    return;
+                if (dirIsLeaf(m_exportItems, index)) {
+                    entry.selected = false;
+                    entry.partial = false;
+                    entry.mode = QStringLiteral("exclude");
+                } else {
+                    const QString base = entry.path;
+                    for (int i = index + 1; i < m_exportItems.size(); ++i) {
+                        auto &e = m_exportItems[i];
+                        if (!exportsUnder(e.path, base))
+                            break;
+                        if (e.isDir || e.isPatch)
+                            continue;
+                        if (e.selected || e.mode == QLatin1String("bundle"))
+                            setFileMode(e, e.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+                    }
+                    for (int i = index + 1; i < m_exportItems.size(); ++i) {
+                        auto &e = m_exportItems[i];
+                        if (!exportsUnder(e.path, base))
+                            break;
+                        if (e.isDir && dirIsLeaf(m_exportItems, i) && e.selected) {
+                            e.selected = false;
+                            e.partial = false;
+                            e.mode = QStringLiteral("exclude");
+                        }
+                    }
+                    refreshDirs(index);
+                }
+            }
+            emit exportChanged();
+            return;
+        }
+        if (enabled) {
+            if (entry.selected || entry.mode == QLatin1String("bundle"))
+                return;
+            setFileMode(entry, QStringLiteral("bundle"));
+        } else {
+            if (!entry.selected && entry.mode != QLatin1String("bundle"))
+                return;
+            setFileMode(entry, entry.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+        }
+        refreshDirs(index);
+        emit exportChanged();
+    }
+
+    // 模组显式状态：随包 / 仅写清单 / 排除；目录递归（bundle 全部随包，manifest 只恢复清单，exclude 明确排除）。
+    Q_INVOKABLE void setExportMode(int index, const QString &mode)
+    {
+        ++setExportModeCalls;
+        lastSetExportModeIndex = index;
+        lastSetExportModeMode = mode;
+        if (m_busy || index < 0 || index >= m_exportItems.size())
+            return;
+        const QString clean = mode.trimmed().toLower();
+        if (clean != QLatin1String("bundle") && clean != QLatin1String("manifest") && clean != QLatin1String("exclude"))
+            return;
+        applyExportMode(index, clean);
+        emit exportChanged();
+    }
+
+    // 与 src/packcontroller.cpp 的 selectAllExport 一致：
+    //  - 全选：普通文件与目录内可随包项随包；mods 子树只打包启用的 .jar（.disabled/其他文件与
+    //    mods 下空目录不随全选）；补丁不会自动打包；
+    //  - 全不选：已随包/已确认的项（含补丁）取消，JAR 回到仅写清单、普通文件排除；显式排除保持排除。
+    Q_INVOKABLE void selectAllExport(bool enabled)
+    {
+        ++selectAllExportCalls;
+        lastSelectAllEnabled = enabled;
+        if (m_busy)
+            return;
+        for (int i = 0; i < m_exportItems.size(); ++i) {
+            auto &e = m_exportItems[i];
+            if (e.isDir)
+                continue;
+            if (e.isPatch) {
+                if (!enabled) {
+                    e.selected = false;
+                    e.mode = QStringLiteral("exclude");
+                }
+                continue;
+            }
+            const bool underMods = e.path.startsWith(QLatin1String("mods/"));
+            if (enabled) {
+                if (underMods && !e.isMod)
+                    continue;
+                setFileMode(e, QStringLiteral("bundle"));
+            } else if (e.selected || e.mode == QLatin1String("bundle")) {
+                setFileMode(e, e.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+            }
+        }
+        for (int i = 0; i < m_exportItems.size(); ++i) {
+            auto &e = m_exportItems[i];
+            if (!e.isDir || !dirIsLeaf(m_exportItems, i))
+                continue;
+            if (enabled) {
+                if (exportModsArea(e.path))
+                    continue;
+                e.selected = true;
+                e.partial = false;
+                e.mode = QStringLiteral("bundle");
+            } else if (e.selected) {
+                e.selected = false;
+                e.partial = false;
+                e.mode = QStringLiteral("exclude");
+            }
+        }
+        for (int i = m_exportItems.size() - 1; i >= 0; --i)
+            if (m_exportItems[i].isDir && !dirIsLeaf(m_exportItems, i))
+                recomputeDir(i);
         emit exportChanged();
     }
 
@@ -578,6 +733,11 @@ public:
     int selectExportCalls = 0;
     int lastSelectExportIndex = -1;
     bool lastSelectExportEnabled = false;
+    int setExportModeCalls = 0;
+    int lastSetExportModeIndex = -1;
+    QString lastSetExportModeMode;
+    int selectAllExportCalls = 0;
+    bool lastSelectAllEnabled = false;
     QList<ModIdsCall> modIdCalls;
     QStringList prepareCalls;
     QString lastImportName, lastImportGroup, lastImportIcon;
@@ -604,6 +764,156 @@ private:
             result.append(entry.map());
         return result;
     }
+
+    static bool exportsUnder(const QString &path, const QString &dir)
+    {
+        return path.startsWith(dir + QLatin1Char('/'));
+    }
+    static bool exportModsArea(const QString &path)
+    {
+        return path == QLatin1String("mods") || path.startsWith(QLatin1String("mods/"));
+    }
+    static bool dirIsLeaf(const QList<Entry> &entries, int index)
+    {
+        return index + 1 >= entries.size() || !exportsUnder(entries.at(index + 1).path, entries.at(index).path);
+    }
+    static void setFileMode(Entry &entry, const QString &mode)
+    {
+        if (entry.isPatch) {
+            entry.selected = mode == QLatin1String("bundle");
+            entry.mode = entry.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+            return;
+        }
+        if (mode == QLatin1String("bundle")) {
+            entry.selected = true;
+            entry.mode = QStringLiteral("bundle");
+        } else if (mode == QLatin1String("manifest") && entry.isMod) {
+            entry.selected = false;
+            entry.mode = QStringLiteral("manifest");
+        } else {
+            entry.selected = false;
+            entry.mode = QStringLiteral("exclude");
+        }
+    }
+
+    // 以下目录汇总/刷新/递归规则与 src/packcontroller.cpp 的 recomputeExportDir / refreshExportDirs /
+    // applyExportMode 一致：mods 子树只统计启用的 .jar（.disabled 与其他普通文件不参与半选/全选）；
+    // 目录解除勾选时只把已随包项恢复为「仅写清单」或排除，显式排除保持不变。
+    void recomputeDir(int index)
+    {
+        auto &dir = m_exportItems[index];
+        const QString base = dir.path;
+        if (dirIsLeaf(m_exportItems, index)) {
+            dir.partial = false;
+            dir.mode = dir.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+            return;
+        }
+        if (exportModsArea(base)) {
+            bool any = false, all = true, anyBundle = false, anyManifest = false;
+            for (int i = index + 1; i < m_exportItems.size(); ++i) {
+                const auto &e = m_exportItems.at(i);
+                if (!exportsUnder(e.path, base))
+                    break;
+                if (e.isDir || e.isPatch || !e.isMod)
+                    continue;
+                any = true;
+                const bool bundle = e.selected || e.mode == QLatin1String("bundle");
+                all = all && bundle;
+                anyBundle = anyBundle || bundle;
+                anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+            }
+            dir.selected = any && all;
+            dir.partial = any && anyBundle && !dir.selected;
+            dir.mode = dir.selected ? QStringLiteral("bundle")
+                : ((dir.partial || anyManifest) ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+            return;
+        }
+        bool all = true, any = false, anyManifest = false;
+        for (int i = index + 1; i < m_exportItems.size(); ++i) {
+            const auto &e = m_exportItems.at(i);
+            if (!exportsUnder(e.path, base))
+                break;
+            bool bundle = false;
+            if (e.isDir) {
+                bundle = e.selected && !e.partial;
+                if (e.selected || e.partial)
+                    any = true;
+                anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+            } else {
+                bundle = e.selected || e.mode == QLatin1String("bundle");
+                any = any || bundle;
+                anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+            }
+            all = all && bundle;
+        }
+        dir.selected = all;
+        dir.partial = any && !dir.selected;
+        dir.mode = dir.selected ? QStringLiteral("bundle")
+            : ((dir.partial || anyManifest) ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+    }
+
+    void refreshDirs(int index)
+    {
+        const QString path = m_exportItems.at(index).path;
+        if (m_exportItems.at(index).isDir) {
+            for (int i = int(m_exportItems.size()) - 1; i > index; --i)
+                if (m_exportItems.at(i).isDir && exportsUnder(m_exportItems.at(i).path, path))
+                    recomputeDir(i);
+            recomputeDir(index);
+        }
+        for (int i = index - 1; i >= 0; --i)
+            if (m_exportItems.at(i).isDir && exportsUnder(path, m_exportItems.at(i).path))
+                recomputeDir(i);
+    }
+
+    void applyExportMode(int index, const QString &mode)
+    {
+        auto &root = m_exportItems[index];
+        if (root.isPatch || !root.isDir) {
+            setFileMode(root, mode);
+            refreshDirs(index);
+            return;
+        }
+        const QString base = root.path;
+        if (dirIsLeaf(m_exportItems, index)) {
+            root.selected = mode == QLatin1String("bundle");
+            root.partial = false;
+            root.mode = root.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+            refreshDirs(index);
+            return;
+        }
+        for (int i = index + 1; i < m_exportItems.size(); ++i) {
+            auto &e = m_exportItems[i];
+            if (!exportsUnder(e.path, base))
+                break;
+            if (e.isDir)
+                continue;
+            if (mode == QLatin1String("bundle")) {
+                // mods 减法：整目录随包只包含启用的 .jar；.disabled 与其他文件仍不导出。
+                if (exportModsArea(e.path) && !e.isMod) {
+                    e.selected = false;
+                    e.mode = QStringLiteral("exclude");
+                } else {
+                    setFileMode(e, mode);
+                }
+            } else if (mode == QLatin1String("manifest")) {
+                setFileMode(e, mode);
+            } else {
+                setFileMode(e, QStringLiteral("exclude"));
+            }
+        }
+        for (int i = index + 1; i < m_exportItems.size(); ++i) {
+            auto &e = m_exportItems[i];
+            if (!exportsUnder(e.path, base))
+                break;
+            if (!e.isDir || !dirIsLeaf(m_exportItems, i))
+                continue;
+            e.selected = mode == QLatin1String("bundle") && !exportModsArea(e.path);
+            e.partial = false;
+            e.mode = e.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+        }
+        refreshDirs(index);
+    }
     bool m_busy = false;
     QString m_status, m_error;
     double m_progress = -1;
@@ -629,6 +939,8 @@ FakePacks::Entry exportDir(const QString &path, bool selected)
     entry.title = path;
     entry.selected = selected;
     entry.isMod = false;
+    entry.isDir = true;
+    entry.mode = selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
     return entry;
 }
 
@@ -643,6 +955,63 @@ FakePacks::Entry exportMod(const QString &fileName, bool selected, const QString
     entry.platform = platform;
     entry.projectId = projectId;
     entry.versionId = versionId;
+    entry.mode = selected ? QStringLiteral("bundle") : QStringLiteral("manifest");
+    return entry;
+}
+
+// ---- 导出树测试数据（扁平先序）：depth 顶层 0；mode 为 bundle/manifest/exclude。 ----
+FakePacks::Entry treeDir(const QString &path, int depth, bool selected, bool partial = false)
+{
+    FakePacks::Entry entry;
+    entry.path = path;
+    entry.title = path.mid(path.lastIndexOf('/') + 1);
+    entry.depth = depth;
+    entry.isDir = true;
+    entry.selected = selected;
+    entry.partial = partial;
+    entry.mode = selected ? QStringLiteral("bundle")
+                          : (partial ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+    return entry;
+}
+
+FakePacks::Entry treeFile(const QString &path, int depth, bool selected)
+{
+    FakePacks::Entry entry;
+    entry.path = path;
+    entry.title = path.mid(path.lastIndexOf('/') + 1);
+    entry.depth = depth;
+    entry.selected = selected;
+    entry.mode = selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+    return entry;
+}
+
+FakePacks::Entry treeMod(const QString &path, int depth, const QString &mode,
+                         const QString &platform = {}, const QString &projectId = {},
+                         const QString &versionId = {})
+{
+    FakePacks::Entry entry;
+    entry.path = path;
+    entry.title = path.mid(path.lastIndexOf('/') + 1);
+    entry.depth = depth;
+    entry.isMod = true;
+    entry.selected = mode == QStringLiteral("bundle");
+    entry.mode = mode;
+    entry.platform = platform;
+    entry.projectId = projectId;
+    entry.versionId = versionId;
+    return entry;
+}
+
+// 补丁是独立顶部行：真实控制器给出 .lqj-patches/<hash>.jar 的 path 与纯文件名 title。
+FakePacks::Entry treePatch(const QString &title, const QString &hash, bool selected = false)
+{
+    FakePacks::Entry entry;
+    entry.path = QStringLiteral(".lqj-patches/") + hash + QStringLiteral(".jar");
+    entry.title = title;
+    entry.depth = 0;
+    entry.isPatch = true;
+    entry.selected = selected;
+    entry.mode = selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
     return entry;
 }
 
@@ -680,11 +1049,16 @@ class PackUiTests : public QObject {
 private slots:
     void importPreviewSelectionAndComplete();
     void importCancelFailureRepairRetry();
+    void importPreviewKeepsAuthorContentLiteral();
     void exportPrepareEditAndExport();
+    void exportKeepsAuthorDescriptionLiteral();
     void exportIdentifyGuardsCancelRetry();
     void exportKeepsManualIdsAcrossRefresh();
     void exportWindowsKeepOwnTasks();
     void exportWaitsForOtherTaskAndReload();
+    void exportTreeHierarchyTriStateAndFilter();
+    void exportModModesPatchesAndBatch();
+    void exportTreeCompactLayout();
     void compactSmallWindowLayouts();
 };
 
@@ -1106,6 +1480,67 @@ void PackUiTests::importCancelFailureRepairRetry()
     QCOMPARE(env.pane->property("importedInstanceId").toString(), QString("inst-99"));
 }
 
+// 作者提供的名称、作者描述与预览列表内容属于直通数据：即使文本恰好等于稳定键、包含 %1 或等号，
+// 也只按原样显示/传出，不能被语言表查找、QString::arg 参数扩展或「键=值」切分；同一界面上的
+// 固定文案仍由 zh_CN 底包渲染中文，证明语言表确实生效。
+void PackUiTests::importPreviewKeepsAuthorContentLiteral()
+{
+    PaneEnv env;
+    QVERIFY2(env.load(), "PackImportPane 未加载");
+    QTRY_VERIFY(enabledOf(env.root, "packInspectButton"));
+    // 选一个同界面确实会渲染的稳定键：按钮文案「开始导入」就是该键的 zh_CN 值。
+    const QString keyLike = QStringLiteral("pack.import.import.start");
+    const QString percentAndEquals = QStringLiteral("作者说明 %1 = 原样保留");
+    QTRY_COMPARE(textOf(env.root, "packImportButton"), QStringLiteral("开始导入"));
+    QObject::connect(env.pane, SIGNAL(suggested(QString,QString)), &env.fake, SLOT(noteSuggested(QString,QString)));
+
+    findDeep(env.root, "packSourceField")->setProperty("text", QStringLiteral("/tmp/literal-content.7z"));
+    QVERIFY(click(findDeep(env.root, "packInspectButton")));
+    QCOMPARE(env.fake.inspectCalls.size(), 1);
+    QVariantMap preview = adventurePreview();
+    preview.insert("name", keyLike);                                     // 名称等于稳定键
+    preview.insert("version", QStringLiteral("1.2.0=%1"));               // 版本含 = 与 %1
+    preview.insert("description", keyLike + QStringLiteral(" ") + percentAndEquals); // 描述含键、%1 与 =
+    preview.insert("warnings", QVariantList{keyLike, percentAndEquals});  // 警告项等于键、含 %1 与 =
+    env.fake.m_preview = preview;
+    auto localConfig = importEntry(QStringLiteral("mods/%1 = 原样.jar"), QString(), true, true, true, 1234);
+    auto titledConfig = importEntry(QStringLiteral("config/author.txt"), keyLike, true, true, true, 100);
+    auto remote = importEntry(QStringLiteral("mods/remote.jar"), QStringLiteral("远程 %1 = 原样"), true, true, false, 2048);
+    remote.platform = keyLike;
+    remote.projectId = QStringLiteral("proj%1");
+    remote.versionId = QStringLiteral("ver=1");
+    env.fake.m_entries = {localConfig, titledConfig, remote};
+    env.fake.reindex();
+    env.fake.finishInspect();
+
+    QTRY_VERIFY(visibleOf(env.root, "packPreviewCard"));
+    QCOMPARE(env.fake.suggestedName, keyLike); // 建议实例名也原样传出，不查表
+    QCOMPARE(textOf(env.root, "packPreviewName"), keyLike);
+    QCOMPARE(textOf(env.root, "packPreviewVersion"), QStringLiteral("版本 1.2.0=%1"));
+    QCOMPARE(textOf(env.root, "packPreviewDescription"), keyLike + QStringLiteral(" ") + percentAndEquals);
+    // 警告模板本身仍是中文；只有作者内容原样拼入，且不会被二次展开。
+    QCOMPARE(textOf(env.root, "packPreviewWarnings"),
+             QStringLiteral("注意：") + keyLike + QStringLiteral("；") + percentAndEquals);
+    QTRY_VERIFY(visibleOf(env.root, "packEntryList"));
+    QTRY_VERIFY(findDeep(env.root, "packEntryTitle-0") != nullptr);
+    // 标题缺省回退到包内路径；标题/平台/项目/版本即使等于键或含 %1、=，也原样显示。
+    QCOMPARE(textOf(env.root, "packEntryTitle-0"), QStringLiteral("mods/%1 = 原样.jar"));
+    QCOMPARE(textOf(env.root, "packEntryTitle-1"), keyLike);
+    QCOMPARE(textOf(env.root, "packEntryTitle-2"), QStringLiteral("远程 %1 = 原样"));
+    QCOMPARE(textOf(env.root, "packEntryState-0"), QStringLiteral("包内文件"));
+    QCOMPARE(textOf(env.root, "packEntryState-2"), QStringLiteral("远程下载"));
+    QCOMPARE(textOf(env.root, "packEntryDetail-2"),
+             QStringLiteral("平台 ") + keyLike + QStringLiteral(" · 项目 proj%1 · 版本 ver=1；导入时联网获取。"));
+    QVERIFY(textOf(env.root, "packEntriesHeader").contains(QStringLiteral("已选 3 / 3 项")));
+    QVERIFY(enabledOf(env.root, "packImportButton"));
+
+    // 作者描述本身恰好等于稳定键时也不查表：仍是键原文，而不是「开始导入」。
+    preview.insert("description", keyLike);
+    env.fake.m_preview = preview;
+    env.fake.finishInspect();
+    QTRY_COMPARE(textOf(env.root, "packPreviewDescription"), keyLike);
+}
+
 void PackUiTests::exportPrepareEditAndExport()
 {
     ExportEnv env;
@@ -1202,6 +1637,43 @@ void PackUiTests::exportPrepareEditAndExport()
     QTRY_VERIFY(!env.fake.busy());
     QVERIFY(!visibleOf(env.win.data(), "packExportCancelButton"));
     QVERIFY(enabledOf(env.win.data(), "packExportStartButton"));
+}
+
+// 作者描述（导出窗口回填的原始描述）同样是直通数据：编辑框与导出传参都保持原串，
+// 等号、%1 与稳定键原文不会被语言表查找或参数扩展。
+void PackUiTests::exportKeepsAuthorDescriptionLiteral()
+{
+    ExportEnv env;
+    QVERIFY2(env.create(), "PackExportWindow 未加载");
+    env.show();
+    QTRY_COMPARE(env.fake.prepareCalls.size(), 1);
+    // 选一个同窗口固定按钮会渲染的稳定键：「开始导出…」是该键的 zh_CN 值。
+    const QString keyLike = QStringLiteral("pack.export.export.start");
+    const QString authorDescription = QStringLiteral("pack.export.export.start %1 = 原作者描述");
+    QVariantMap info = exportInfoMap();
+    info.insert("name", keyLike);
+    info.insert("version", QStringLiteral("2.0.0=%1"));
+    info.insert("description", authorDescription);
+    env.fake.m_exportInfo = info;
+    env.fake.m_exportItems = {
+        exportDir("config", true),
+        exportMod("alpha.jar", true, "modrinth", "pA", "vA"),
+    };
+    env.fake.reindex();
+    env.fake.finishPrepare();
+    QTRY_VERIFY(visibleOf(env.win.data(), "packExportList"));
+    QTRY_COMPARE(textOf(env.win.data(), "packExportStartButton"), QStringLiteral("开始导出…"));
+    // 原描述与预填字段原样显示：不查表、不展开 %1、不按 = 切分。
+    QCOMPARE(findDeep(env.win.data(), "packExportNameField")->property("text").toString(), keyLike);
+    QCOMPARE(findDeep(env.win.data(), "packExportVersionField")->property("text").toString(), QStringLiteral("2.0.0=%1"));
+    QCOMPARE(findDeep(env.win.data(), "packExportDescription")->property("text").toString(), authorDescription);
+    QVERIFY(enabledOf(env.win.data(), "packExportStartButton"));
+    // 不改描述直接导出：传给控制器的仍是原串（内容等于键、含 %1 与 =）。
+    QVERIFY(invokeVariant(env.win.data(), "exportTo", QVariant(QStringLiteral("file:///tmp/literal.7z"))));
+    QTRY_COMPARE(env.fake.exportCalls, 1);
+    QCOMPARE(env.fake.lastExportName, keyLike);
+    QCOMPARE(env.fake.lastExportVersion, QStringLiteral("2.0.0=%1"));
+    QCOMPARE(env.fake.lastExportDescription, authorDescription);
 }
 
 void PackUiTests::exportIdentifyGuardsCancelRetry()
@@ -1624,6 +2096,412 @@ void PackUiTests::exportWaitsForOtherTaskAndReload()
     QTRY_VERIFY(findDeep(env.win.data(), "packExportCheck-1") != nullptr);
     QVERIFY(enabledOf(env.win.data(), "packExportStartButton"));
     QCOMPARE(textOf(env.win.data(), "packExportState-1"), QString("放入 data"));
+}
+
+// 导出树：扁平先序 + 层级缩进 + 可点击展开/折叠三角形 + 目录三态勾选 + 筛选不丢勾选。
+void PackUiTests::exportTreeHierarchyTriStateAndFilter()
+{
+    ExportEnv env;
+    QVERIFY2(env.create(), "PackExportWindow 未加载");
+    env.win->setProperty("width", 900);
+    env.win->setProperty("height", 2300);
+    env.show();
+    QTRY_COMPARE(env.fake.prepareCalls.size(), 1);
+    env.fake.m_exportInfo = exportInfoMap();
+    env.fake.m_exportItems = {
+        treePatch("patch-one.jar", QString(64, QLatin1Char('a'))),          // 0
+        treeDir("config", 0, true),                                          // 1
+        treeFile("config/options.txt", 1, true),                             // 2
+        treeDir("logs", 0, false),                                           // 3
+        treeFile("logs/latest.log", 1, false),                               // 4
+        treeDir("mods", 0, false, true),                                     // 5 半选
+        treeMod("mods/alpha.jar", 1, "manifest"),                            // 6 无来源
+        treeMod("mods/beta.jar", 1, "bundle"),                               // 7 随包
+        treeMod("mods/gamma.jar", 1, "manifest", "modrinth", "pG", "vG"),    // 8 仅写清单
+        treeFile("mods/legacy.jar.disabled", 1, false),                      // 9
+        treeDir("saves", 0, false),                                          // 10
+        treeDir("saves/world", 1, false),                                    // 11
+        treeFile("saves/world/level.dat", 2, false),                         // 12
+        treeDir("mods/disabled-only", 1, false),                             // 13 mods 下只有禁用文件
+        treeFile("mods/disabled-only/x.jar.disabled", 2, false),             // 14
+    };
+    env.fake.reindex();
+    env.fake.finishPrepare();
+    QTRY_VERIFY(visibleOf(env.win.data(), "packExportList"));
+    QTRY_VERIFY(findDeep(env.win.data(), "packExportCheck-12") != nullptr);
+    QTest::qWait(60);
+    QObject *win = env.win.data();
+
+    // 层级缩进：子项比父项向右缩进，层级越深越靠右（每级约 16px）。
+    const double xConfig = sceneXOf(win, "packExportCheck-1");
+    const double xOptions = sceneXOf(win, "packExportCheck-2");
+    const double xSaves = sceneXOf(win, "packExportCheck-10");
+    const double xWorld = sceneXOf(win, "packExportCheck-11");
+    const double xLevel = sceneXOf(win, "packExportCheck-12");
+    QVERIFY2(xConfig > 0 && xOptions > xConfig + 8,
+             qPrintable(QStringLiteral("config=%1 options=%2").arg(xConfig).arg(xOptions)));
+    QVERIFY2(xWorld > xSaves + 8, qPrintable(QStringLiteral("saves=%1 world=%2").arg(xSaves).arg(xWorld)));
+    QVERIFY2(xLevel > xWorld + 8, qPrintable(QStringLiteral("world=%1 level=%2").arg(xWorld).arg(xLevel)));
+
+    // 三角形只在有子项的行显示：目录显示、叶子不显示。
+    QVERIFY(visibleOf(win, "packExportExpand-1"));
+    QVERIFY(visibleOf(win, "packExportExpand-5"));
+    QVERIFY(visibleOf(win, "packExportExpand-10"));
+    QVERIFY(!visibleOf(win, "packExportExpand-2"));
+    QVERIFY(!visibleOf(win, "packExportExpand-0"));
+    QVERIFY(!visibleOf(win, "packExportExpand-12"));
+
+    // 三态显示：config 全选=Checked，logs/saves 未选=Unchecked，mods 半选=PartiallyChecked。
+    QCOMPARE(checkStateOf(win, "packExportCheck-1"), int(Qt::Checked));
+    QCOMPARE(checkStateOf(win, "packExportCheck-3"), int(Qt::Unchecked));
+    QCOMPARE(checkStateOf(win, "packExportCheck-5"), int(Qt::PartiallyChecked));
+    QCOMPARE(checkStateOf(win, "packExportCheck-10"), int(Qt::Unchecked));
+    QCOMPARE(textOf(win, "packExportState-5"), QString("部分选择"));
+    QCOMPARE(textOf(win, "packExportState-1"), QString("放入 data"));
+    QCOMPARE(textOf(win, "packExportState-3"), QString("不导出"));
+
+    // 实际点击「折叠」三角形：mods 子项隐藏，兄弟目录仍在；再点展开恢复。
+    QVERIFY(shownOf(win, "packExportRow-7"));
+    QVERIFY(click(findDeep(win, "packExportExpand-5")));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-7"));
+    QVERIFY(!shownOf(win, "packExportRow-9"));
+    QVERIFY(shownOf(win, "packExportRow-1"));
+    QVERIFY(shownOf(win, "packExportRow-2"));
+    QVERIFY(click(findDeep(win, "packExportExpand-5")));
+    QTRY_VERIFY(shownOf(win, "packExportRow-7"));
+
+    // 一键折叠/展开全部。
+    QVERIFY(click(findDeep(win, "packExportCollapseAllButton")));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-2"));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-7"));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-12"));
+    QVERIFY(shownOf(win, "packExportRow-1"));
+    QVERIFY(shownOf(win, "packExportRow-5"));
+    QVERIFY(shownOf(win, "packExportRow-10"));
+    QVERIFY(click(findDeep(win, "packExportExpandAllButton")));
+    QTRY_VERIFY(shownOf(win, "packExportRow-2"));
+    QTRY_VERIFY(shownOf(win, "packExportRow-12"));
+
+    // 初始：alpha 无来源 → 导出被守卫拦截；未知半选目录的状态。
+    QVERIFY(!enabledOf(win, "packExportStartButton"));
+    QVERIFY(textOf(win, "packExportHint").contains(QStringLiteral("1 个模组未放入 data 且来源 ID 不完整")));
+
+    // 实际点击半选目录：mods 由「部分选择」→「全部随包」，子 JAR 随包；无来源模组随包无需 ID。
+    QVERIFY(click(findDeep(win, "packExportCheck-5")));
+    QTRY_COMPARE(env.fake.lastSelectExportIndex, 5);
+    QCOMPARE(env.fake.lastSelectExportEnabled, true);
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-5"), int(Qt::Checked));
+    QTRY_COMPARE(textOf(win, "packExportState-5"), QString("放入 data"));
+    QTRY_COMPARE(textOf(win, "packExportState-6"), QString("放入 data"));
+    QTRY_COMPARE(textOf(win, "packExportState-7"), QString("放入 data"));
+    QTRY_COMPARE(textOf(win, "packExportState-9"), QString("不导出"));   // mods 减法：.disabled 不被整目录勾选带入
+    QVERIFY(!env.fake.m_exportItems.at(9).selected);
+    QVERIFY(enabledOf(win, "packExportStartButton"));
+    QVERIFY(env.fake.m_exportItems.at(6).selected);
+    QCOMPARE(env.fake.m_exportItems.at(6).mode, QString("bundle"));
+
+    // 再点一次（Checked → Unchecked）：JAR 恢复仅写清单（无来源的 alpha 变回 ID 不完整），.disabled 排除。
+    QVERIFY(click(findDeep(win, "packExportCheck-5")));
+    QTRY_COMPARE(env.fake.lastSelectExportEnabled, false);
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-5"), int(Qt::Unchecked));
+    QTRY_COMPARE(textOf(win, "packExportState-5"), QString("不导出"));
+    QTRY_COMPARE(textOf(win, "packExportState-6"), QString("ID 不完整"));
+    QTRY_COMPARE(textOf(win, "packExportState-7"), QString("ID 不完整"));
+    QTRY_COMPARE(textOf(win, "packExportState-8"), QString("写入 mods.txt"));
+    QTRY_COMPARE(textOf(win, "packExportState-9"), QString("不导出"));
+    QTRY_COMPARE(textOf(win, "packExportState-5"), QString("不导出"));
+    QVERIFY(!enabledOf(win, "packExportStartButton"));
+    QVERIFY(textOf(win, "packExportHint").contains(QStringLiteral("2 个模组未放入 data 且来源 ID 不完整")));
+
+    // 精准勾选单个模组：只 beta 随包后，父目录 mods 重新汇总为半选（部分选择）。
+    QVERIFY(click(findDeep(win, "packExportCheck-7")));
+    QTRY_COMPARE(textOf(win, "packExportState-7"), QString("放入 data"));
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-5"), int(Qt::PartiallyChecked));
+    QTRY_COMPARE(textOf(win, "packExportState-5"), QString("部分选择"));
+    QTRY_COMPARE(textOf(win, "packExportState-6"), QString("ID 不完整"));
+    QTRY_COMPARE(textOf(win, "packExportState-8"), QString("写入 mods.txt"));
+
+    // 目录未选→全选（saves 展开下）：三态由 Unchecked 到 Checked；再点回 Unchecked。
+    QVERIFY(click(findDeep(win, "packExportCheck-10")));
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-10"), int(Qt::Checked));
+    QTRY_COMPARE(textOf(win, "packExportState-12"), QString("放入 data"));
+    QVERIFY(visibleOf(win, "packExportExpand-11"));
+    QVERIFY(click(findDeep(win, "packExportCheck-10")));
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-10"), int(Qt::Unchecked));
+    QTRY_COMPARE(textOf(win, "packExportState-12"), QString("不导出"));
+
+    // 筛选：按相对路径/名称匹配（大小写不敏感），保留祖先目录作层级上下文；只改显示，不改勾选。
+    QObject *filter = findDeep(win, "packExportFilterField");
+    QVERIFY(filter);
+    filter->setProperty("text", QStringLiteral("gamma"));
+    QTRY_VERIFY(shownOf(win, "packExportRow-8"));
+    QVERIFY(shownOf(win, "packExportRow-5"));      // 祖先目录保留
+    QVERIFY(!shownOf(win, "packExportRow-7"));     // 未命中的兄弟隐藏
+    QVERIFY(!shownOf(win, "packExportRow-1"));
+    QVERIFY(!shownOf(win, "packExportRow-0"));
+    QVERIFY(!shownOf(win, "packExportRow-12"));
+    filter->setProperty("text", QStringLiteral("GAMMA"));   // 大小写不敏感
+    QTRY_VERIFY(shownOf(win, "packExportRow-8"));
+    filter->setProperty("text", QStringLiteral("world/level"));
+    QTRY_VERIFY(shownOf(win, "packExportRow-12"));
+    QVERIFY(shownOf(win, "packExportRow-11"));
+    QVERIFY(shownOf(win, "packExportRow-10"));
+    QVERIFY(!shownOf(win, "packExportRow-5"));
+    filter->setProperty("text", QString());
+    QTRY_VERIFY(shownOf(win, "packExportRow-1"));
+    QVERIFY(shownOf(win, "packExportRow-7"));      // beta 仍为随包（筛选未改勾选）
+    QCOMPARE(textOf(win, "packExportState-7"), QString("放入 data"));
+    QCOMPARE(checkStateOf(win, "packExportCheck-5"), int(Qt::PartiallyChecked));
+
+    // 折叠 mods 后筛选仍显示命中子项；清空筛选恢复折叠（子项再次隐藏），再展开恢复。
+    QVERIFY(click(findDeep(win, "packExportExpand-5")));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-8"));
+    filter->setProperty("text", QStringLiteral("gamma"));
+    QTRY_VERIFY(shownOf(win, "packExportRow-8"));
+    filter->setProperty("text", QString());
+    QTRY_VERIFY(!shownOf(win, "packExportRow-8"));
+    QVERIFY(shownOf(win, "packExportRow-5"));
+    QVERIFY(click(findDeep(win, "packExportExpand-5")));
+    QTRY_VERIFY(shownOf(win, "packExportRow-8"));
+
+    // mods 子树里只有 .disabled 的目录：点击不会把禁用文件带入，三态保持未选（不被本地点击状态骗到）。
+    QVERIFY(shownOf(win, "packExportRow-13"));
+    QVERIFY(shownOf(win, "packExportRow-14"));
+    QCOMPARE(checkStateOf(win, "packExportCheck-13"), int(Qt::Unchecked));
+    QVERIFY(click(findDeep(win, "packExportCheck-13")));
+    QTest::qWait(40);
+    QCOMPARE(checkStateOf(win, "packExportCheck-13"), int(Qt::Unchecked));
+    QCOMPARE(textOf(win, "packExportState-13"), QString("不导出"));
+    QCOMPARE(textOf(win, "packExportState-14"), QString("不导出"));
+}
+
+// 模组显式状态（随包 / 仅写清单 / 排除）、无来源模组随包无需 ID、补丁分发确认与批量选择。
+void PackUiTests::exportModModesPatchesAndBatch()
+{
+    ExportEnv env;
+    QVERIFY2(env.create(), "PackExportWindow 未加载");
+    env.win->setProperty("width", 900);
+    env.win->setProperty("height", 1600);
+    env.show();
+    QTRY_COMPARE(env.fake.prepareCalls.size(), 1);
+    env.fake.m_exportInfo = exportInfoMap();
+    env.fake.m_exportItems = {
+        treePatch("patch-one.jar", QString(64, QLatin1Char('b'))),         // 0 补丁，默认不选
+        treeDir("config", 0, true),                                         // 1
+        treeFile("config/options.txt", 1, true),                            // 2
+        treeDir("mods", 0, false),                                          // 3
+        treeMod("mods/alpha.jar", 1, "manifest"),                           // 4 无来源
+        treeMod("mods/beta.jar", 1, "manifest", "modrinth", "pB", "vB"),    // 5 仅写清单
+    };
+    env.fake.reindex();
+    env.fake.finishPrepare();
+    QTRY_VERIFY(visibleOf(env.win.data(), "packExportList"));
+    QTRY_VERIFY(findDeep(env.win.data(), "packExportMode-4") != nullptr);
+    QTest::qWait(60);
+    QObject *win = env.win.data();
+
+    // 补丁：默认不选、独立行；有分发权确认说明；不显示内部 .lqj-patches 路径；不阻塞导出。
+    QCOMPARE(textOf(win, "packExportState-0"), QString("不导出"));
+    QVERIFY(!findDeep(win, "packExportCheck-0")->property("checked").toBool());
+    QCOMPARE(textOf(win, "packExportTitle-0"), QString("patch-one.jar"));
+    QVERIFY(shownOf(win, "packExportPatchNote-0"));
+    QVERIFY(textOf(win, "packExportPatchNote-0").contains(QStringLiteral("补丁默认不选")));
+    QVERIFY(textOf(win, "packExportPatchNote-0").contains(QStringLiteral("确认有权分发")));
+    QVERIFY(textOf(win, "packExportPatchNote-0").contains(QStringLiteral("OptiFine")));
+    QVERIFY(!shownOf(win, "packExportPath-0"));
+    QVERIFY(!shownOf(win, "packExportItemHint-0"));
+    QVERIFY(!enabledOf(win, "packExportStartButton"));
+    QVERIFY(textOf(win, "packExportHint").contains(QStringLiteral("1 个模组未放入 data 且来源 ID 不完整")));
+    QVERIFY(!textOf(win, "packExportHint").contains(QStringLiteral("补丁")));
+
+    // 相对路径与「不重复写入清单」语义：模组显示所在相对路径；仅写清单提示不放入 data。
+    QVERIFY(shownOf(win, "packExportPath-4"));
+    QCOMPARE(textOf(win, "packExportPath-4"), QString("mods/alpha.jar"));
+    QCOMPARE(textOf(win, "packExportPath-5"), QString("mods/beta.jar"));
+    QVERIFY(textOf(win, "packExportItemHint-4").contains(QStringLiteral("仅写清单但来源 ID 不完整")));
+    QVERIFY(textOf(win, "packExportItemHint-5").contains(QStringLiteral("仅写清单")));
+    QVERIFY(textOf(win, "packExportItemHint-5").contains(QStringLiteral("不放入 data")));
+
+    // 补丁实际勾选「确认可分发」：随包并显示已确认说明；取消勾选恢复。
+    QVERIFY(click(findDeep(win, "packExportCheck-0")));
+    QTRY_COMPARE(env.fake.lastSelectExportIndex, 0);
+    QCOMPARE(env.fake.lastSelectExportEnabled, true);
+    QTRY_COMPARE(textOf(win, "packExportState-0"), QString("放入 data"));
+    QTRY_VERIFY(textOf(win, "packExportPatchNote-0").contains(QStringLiteral("已确认可分发")));
+    QVERIFY(env.fake.m_exportItems.at(0).selected);
+    QVERIFY(click(findDeep(win, "packExportCheck-0")));
+    QTRY_COMPARE(textOf(win, "packExportState-0"), QString("不导出"));
+    QTRY_VERIFY(textOf(win, "packExportPatchNote-0").contains(QStringLiteral("补丁默认不选")));
+
+    // 模组显式状态：alpha 初始「仅写清单」→ 随包（无需来源 ID，ID 输入框隐藏）→ 排除（无需 ID）→ 仅写清单。
+    QObject *modeAlpha = findDeep(win, "packExportMode-4");
+    QVERIFY(modeAlpha);
+    QCOMPARE(modeAlpha->property("currentIndex").toInt(), 1);
+    QVERIFY(shownOf(win, "packExportProject-4"));
+    QVERIFY(activateCombo(modeAlpha, 0));  // 随包
+    QTRY_COMPARE(env.fake.setExportModeCalls, 1);
+    QCOMPARE(env.fake.lastSetExportModeIndex, 4);
+    QCOMPARE(env.fake.lastSetExportModeMode, QString("bundle"));
+    QTRY_COMPARE(textOf(win, "packExportState-4"), QString("放入 data"));
+    QTRY_VERIFY(!shownOf(win, "packExportProject-4"));
+    QVERIFY(!shownOf(win, "packExportPlatform-4"));
+    QVERIFY(enabledOf(win, "packExportStartButton"));   // 无来源模组随包后无需 ID
+    QVERIFY(env.fake.m_exportItems.at(4).selected);
+    QVERIFY(textOf(win, "packExportItemHint-4").contains(QStringLiteral("不写入 mods.txt")));
+    QVERIFY(textOf(win, "packExportItemHint-4").contains(QStringLiteral("不写入 mods.txt")));
+    QVERIFY(textOf(win, "packExportItemHint-4").contains(QStringLiteral("不会重复写入清单")));
+
+    QVERIFY(activateCombo(modeAlpha, 2));  // 排除
+    QTRY_COMPARE(env.fake.setExportModeCalls, 2);
+    QCOMPARE(env.fake.lastSetExportModeMode, QString("exclude"));
+    QTRY_COMPARE(textOf(win, "packExportState-4"), QString("不导出"));
+    QVERIFY(enabledOf(win, "packExportStartButton"));   // 显式排除后无需 ID，也不阻止导出
+    QVERIFY(!env.fake.m_exportItems.at(4).selected);
+    QVERIFY(textOf(win, "packExportHint").contains(QStringLiteral("不导出：1 项")));
+    QVERIFY(!textOf(win, "packExportHint").contains(QStringLiteral("ID 不完整")));
+
+    QVERIFY(activateCombo(modeAlpha, 1));  // 仅写清单
+    QTRY_COMPARE(env.fake.setExportModeCalls, 3);
+    QCOMPARE(env.fake.lastSetExportModeMode, QString("manifest"));
+    QTRY_COMPARE(textOf(win, "packExportState-4"), QString("ID 不完整"));
+    QVERIFY(!enabledOf(win, "packExportStartButton"));
+    QVERIFY(shownOf(win, "packExportProject-4"));
+
+    // 切换状态不丢手填 ID：仅写清单下输入项目草稿，切到随包再切回，草稿与输入框都还在；提交后转为写入 mods.txt。
+    auto *window = qobject_cast<QWindow *>(env.win.data());
+    QVERIFY(window);
+    QQuickItem *project4 = qobject_cast<QQuickItem *>(findDeep(win, "packExportProject-4"));
+    QQuickItem *version4 = qobject_cast<QQuickItem *>(findDeep(win, "packExportVersion-4"));
+    QVERIFY(project4 && version4);
+    project4->forceActiveFocus();
+    QTest::qWait(30);
+    typeText(window, QStringLiteral("pAlpha"));
+    QTRY_COMPARE(project4->property("text").toString(), QString("pAlpha"));
+    // 折叠/展开与筛选只改显示、不重建委托：未提交草稿在多选刷新前一直保留。
+    QVERIFY(click(findDeep(win, "packExportExpand-3")));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-4"));
+    QCOMPARE(project4->property("text").toString(), QString("pAlpha"));
+    QVERIFY(click(findDeep(win, "packExportExpand-3")));
+    QTRY_VERIFY(shownOf(win, "packExportRow-4"));
+    QCOMPARE(project4->property("text").toString(), QString("pAlpha"));
+    QObject *filterField = findDeep(win, "packExportFilterField");
+    QVERIFY(filterField);
+    filterField->setProperty("text", QStringLiteral("alpha"));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-5"));
+    QVERIFY(shownOf(win, "packExportRow-3"));
+    filterField->setProperty("text", QString());
+    QTRY_VERIFY(shownOf(win, "packExportRow-5"));
+    QCOMPARE(project4->property("text").toString(), QString("pAlpha"));
+    QVERIFY(activateCombo(modeAlpha, 0));
+    QTRY_VERIFY(!shownOf(win, "packExportProject-4"));
+    QVERIFY(activateCombo(modeAlpha, 1));
+    QTRY_VERIFY(shownOf(win, "packExportProject-4"));
+    QVERIFY2(findDeep(win, "packExportProject-4") == project4, "切换模组状态后 ID 行被重建");
+    QCOMPARE(project4->property("text").toString(), QString("pAlpha"));
+    findDeep(win, "packExportPlatform-4")->setProperty("currentIndex", 1); // modrinth
+    version4->forceActiveFocus();
+    QTest::qWait(40);
+    typeText(window, QStringLiteral("vAlpha"));
+    QTRY_COMPARE(version4->property("text").toString(), QString("vAlpha"));
+    QVERIFY(QMetaObject::invokeMethod(version4, "editingFinished"));
+    QTRY_COMPARE(textOf(win, "packExportState-4"), QString("写入 mods.txt"));
+    QVERIFY(!env.fake.modIdCalls.isEmpty());
+    QCOMPARE(env.fake.modIdCalls.last().index, 4);
+    QCOMPARE(env.fake.modIdCalls.last().platform, QString("modrinth"));
+    QCOMPARE(env.fake.modIdCalls.last().projectId, QString("pAlpha"));
+    QCOMPARE(env.fake.modIdCalls.last().versionId, QString("vAlpha"));
+    QVERIFY(enabledOf(win, "packExportStartButton"));
+    QVERIFY(textOf(win, "packExportHint").contains(QStringLiteral("写入 mods.txt：2 个远程模组")));
+
+    // 批量：全选走 selectAllExport(true)，不自动打包补丁；mods 目录整体随包。
+    QVERIFY(click(findDeep(win, "packExportSelectAllButton")));
+    QTRY_COMPARE(env.fake.selectAllExportCalls, 1);
+    QCOMPARE(env.fake.lastSelectAllEnabled, true);
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-3"), int(Qt::Checked));
+    QTRY_COMPARE(textOf(win, "packExportState-4"), QString("放入 data"));
+    QTRY_COMPARE(textOf(win, "packExportState-5"), QString("放入 data"));
+    QTRY_COMPARE(textOf(win, "packExportState-0"), QString("不导出"));   // 补丁不被全选自动打包
+    QVERIFY(!env.fake.m_exportItems.at(0).selected);
+    QVERIFY(textOf(win, "packExportPatchNote-0").contains(QStringLiteral("补丁默认不选")));
+    QVERIFY(enabledOf(win, "packExportStartButton"));
+
+    // 全不选走 selectAllExport(false)：JAR 回到仅写清单（保留来源 ID）、普通文件排除；已确认的补丁也被清空。
+    QVERIFY(click(findDeep(win, "packExportCheck-0")));   // 先手动确认补丁
+    QTRY_COMPARE(textOf(win, "packExportState-0"), QString("放入 data"));
+    QVERIFY(click(findDeep(win, "packExportSelectNoneButton")));
+    QTRY_COMPARE(env.fake.selectAllExportCalls, 2);
+    QCOMPARE(env.fake.lastSelectAllEnabled, false);
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-3"), int(Qt::Unchecked));
+    QTRY_COMPARE(textOf(win, "packExportState-4"), QString("写入 mods.txt"));
+    QTRY_COMPARE(textOf(win, "packExportState-5"), QString("写入 mods.txt"));
+    QTRY_COMPARE(textOf(win, "packExportState-0"), QString("不导出"));
+    QVERIFY(!env.fake.m_exportItems.at(0).selected);
+    QVERIFY(!env.fake.m_exportItems.at(4).selected);
+    QCOMPARE(env.fake.m_exportItems.at(4).mode, QString("manifest"));
+    QVERIFY(textOf(win, "packExportHint").contains(QStringLiteral("不导出：1 项")));
+    QVERIFY(enabledOf(win, "packExportStartButton"));
+}
+
+// 小屏（560×520）+ 树形三态与折叠：列表可滚动、筛选与底栏留在窗内；紧凑模式隐藏描述输入。
+void PackUiTests::exportTreeCompactLayout()
+{
+    ExportEnv env;
+    QVERIFY2(env.create(), "PackExportWindow 未加载");
+    env.win->setProperty("width", 560);
+    env.win->setProperty("height", 520);
+    env.show();
+    QTRY_COMPARE(env.fake.prepareCalls.size(), 1);
+    env.fake.m_exportInfo = exportInfoMap();
+    env.fake.m_exportItems = {
+        treeDir("mods", 0, false, true),
+        treeMod("mods/alpha.jar", 1, "manifest"),
+        treeMod("mods/beta.jar", 1, "bundle"),
+    };
+    env.fake.reindex();
+    env.fake.finishPrepare();
+    QTRY_VERIFY(visibleOf(env.win.data(), "packExportList"));
+    QTRY_VERIFY(findDeep(env.win.data(), "packExportCheck-0") != nullptr);
+    QTest::qWait(100);
+    QObject *win = env.win.data();
+    const auto bottomOf = [&](const char *name) {
+        auto *item = qobject_cast<QQuickItem *>(findDeep(win, name));
+        return item ? item->mapToScene(QPointF(0, item->height())).y() : -1.0;
+    };
+    const double startBottom = bottomOf("packExportStartButton");
+    QVERIFY2(startBottom > 0 && startBottom <= 520.5,
+             qPrintable(QStringLiteral("导出按钮底部 %1 超出 520").arg(startBottom)));
+    QVERIFY(bottomOf("packExportReloadButton") > 0 && bottomOf("packExportReloadButton") <= 520.5);
+    QVERIFY(bottomOf("packExportFilterField") > 0 && bottomOf("packExportFilterField") <= 520.5);
+    const double listBottom = bottomOf("packExportList");
+    QVERIFY2(listBottom > 0 && listBottom <= 520.5,
+             qPrintable(QStringLiteral("导出列表底部 %1 超出 520").arg(listBottom)));
+    QVERIFY(shownOf(win, "packExportStaticHint"));
+    QVERIFY(shownOf(win, "packExportHint"));
+    QVERIFY(shownOf(win, "packExportFilterField"));
+    QVERIFY(!shownOf(win, "packExportDescription"));   // 紧凑模式隐藏描述输入，为列表与底栏让出空间
+
+    // 小屏下三态（半选）与展开/折叠仍可实际点击。
+    QCOMPARE(checkStateOf(win, "packExportCheck-0"), int(Qt::PartiallyChecked));
+    QCOMPARE(textOf(win, "packExportState-0"), QString("部分选择"));
+    QVERIFY(shownOf(win, "packExportExpand-0"));
+    QVERIFY(shownOf(win, "packExportRow-1"));
+    QVERIFY(click(findDeep(win, "packExportExpand-0")));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-1"));
+    QVERIFY(shownOf(win, "packExportRow-0"));
+    QVERIFY(click(findDeep(win, "packExportExpand-0")));
+    QTRY_VERIFY(shownOf(win, "packExportRow-1"));
+    QObject *filter = findDeep(win, "packExportFilterField");
+    QVERIFY(filter);
+    filter->setProperty("text", QStringLiteral("beta"));
+    QTRY_VERIFY(!shownOf(win, "packExportRow-1"));
+    QVERIFY(shownOf(win, "packExportRow-0"));
+    filter->setProperty("text", QString());
+    QTRY_VERIFY(shownOf(win, "packExportRow-1"));
+    QVERIFY(click(findDeep(win, "packExportCheck-0")));
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-0"), int(Qt::Checked));
+    QVERIFY(click(findDeep(win, "packExportCheck-0")));
+    QTRY_COMPARE(checkStateOf(win, "packExportCheck-0"), int(Qt::Unchecked));
+    QVERIFY(!enabledOf(win, "packExportStartButton"));  // alpha/beta 回到仅写清单且无来源 ID
 }
 
 } // namespace

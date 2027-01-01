@@ -1,10 +1,17 @@
+#include "i18n.h"
 #include "versionlistmodel.h"
 #include "versiontypes.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTest>
+
+#include <cstdio>
 
 namespace {
 
@@ -517,6 +524,87 @@ private slots:
         QVERIFY(model.typeFilter().isEmpty());
     }
 
+    void languageSwitchRetranslatesLoadedModelPreservingState()
+    {
+        // 隔离测试：临时 HOME/XDG 由 main 提供；语言切换只走内存中的已加载模型。
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        struct RestoreLanguage {
+            ~RestoreLanguage()
+            {
+                QString ignored;
+                i18n::selectLanguage(QStringLiteral("zh_CN"), &ignored);
+            }
+        } restoreLanguage;
+
+        VersionListModel model;
+        model.setVersions(sampleVersions(), QStringLiteral("1.20.6"), QStringLiteral("24w14a"));
+        // 玩家折叠记忆：默认正式版展开；这里再展开快照版。
+        model.toggleSection(QStringLiteral("snapshot"));
+        QVERIFY(model.expandedPartitions().contains(QStringLiteral("snapshot")));
+        QSignalSpy changedSpy(&model, &VersionListModel::changed);
+
+        // 中文搜索词在切换后保留，已加载清单不重新取数。
+        model.setSearch(QStringLiteral("快照"));
+        QCOMPARE(model.search(), QString(QStringLiteral("快照")));
+        QCOMPARE(visibleIds(model), QStringList({QStringLiteral("1.20-pre1"),
+                                                 QStringLiteral("1.20-rc1"),
+                                                 QStringLiteral("24w14a")}));
+        // 搜索只命中快照版，行首是快照版分区头。
+        QCOMPARE(model.data(model.index(0), VersionListModel::PartitionLabelRole).toString(),
+                 QString(QStringLiteral("快照版")));
+
+        // 搜索期间的临时折叠只影响本次搜索，语言切换后仍保留。
+        model.toggleSection(QStringLiteral("snapshot"));
+        QCOMPARE(visibleIds(model), QStringList{});
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(changedSpy.count() >= 1, "语言切换后版本模型应发出只读刷新信号");
+        QCOMPARE(model.search(), QString(QStringLiteral("快照")));
+        QCOMPARE(visibleIds(model), QStringList{});  // 临时折叠仍生效
+        int snapshotHeader = -1;
+        for (int row = 0; row < model.rowCount(); ++row) {
+            if (rowType(model, row) == QStringLiteral("header")
+                && model.data(model.index(row), VersionListModel::PartitionRole).toString()
+                       == QStringLiteral("snapshot"))
+                snapshotHeader = row;
+        }
+        QVERIFY(snapshotHeader >= 0);
+        QCOMPARE(model.data(model.index(snapshotHeader), VersionListModel::PartitionLabelRole)
+                     .toString(),
+                 QStringLiteral("Snapshot version"));
+        QCOMPARE(model.data(model.index(snapshotHeader), VersionListModel::ExpandedRole).toBool(),
+                 false);
+
+        // 英文类型词与英文行内标签按当前语言匹配。
+        model.setSearch(QStringLiteral("candidate"));
+        QCOMPARE(visibleIds(model), QStringList{QStringLiteral("1.20-rc1")});
+        QCOMPARE(model.data(model.index(1), VersionListModel::TagRole).toString(),
+                 QStringLiteral("Candidate"));
+
+        // 清空搜索后恢复用户折叠记忆；标签随当前语言显示。
+        model.setSearch(QString());
+        QVERIFY(!model.searchActive());
+        QCOMPARE(model.expandedPartitions(),
+                 QStringList({QStringLiteral("release"), QStringLiteral("snapshot")}));
+        QCOMPARE(model.data(model.index(0), VersionListModel::PartitionLabelRole).toString(),
+                 QStringLiteral("Release"));
+        QCOMPARE(model.data(model.index(0), VersionListModel::PartitionRole).toString(),
+                 QStringLiteral("release"));
+
+        // 类型过滤键是稳定值：切换语言不改变过滤，也不重新取清单。
+        model.setTypeFilter({QStringLiteral("snapshot")});
+        QCOMPARE(model.typeFilter(), QStringList{QStringLiteral("snapshot")});
+        QCOMPARE(model.visibleVersionCount(), 3);
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(model.typeFilter(), QStringList{QStringLiteral("snapshot")});
+        QCOMPARE(model.visibleVersionCount(), 3);
+        QCOMPARE(model.data(model.index(0), VersionListModel::PartitionLabelRole).toString(),
+                 QString(QStringLiteral("快照版")));
+        QCOMPARE(model.data(model.index(1), VersionListModel::TagRole).toString(),
+                 QString(QStringLiteral("预发布")));
+    }
+
     void setCatalogUsesManifestLatestAndClearResets()
     {
         Catalog catalog;
@@ -542,6 +630,40 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestVersionModel)
+int main(int argc, char **argv)
+{
+    // 隔离：临时 HOME/XDG 与固定语言，避免读写真实用户数据或依赖宿主区域设置。
+    qputenv("LC_ALL", "zh_CN.UTF-8");
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir home;
+    if (!home.isValid()) {
+        fprintf(stderr, "tst_versionmodel: 无法创建临时 HOME\n");
+        return 2;
+    }
+    const QString homePath = home.path();
+    if (!QDir().mkpath(homePath + QStringLiteral("/share"))
+        || !QDir().mkpath(homePath + QStringLiteral("/config"))
+        || !QDir().mkpath(homePath + QStringLiteral("/cache"))
+        || !QDir().mkpath(homePath + QStringLiteral("/state"))) {
+        fprintf(stderr, "tst_versionmodel: 无法初始化临时 XDG 目录\n");
+        return 2;
+    }
+    qputenv("HOME", homePath.toUtf8());
+    qputenv("XDG_DATA_HOME", (homePath + QStringLiteral("/share")).toUtf8());
+    qputenv("XDG_CONFIG_HOME", (homePath + QStringLiteral("/config")).toUtf8());
+    qputenv("XDG_CACHE_HOME", (homePath + QStringLiteral("/cache")).toUtf8());
+    qputenv("XDG_STATE_HOME", (homePath + QStringLiteral("/state")).toUtf8());
+
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(
+        QStringLiteral("tst_versionmodel_%1").arg(QCoreApplication::applicationPid()));
+
+    TestVersionModel tests;
+    const int rc = QTest::qExec(&tests, argc, argv);
+
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (!appData.isEmpty()) QDir(appData).removeRecursively();
+    return rc;
+}
 
 #include "tst_versionmodel.moc"

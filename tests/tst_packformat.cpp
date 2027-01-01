@@ -71,6 +71,9 @@ private slots:
     void lqjRoundTripThroughArchive();
     void lqjWrapperAndModsPriority();
     void lqjRejectsUnsafeAndMalformed();
+    void lqjComponentPlanRoundTrip();
+    void lqjBundledPatchAndReservedArea();
+    void lqjRejectsInvalidComponents();
     void multiMcPrism();
     void multiMcVariantsAndErrors();
     void hmclFormats();
@@ -2269,5 +2272,319 @@ void PackFormatTest::modLineRejectsInvalidRecords()
     }
 }
 
+void PackFormatTest::lqjComponentPlanRoundTrip()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString h = QString(64, QLatin1Char('a'));
+    const QString r = QString(64, QLatin1Char('b'));
+    const QString plan = QStringLiteral("{\"schema\":1,\"lwjgl\":\"3.3.3\",\"optiFine\":\"HD_U_I6\",\"patches\":[{\"hash\":\"%1\",\"name\":\"missing.jar\",\"enabled\":true,\"bundled\":false}],\"replacement\":{\"hash\":\"%2\",\"name\":\"replacement.jar\",\"enabled\":true}}").arg(h, r);
+    auto gameWith = [](const QString &p) {
+        return QByteArray("minecraft=1.20.1\nloader=fabric\nloaderVersion=0.15.0\ncomponents=") + p.toUtf8() + "\n";
+    };
+    const QString root = temp.filePath("pack");
+    QVERIFY(makeLqj(root, gameWith(plan)));
+    QVERIFY(put(root + "/data/config/a.toml", "toml"));
+    Manifest manifest;
+    QString error;
+    QVERIFY2(parse(root, &manifest, &error), qPrintable(error));
+    QCOMPARE(manifest.componentPlan, plan);
+    QCOMPARE(manifest.minecraft, QStringLiteral("1.20.1"));
+    QCOMPARE(manifest.loader, QStringLiteral("fabric"));
+    QCOMPARE(manifest.loaderVersion, QStringLiteral("0.15.0"));
+    QCOMPARE(manifest.files.size(), 1);
+    QVERIFY(manifest.files.first().componentKind.isEmpty());
+
+    // 带空格的非紧凑声明按固定顺序规范化为紧凑单行。
+    const QString spacedRoot = temp.filePath("spaced");
+    QVERIFY(makeLqj(spacedRoot, gameWith(QStringLiteral("{\"schema\": 1, \"lwjgl\": \"3.3.3\"}"))));
+    Manifest spaced;
+    QVERIFY2(parse(spacedRoot, &spaced, &error), qPrintable(error));
+    QCOMPARE(spaced.componentPlan, QStringLiteral("{\"schema\":1,\"lwjgl\":\"3.3.3\"}"));
+
+    // 空 components= 等同未声明；旧包没有这一行。
+    const QString emptyRoot = temp.filePath("empty-components");
+    QVERIFY(makeLqj(emptyRoot, QByteArray("minecraft=1.20.1\nloader=none\nloaderVersion=\ncomponents=\n")));
+    Manifest emptyPlan;
+    QVERIFY2(parse(emptyRoot, &emptyPlan, &error), qPrintable(error));
+    QVERIFY(emptyPlan.componentPlan.isEmpty());
+    const QString legacyRoot = temp.filePath("legacy");
+    QVERIFY(makeLqj(legacyRoot));
+    Manifest legacy;
+    QVERIFY2(parse(legacyRoot, &legacy, &error), qPrintable(error));
+    QVERIFY(legacy.componentPlan.isEmpty());
+
+    // 合法配置、资源与独立模组：config/optifine、resourcepacks/<包>/optifine 与普通模组都能
+    // 随包并导入（旧包没有 components= 也照常读取），不能被当成 OptiFine 二进制或原版核心。
+    const QString optiRoot = temp.filePath("optifine-config");
+    QVERIFY(makeLqj(optiRoot));
+    QVERIFY(put(optiRoot + "/data/config/optifine/options.txt", "of-options"));
+    QVERIFY(put(optiRoot + "/data/config/optifine/shaders.properties", "shaders"));
+    QVERIFY(put(optiRoot + "/data/resourcepacks/MyPack/optifine/sky/world0.png", "png"));
+    QVERIFY(put(optiRoot + "/data/mods/example.jar", "mod-bytes"));
+    Manifest opti;
+    QVERIFY2(parse(optiRoot, &opti, &error), qPrintable(error));
+    QCOMPARE(pathList(opti).join(QStringLiteral("|")),
+             QStringLiteral("config/optifine/options.txt|config/optifine/shaders.properties|mods/example.jar|resourcepacks/MyPack/optifine/sky/world0.png"));
+
+    // 包装目录与导出回环：声明只随 game.txt 保存，不新增根说明文件。
+    const QString wrapped = temp.filePath("wrapped");
+    QVERIFY(makeLqj(wrapped + "/inner", gameWith(plan)));
+    Manifest fromWrapper;
+    QVERIFY2(parse(wrapped, &fromWrapper, &error), qPrintable(error));
+    QCOMPARE(fromWrapper.componentPlan, plan);
+    const QString inst = temp.filePath("instance");
+    QVERIFY(QDir().mkpath(inst));
+    QVERIFY(put(inst + "/config/a.toml", "toml"));
+    Manifest out;
+    out.name = QStringLiteral("Pack");
+    out.version = QStringLiteral("1.0.0");
+    out.minecraft = QStringLiteral("1.20.1");
+    out.loader = QStringLiteral("fabric");
+    out.loaderVersion = QStringLiteral("0.15.0");
+    out.componentPlan = plan;
+    const QString archive = temp.filePath("plan.7z");
+    QVERIFY2(writeLqj(inst, out, {QStringLiteral("config")}, archive, Context{}, &error), qPrintable(error));
+    const QString unpacked = temp.filePath("unpacked");
+    QVERIFY2(unpack(archive, unpacked, Context{}, &error), qPrintable(error));
+    Manifest reparsed;
+    QVERIFY2(parse(unpacked, &reparsed, &error), qPrintable(error));
+    QCOMPARE(reparsed.componentPlan, plan);
+    for (const auto &file : reparsed.files) QVERIFY(file.componentKind.isEmpty());
+    QVERIFY(!QFileInfo::exists(unpacked + "/data/.lqj-patches"));
+    QVERIFY(!QFileInfo::exists(unpacked + "/components.txt"));
+}
+
+void PackFormatTest::lqjBundledPatchAndReservedArea()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray patchData("PATCH-BYTES");
+    const QString h = sha256hex(patchData);
+    const QString plan = QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"fix.jar\",\"enabled\":true,\"bundled\":true}]}").arg(h);
+    auto gameWith = [](const QString &p) {
+        return QByteArray("minecraft=1.20.1\nloader=none\nloaderVersion=\ncomponents=") + p.toUtf8() + "\n";
+    };
+    const QString root = temp.filePath("pack");
+    QVERIFY(makeLqj(root, gameWith(plan)));
+    QVERIFY(put(root + "/data/.lqj-patches/" + h + ".jar", patchData));
+    QVERIFY(put(root + "/data/config/a.toml", "toml"));
+    Manifest manifest;
+    QString error;
+    QVERIFY2(parse(root, &manifest, &error), qPrintable(error));
+    QCOMPARE(manifest.format, QStringLiteral("LQJ"));
+    QCOMPARE(manifest.componentPlan, plan);
+    QCOMPARE(pathList(manifest).join(QStringLiteral("|")),
+             QStringLiteral(".lqj-patches/%1.jar|config/a.toml").arg(h));
+    const File *patch = entryAt(manifest, QStringLiteral(".lqj-patches/") + h + ".jar");
+    QVERIFY(patch);
+    QCOMPARE(patch->componentKind, QStringLiteral("patch"));
+    QCOMPARE(patch->source, QStringLiteral("data/.lqj-patches/") + h + ".jar");
+    QCOMPARE(patch->sha256, h);
+    QCOMPARE(patch->size, qint64(patchData.size()));
+    QCOMPARE(patch->required, true);
+    QVERIFY(patch->platform.isEmpty());
+    QVERIFY(patch->urls.isEmpty());
+    QVERIFY(patch->title.isEmpty());
+    const File *config = entryAt(manifest, QStringLiteral("config/a.toml"));
+    QVERIFY(config);
+    QVERIFY(config->componentKind.isEmpty());
+
+    // 包装目录时 source 带包装前缀，安装路径仍是保留区相对路径。
+    const QString wrapped = temp.filePath("wrapped");
+    QVERIFY(makeLqj(wrapped + "/packdir", gameWith(plan)));
+    QVERIFY(put(wrapped + "/packdir/data/.lqj-patches/" + h + ".jar", patchData));
+    Manifest fromWrapper;
+    QVERIFY2(parse(wrapped, &fromWrapper, &error), qPrintable(error));
+    const File *wrappedPatch = entryAt(fromWrapper, QStringLiteral(".lqj-patches/") + h + ".jar");
+    QVERIFY(wrappedPatch);
+    QCOMPARE(wrappedPatch->source, QStringLiteral("packdir/data/.lqj-patches/") + h + ".jar");
+    QCOMPARE(wrappedPatch->componentKind, QStringLiteral("patch"));
+
+    // bundled=true 但 enabled=false 的随包补丁仍按声明归档，并在清单中保留记录。
+    const QString disabledPlan = QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"fix.jar\",\"enabled\":false,\"bundled\":true}]}").arg(h);
+    const QString disabledRoot = temp.filePath("disabled");
+    QVERIFY(makeLqj(disabledRoot, gameWith(disabledPlan)));
+    QVERIFY(put(disabledRoot + "/data/.lqj-patches/" + h + ".jar", patchData));
+    Manifest disabled;
+    QVERIFY2(parse(disabledRoot, &disabled, &error), qPrintable(error));
+    QVERIFY(entryAt(disabled, QStringLiteral(".lqj-patches/") + h + ".jar"));
+
+    // 旧包没有组件声明与保留区时行为不变。
+    const QString legacyRoot = temp.filePath("legacy");
+    QVERIFY(makeLqj(legacyRoot));
+    QVERIFY(put(legacyRoot + "/data/config/a.toml", "toml"));
+    Manifest legacy;
+    QVERIFY2(parse(legacyRoot, &legacy, &error), qPrintable(error));
+    QVERIFY(legacy.componentPlan.isEmpty());
+    QCOMPARE(pathList(legacy).join(QStringLiteral("|")), QStringLiteral("config/a.toml"));
+}
+
+void PackFormatTest::lqjRejectsInvalidComponents()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    int index = 0;
+    auto gameWith = [](const QString &p) {
+        return QByteArray("minecraft=1.20.1\nloader=none\nloaderVersion=\ncomponents=") + p.toUtf8() + "\n";
+    };
+    auto expectFail = [&](const QString &label, const QByteArray &game,
+                          const std::function<void(const QString &)> &mutate = {}) {
+        const QString root = temp.filePath(QStringLiteral("case-%1-%2").arg(++index).arg(label));
+        QVERIFY2(makeLqj(root, game), qPrintable(label));
+        if (mutate) mutate(root);
+        Manifest manifest;
+        QString error;
+        QVERIFY2(!parse(root, &manifest, &error), qPrintable(label));
+        QVERIFY2(!error.isEmpty(), qPrintable(label));
+    };
+    auto planFail = [&](const QString &label, const QString &plan) {
+        expectFail(label, gameWith(plan));
+    };
+    const QString h = QString(64, QLatin1Char('a'));
+    const QString h2 = QString(64, QLatin1Char('b'));
+    auto bundled = [&](const QString &hash, const QString &name) {
+        return QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"%2\",\"enabled\":true,\"bundled\":true}]}").arg(hash, name);
+    };
+    auto singlePatch = [&](const QString &fields) {
+        return QStringLiteral("{\"schema\":1,\"patches\":[{") + fields + QStringLiteral("}]}");
+    };
+
+    planFail(QStringLiteral("bad-json"), QStringLiteral("{\"schema\":1"));
+    planFail(QStringLiteral("not-object"), QStringLiteral("[]"));
+    planFail(QStringLiteral("unknown-component"), QStringLiteral("{\"schema\":1,\"forge\":\"47.2.0\"}"));
+    planFail(QStringLiteral("schema-2"), QStringLiteral("{\"schema\":2}"));
+    planFail(QStringLiteral("schema-string"), QStringLiteral("{\"schema\":\"1\"}"));
+    planFail(QStringLiteral("url-lwjgl"), QStringLiteral("{\"schema\":1,\"lwjgl\":\"https://evil.example/x\"}"));
+    planFail(QStringLiteral("absolute-lwjgl"), QStringLiteral("{\"schema\":1,\"lwjgl\":\"/etc/passwd\"}"));
+    planFail(QStringLiteral("java-arg-lwjgl"), QStringLiteral("{\"schema\":1,\"lwjgl\":\"-Xmx1G\"}"));
+    planFail(QStringLiteral("command-lwjgl"), QStringLiteral("{\"schema\":1,\"lwjgl\":\"java -jar x\"}"));
+    planFail(QStringLiteral("url-optifine"), QStringLiteral("{\"schema\":1,\"optiFine\":\"http://evil/x\"}"));
+    planFail(QStringLiteral("absolute-optifine"), QStringLiteral("{\"schema\":1,\"optiFine\":\"/tmp/OptiFine.jar\"}"));
+    planFail(QStringLiteral("number-lwjgl"), QStringLiteral("{\"schema\":1,\"lwjgl\":333}"));
+    planFail(QStringLiteral("bool-optifine"), QStringLiteral("{\"schema\":1,\"optiFine\":true}"));
+    planFail(QStringLiteral("patches-not-array"), QStringLiteral("{\"schema\":1,\"patches\":\"x\"}"));
+    planFail(QStringLiteral("patch-not-object"), QStringLiteral("{\"schema\":1,\"patches\":[\"x\"]}"));
+    planFail(QStringLiteral("missing-hash"), singlePatch(QStringLiteral("\"name\":\"a.jar\"")));
+    planFail(QStringLiteral("bad-hash"), singlePatch(QStringLiteral("\"hash\":\"abc\",\"name\":\"a.jar\"")));
+    planFail(QStringLiteral("missing-name"), singlePatch(QStringLiteral("\"hash\":\"") + h + QStringLiteral("\"")));
+    planFail(QStringLiteral("traversal-name"), bundled(h, QStringLiteral("../evil.jar")));
+    planFail(QStringLiteral("absolute-name"), bundled(h, QStringLiteral("/evil.jar")));
+    planFail(QStringLiteral("slash-name"), bundled(h, QStringLiteral("a/evil.jar")));
+    planFail(QStringLiteral("url-name"), bundled(h, QStringLiteral("https://evil/x.jar")));
+    planFail(QStringLiteral("shell-name"), bundled(h, QStringLiteral("evil;rm.jar")));
+    planFail(QStringLiteral("non-jar-name"), bundled(h, QStringLiteral("evil.txt")));
+    planFail(QStringLiteral("optifine-bundle"), bundled(h, QStringLiteral("OptiFine_1.20.1_HD_U_I6.jar")));
+    planFail(QStringLiteral("probe-bundle"), bundled(h, QStringLiteral("probe.jar")));
+    planFail(QStringLiteral("vanilla-bundle"), bundled(h, QStringLiteral("1.20.1.jar")));
+    planFail(QStringLiteral("minecraft-bundle"), bundled(h, QStringLiteral("minecraft.jar")));
+    planFail(QStringLiteral("enabled-not-bool"), singlePatch(QStringLiteral("\"hash\":\"") + h + QStringLiteral("\",\"name\":\"a.jar\",\"enabled\":\"yes\"")));
+    planFail(QStringLiteral("bundled-not-bool"), singlePatch(QStringLiteral("\"hash\":\"") + h + QStringLiteral("\",\"name\":\"a.jar\",\"bundled\":1")));
+    planFail(QStringLiteral("duplicate-hash"), QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"a.jar\"},{\"hash\":\"%1\",\"name\":\"b.jar\"}]}").arg(h));
+    planFail(QStringLiteral("duplicate-name"), QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"a.jar\"},{\"hash\":\"%2\",\"name\":\"a.jar\"}]}").arg(h, h2));
+    planFail(QStringLiteral("duplicate-replacement-name"), QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"a.jar\"}],\"replacement\":{\"hash\":\"%2\",\"name\":\"a.jar\",\"enabled\":true}}").arg(h, h2));
+    planFail(QStringLiteral("replacement-bundled"), QStringLiteral("{\"schema\":1,\"replacement\":{\"hash\":\"") + h + QStringLiteral("\",\"name\":\"replacement.jar\",\"enabled\":true,\"bundled\":true}}"));
+    planFail(QStringLiteral("replacement-unknown"), QStringLiteral("{\"schema\":1,\"replacement\":{\"hash\":\"") + h + QStringLiteral("\",\"name\":\"replacement.jar\",\"url\":\"https://evil/x\"}}"));
+    planFail(QStringLiteral("replacement-bad-name"), QStringLiteral("{\"schema\":1,\"replacement\":{\"hash\":\"") + h + QStringLiteral("\",\"name\":\"../replacement.jar\",\"enabled\":true}}"));
+    planFail(QStringLiteral("replacement-bad-hash"), QStringLiteral("{\"schema\":1,\"replacement\":{\"hash\":\"xyz\",\"name\":\"replacement.jar\",\"enabled\":true}}"));
+    // 替换 JAR 的 hash 不能出现在补丁里：否则同一份替换 JAR 可借随包补丁或本地补件重复分发。
+    planFail(QStringLiteral("patch-replacement-hash-bundled"), QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"patch.jar\",\"enabled\":true,\"bundled\":true}],\"replacement\":{\"hash\":\"%1\",\"name\":\"replacement.jar\",\"enabled\":true}}").arg(h));
+    planFail(QStringLiteral("patch-replacement-hash-unbundled"), QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"patch.jar\",\"enabled\":true,\"bundled\":false}],\"replacement\":{\"hash\":\"%1\",\"name\":\"replacement.jar\",\"enabled\":true}}").arg(h));
+    planFail(QStringLiteral("newline-plan"), QStringLiteral("{\"schema\":1,\n\"lwjgl\":\"3.3.3\"}"));
+
+    // 保留区与 data/ 过滤：声明不合法、未声明、缺文件、越界、敏感/内部内容都不能绕过。
+    const QByteArray patchData("PATCH-BYTES");
+    const QString hp = sha256hex(patchData);
+    const QString bundledPlan = QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"fix.jar\",\"enabled\":true,\"bundled\":true}]}").arg(hp);
+    const QString unbundledPlan = QStringLiteral("{\"schema\":1,\"patches\":[{\"hash\":\"%1\",\"name\":\"fix.jar\",\"enabled\":true,\"bundled\":false}]}").arg(hp);
+    const QString replacementPlan = QStringLiteral("{\"schema\":1,\"replacement\":{\"hash\":\"%1\",\"name\":\"replacement.jar\",\"enabled\":true}}").arg(hp);
+    const QByteArray legacyGame("minecraft=1.20.1\nloader=none\nloaderVersion=\n");
+
+    expectFail(QStringLiteral("bundled-missing-file"), gameWith(bundledPlan));
+    expectFail(QStringLiteral("undeclared-file"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/" + hp + ".jar", patchData));
+    });
+    expectFail(QStringLiteral("legacy-undeclared-file"), legacyGame, [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/" + hp + ".jar", patchData));
+    });
+    expectFail(QStringLiteral("unbundled-file"), gameWith(unbundledPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/" + hp + ".jar", patchData));
+    });
+    expectFail(QStringLiteral("replacement-file"), gameWith(replacementPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/" + hp + ".jar", patchData));
+    });
+    // 已声明替换 JAR 的 SHA256 不能借普通文件重复分发：相同内容换个文件名放进 data/ 也拒绝。
+    expectFail(QStringLiteral("replacement-copy-renamed-jar"), gameWith(replacementPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/mods/renamed-replacement.jar", patchData));
+    });
+    expectFail(QStringLiteral("replacement-copy-other-suffix"), gameWith(replacementPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/config/renamed.bin", patchData));
+    });
+    expectFail(QStringLiteral("hash-mismatch"), gameWith(bundledPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/" + hp + ".jar", "OTHER-BYTES"));
+    });
+    expectFail(QStringLiteral("non-jar-file"), gameWith(bundledPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/readme.txt", "x"));
+    });
+    expectFail(QStringLiteral("uppercase-name"), gameWith(bundledPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/" + hp.toUpper() + ".jar", patchData));
+    });
+    expectFail(QStringLiteral("nested-dir"), gameWith(bundledPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.lqj-patches/sub/" + hp + ".jar", patchData));
+    });
+    expectFail(QStringLiteral("reserved-uppercase-dir"), gameWith(bundledPlan), [&](const QString &root) {
+        QVERIFY(put(root + "/data/.LQJ-PATCHES/" + hp + ".jar", patchData));
+    });
+    expectFail(QStringLiteral("nested-launcher"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/config/.launcher/pack.json", "x"));
+    });
+    expectFail(QStringLiteral("nested-logs"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/config/debug.log", "x"));
+    });
+    expectFail(QStringLiteral("logs-dir"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/logs/latest.log", "x"));
+    });
+    expectFail(QStringLiteral("credentials"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/accounts.json", "{}"));
+    });
+    expectFail(QStringLiteral("optifine-jar"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/mods/OptiFine-1.20.1_HD_U_I6.jar", "x"));
+    });
+    expectFail(QStringLiteral("optifine-disabled"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/mods/OptiFine-1.20.1_HD_U_I6.jar.disabled", "x"));
+    });
+    expectFail(QStringLiteral("optifine-config-jar"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/config/optifine/OptiFine_1.20.1_HD_U_I6.jar", "x"));
+    });
+    expectFail(QStringLiteral("vanilla-root-jar"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/minecraft.jar", "x"));
+    });
+    expectFail(QStringLiteral("vanilla-version-jar"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/1.20.1.jar", "x"));
+    });
+    expectFail(QStringLiteral("vanilla-version-client-jar"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/1.20.1-client.jar", "x"));
+    });
+    expectFail(QStringLiteral("vanilla-minecraft-version-jar"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/mods/minecraft-1.20.1.jar", "x"));
+    });
+    expectFail(QStringLiteral("vanilla-disabled-jar"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/client.jar.disabled", "x"));
+    });
+    expectFail(QStringLiteral("vanilla-core"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/versions/1.20.1/1.20.1.jar", "x"));
+    });
+    expectFail(QStringLiteral("nested-reserved"), gameWith(QStringLiteral("{}")), [&](const QString &root) {
+        QVERIFY(put(root + "/data/config/.lqj-patches/x.jar", "x"));
+    });
+#if !defined(Q_OS_WIN)
+    expectFail(QStringLiteral("symlink-patch"), gameWith(bundledPlan), [&](const QString &root) {
+        const QString outside = QFileInfo(root).absolutePath() + "/outside-patch-" + QFileInfo(root).fileName() + ".jar";
+        QVERIFY(put(outside, patchData));
+        QVERIFY(QDir().mkpath(root + "/data/.lqj-patches"));
+        QVERIFY(QFile::link(outside, root + "/data/.lqj-patches/" + hp + ".jar"));
+    });
+#endif
+}
 QTEST_GUILESS_MAIN(PackFormatTest)
 #include "tst_packformat.moc"

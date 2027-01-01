@@ -1,6 +1,7 @@
 #include "accountscontroller.h"
 
 #include "appcontroller.h"
+#include "i18n.h"
 #include "launch.h"
 
 #include <QClipboard>
@@ -14,14 +15,14 @@
 
 namespace {
 
-QString defaultCancelReason()
+i18n::Message defaultCancelReason()
 {
-    return "已取消微软登录，本次没有切换身份。";
+    return i18n::message("accounts.common.cancel.reason");
 }
 
-QString defaultCancelSuggestion()
+i18n::Message defaultCancelSuggestion()
 {
-    return "可以重新登录微软账号，或手动改选已保存的离线账号。";
+    return i18n::message("accounts.common.cancel.suggestion");
 }
 
 } // namespace
@@ -35,6 +36,9 @@ AccountsController::AccountsController(const MicrosoftAuthSetup &setup, AppContr
     , m_app(app)
     , m_auth(std::make_shared<MicrosoftAuth>())
 {
+    // 语言热切换：状态/失败文案按稳定键保存、读取时渲染，这里只重新广播只读 NOTIFY 信号。
+    if (I18n *context = I18n::instance())
+        connect(context, &I18n::languageChanged, this, &AccountsController::retranslate);
     m_pool.setMaxThreadCount(2);
     connect(&m_signInWatcher, &QFutureWatcher<MicrosoftAuthResult>::finished, this,
             &AccountsController::signInFinished);
@@ -74,7 +78,7 @@ AccountsController::AccountsController(const MicrosoftAuthSetup &setup, AppContr
                 // 设备码已经显示时保留代码与提示，阶段提示只在还没拿到代码时出现。
                 if (!guard || guard->m_shuttingDown || !guard->m_signInPending) return;
                 if (!guard->m_deviceCode.isEmpty()) return;
-                guard->setStatus(status);
+                guard->setStatus(AccountsText(i18n::Message::raw(status)));
             },
             Qt::QueuedConnection);
     });
@@ -254,9 +258,9 @@ QString AccountsController::credentialProtection() const
 
 QString AccountsController::credentialProtectionText() const
 {
-    if (!m_setup.enableCredentialPersistence) return "未启用凭据持久化（仅本次会话有效）";
-    return m_credentials.useSystemStore() ? "系统凭据库（KWallet / QtKeychain）"
-                                          : "本地加密文件（AES-256-GCM）";
+    if (!m_setup.enableCredentialPersistence) return i18n::text("accounts.controller.protection.disabled");
+    return m_credentials.useSystemStore() ? i18n::text("accounts.controller.protection.system")
+                                          : i18n::text("accounts.controller.protection.local");
 }
 
 QStringList AccountsController::offlineAccounts() const
@@ -336,42 +340,56 @@ void AccountsController::persistSelection()
     saveCredentialSelection(m_selectedMicrosoftKey);
 }
 
-void AccountsController::setStatus(const QString &text)
+void AccountsController::setStatus(const AccountsText &text)
 {
-    if (m_statusText == text) return;
+    if (m_statusText.render() == text.render()) return;
     m_statusText = text;
     emit statusChanged();
 }
 
 void AccountsController::clearFailure()
 {
-    if (m_failureText.isEmpty() && m_failureSuggestion.isEmpty()) return;
+    if (m_failureText.isEmpty() && m_failureSuggestion.isEmpty() && m_failureSuffix.isEmpty()) return;
     m_failureText.clear();
     m_failureSuggestion.clear();
+    m_failureSuffix.clear();
     emit failureChanged();
 }
 
-void AccountsController::setFailure(const QString &reason, const QString &suggestion,
-                                    const QString &status)
+void AccountsController::setFailure(const AccountsText &reason, const AccountsText &suggestion,
+                                    const AccountsText &status, const AccountsText &suffix)
 {
-    const auto safeReason = reason.isEmpty() ? QString("操作没有完成。") : reason;
-    const auto safeSuggestion = suggestion;
-    const bool changed = m_failureText != safeReason || m_failureSuggestion != safeSuggestion;
+    const AccountsText safeReason = reason.isEmpty()
+        ? AccountsText(i18n::message("accounts.controller.error.generic")) : reason;
+    const bool changed = m_failureText.render() != safeReason.render()
+        || m_failureSuggestion.render() != suggestion.render()
+        || m_failureSuffix.render() != suffix.render();
     m_failureText = safeReason;
-    m_failureSuggestion = safeSuggestion;
+    m_failureSuggestion = suggestion;
+    m_failureSuffix = suffix;
     if (changed) emit failureChanged();
     setStatus(status);
 }
 
-void AccountsController::showMicrosoftFailure(const MicrosoftAuthResult &result,
-                                              const QString &suffix)
+void AccountsController::retranslate()
 {
-    const auto reason = redactSecrets(result.reason.isEmpty() ? QString("微软登录没有完成。")
-                                                              : result.reason);
-    QString suggestion = result.suggestion.isEmpty() ? defaultCancelSuggestion()
-                                                     : result.suggestion;
-    if (!suffix.isEmpty()) suggestion += suffix;
-    setFailure(reason, suggestion, "微软登录未完成。");
+    // 语言热切换只重新广播与译文有关的只读状态；不触发任何操作，也不清空编辑。
+    emit statusChanged();
+    emit failureChanged();
+    emit credentialProtectionChanged();
+}
+
+void AccountsController::showMicrosoftFailure(const MicrosoftAuthResult &result,
+                                              const AccountsText &suffix)
+{
+    // 稳定键消息在 getter 渲染；恢复建议后若有后缀，用同一稳定状态在渲染时拼接。
+    const AccountsText reason = !result.reason.isEmpty()
+        ? AccountsText(i18n::Message::raw(redactSecrets(result.reason)))
+        : AccountsText(i18n::message("accounts.controller.error.microsoft_incomplete"));
+    const AccountsText suggestion = !result.suggestion.isEmpty()
+        ? AccountsText(i18n::Message::raw(result.suggestion)) : AccountsText(defaultCancelSuggestion());
+    setFailure(reason, suggestion, i18n::message("accounts.controller.status.microsoft_incomplete"),
+               suffix);
 }
 
 // ---- 持久化恢复 ----
@@ -394,9 +412,9 @@ void AccountsController::reloadFromDisk(bool allowSilentRefresh)
     QString error;
     QVector<StoredMicrosoftAccount> stored;
     if (!m_credentials.loadAccounts(&stored, &error)) {
-        setFailure(QString("无法读取已保存的微软登录凭据：%1").arg(error),
-                   "可以重试登录微软账号，或检查应用数据目录权限。",
-                   "无法读取已保存的微软登录凭据。");
+        setFailure(i18n::message("accounts.controller.error.read_saved_credentials", QVariantList{error}),
+                   i18n::message("accounts.controller.suggestion.read_saved_credentials"),
+                   i18n::message("accounts.controller.status.read_saved_credentials_failed"));
         return;
     }
     m_microsoftAccounts = stored;
@@ -436,13 +454,13 @@ void AccountsController::reloadFromDisk(bool allowSilentRefresh)
     if (!saved) return;
     if (saved->refreshToken.isEmpty()) {
         m_needsReloginKey = saved->key;
-        setFailure(QString("微软账号 %1 需要重新登录。").arg(saved->name),
-                   "点击「浏览器登录」或「设备码登录」重新登录该账号。",
-                   QString("微软账号 %1 需要重新登录。").arg(saved->name));
+        setFailure(i18n::message("accounts.controller.error.microsoft_relogin_required", QVariantList{saved->name}),
+                   i18n::message("accounts.controller.suggestion.microsoft_relogin"),
+                   i18n::message("accounts.controller.error.microsoft_relogin_required", QVariantList{saved->name}));
         return;
     }
     if (allowSilentRefresh) {
-        setStatus(QString("正在恢复微软账号 %1 的登录状态…").arg(saved->name));
+        setStatus(i18n::message("accounts.controller.status.restoring_microsoft", QVariantList{saved->name}));
         startRefresh(saved->refreshToken, saved->key, true);
     }
 }
@@ -460,7 +478,7 @@ void AccountsController::refresh()
         return;
     }
     clearFailure();
-    setStatus(QString());
+    setStatus(AccountsText());
     reloadFromDisk(true);
     emit accountsChanged();
     emit currentIdentityChanged();
@@ -478,8 +496,8 @@ bool AccountsController::createOrSelectOfflineAccount(const QString &name)
     if (m_signInPending) cancelSignInSilently();
     const QString clean = normalizedPlayerName(name);
     if (clean.isEmpty()) {
-        setFailure("离线玩家名需要 1–16 个字符，且不能包含空白",
-                   "请修改玩家名后重试。", "离线账号未保存。");
+        setFailure(i18n::message("accounts.controller.error.invalid_player_name"),
+                   i18n::message("accounts.controller.suggestion.fix_player_name"), i18n::message("accounts.controller.status.offline_not_saved"));
         return false;
     }
     bool existed = false;
@@ -489,16 +507,16 @@ bool AccountsController::createOrSelectOfflineAccount(const QString &name)
     QString error;
     const OfflineAccount saved = m_accounts.remember(clean, &error);
     if (!saved.isValid()) {
-        setFailure(error.isEmpty() ? QString("无法保存这个离线账号") : error,
-                   "请检查玩家名与应用数据目录权限后重试。", "离线账号未保存。");
+        setFailure(error.isEmpty() ? i18n::message("accounts.controller.error.save_offline_failed") : i18n::Message::raw(error),
+                   i18n::message("accounts.controller.suggestion.save_offline_failed"), i18n::message("accounts.controller.status.offline_not_saved"));
         return false;
     }
     m_selectedMicrosoftKey.clear();
     m_needsReloginKey.clear();
     persistSelection();
     clearFailure();
-    setStatus(existed ? QString("已切换到离线账号 %1；重启后会继续使用它。").arg(saved.name)
-                      : QString("已保存离线账号 %1；重启后会继续使用它。").arg(saved.name));
+    setStatus(existed ? i18n::message("accounts.controller.status.offline_selected", QVariantList{saved.name})
+                      : i18n::message("accounts.controller.status.offline_saved", QVariantList{saved.name}));
     emit accountsChanged();
     emit currentIdentityChanged();
     return true;
@@ -516,24 +534,24 @@ bool AccountsController::renameOfflineAccount(const QString &key, const QString 
         }
     }
     if (!old.isValid()) {
-        setFailure("没有保存过这个离线账号", "请刷新账号列表后重试。", "离线账号未重命名。");
+        setFailure(i18n::message("accounts.common.error.offline_account_missing"), i18n::message("accounts.controller.suggestion.refresh_account_list"), i18n::message("accounts.controller.status.offline_not_renamed"));
         return false;
     }
     const QString clean = normalizedPlayerName(newName);
     if (clean.isEmpty()) {
-        setFailure("离线玩家名需要 1–16 个字符，且不能包含空白",
-                   "请修改玩家名后重试。", "离线账号未重命名。");
+        setFailure(i18n::message("accounts.controller.error.invalid_player_name"),
+                   i18n::message("accounts.controller.suggestion.fix_player_name"), i18n::message("accounts.controller.status.offline_not_renamed"));
         return false;
     }
     if (clean == old.name) {
         clearFailure();
-        setStatus(QString("离线账号仍是 %1。").arg(old.name));
+        setStatus(i18n::message("accounts.controller.status.offline_unchanged", QVariantList{old.name}));
         return true;
     }
     for (const auto &account : m_accounts.accounts()) {
         if (account.name == clean) {
-            setFailure(QString("已存在同名离线账号 %1，请直接选择它或换一个玩家名。").arg(clean),
-                       "换一个玩家名后重试。", "离线账号未重命名。");
+            setFailure(i18n::message("accounts.controller.error.offline_name_taken", QVariantList{clean}),
+                       i18n::message("accounts.controller.suggestion.offline_name_taken"), i18n::message("accounts.controller.status.offline_not_renamed"));
             return false;
         }
     }
@@ -542,29 +560,28 @@ bool AccountsController::renameOfflineAccount(const QString &key, const QString 
     QString error;
     const OfflineAccount added = m_accounts.add(clean, &error);
     if (!added.isValid()) {
-        setFailure(error.isEmpty() ? QString("无法保存这个离线账号") : error,
-                   "请检查应用数据目录权限后重试。", "离线账号未重命名。");
+        setFailure(error.isEmpty() ? i18n::message("accounts.controller.error.save_offline_failed") : i18n::Message::raw(error),
+                   i18n::message("accounts.controller.suggestion.check_data_dir_permissions"), i18n::message("accounts.controller.status.offline_not_renamed"));
         return false;
     }
     if (!m_accounts.remove(old.uuid, &error)) {
         m_accounts.remove(added.uuid);
         if (wasOfflineChosen) m_accounts.select(old.uuid);
-        setFailure(error.isEmpty() ? QString("无法更新离线账号") : error,
-                   "请检查应用数据目录权限后重试。", "离线账号未重命名。");
+        setFailure(error.isEmpty() ? i18n::message("accounts.controller.error.update_offline_failed") : i18n::Message::raw(error),
+                   i18n::message("accounts.controller.suggestion.check_data_dir_permissions"), i18n::message("accounts.controller.status.offline_not_renamed"));
         return false;
     }
     if (wasOfflineChosen && !m_accounts.select(added.uuid, &error)) {
-        setFailure(error.isEmpty() ? QString("无法保存离线账号选择") : error,
-                   "请检查应用数据目录权限后重试。", "离线账号已重命名，但选择未能保存。");
+        setFailure(error.isEmpty() ? i18n::message("accounts.controller.error.save_offline_selection") : i18n::Message::raw(error),
+                   i18n::message("accounts.controller.suggestion.check_data_dir_permissions"), i18n::message("accounts.controller.status.offline_renamed_selection_failed"));
         emit accountsChanged();
         emit currentIdentityChanged();
         return true;
     }
     clearFailure();
     setStatus(currentOffline
-                  ? QString("已将离线账号 %1 重命名为 %2；重启后会继续使用它。")
-                        .arg(old.name, added.name)
-                  : QString("已将离线账号 %1 重命名为 %2。").arg(old.name, added.name));
+                  ? i18n::message("accounts.controller.status.offline_renamed_selected", QVariantList{old.name, added.name})
+                  : i18n::message("accounts.controller.status.offline_renamed", QVariantList{old.name, added.name}));
     emit accountsChanged();
     emit currentIdentityChanged();
     return true;
@@ -582,20 +599,19 @@ bool AccountsController::removeOfflineAccount(const QString &keyOrName)
         }
     }
     if (!target.isValid()) {
-        setFailure("没有保存过这个离线账号", "请刷新账号列表后重试。", "离线账号未删除。");
+        setFailure(i18n::message("accounts.common.error.offline_account_missing"), i18n::message("accounts.controller.suggestion.refresh_account_list"), i18n::message("accounts.controller.status.offline_not_deleted"));
         return false;
     }
     const bool wasCurrent = !selectedIsMicrosoft() && m_accounts.selected().uuid == target.uuid;
     QString error;
     if (!m_accounts.remove(target.uuid, &error)) {
-        setFailure(error.isEmpty() ? QString("无法删除离线账号") : error,
-                   "请检查应用数据目录权限后重试。", "离线账号未删除。");
+        setFailure(error.isEmpty() ? i18n::message("accounts.controller.error.delete_offline_failed") : i18n::Message::raw(error),
+                   i18n::message("accounts.controller.suggestion.check_data_dir_permissions"), i18n::message("accounts.controller.status.offline_not_deleted"));
         return false;
     }
     clearFailure();
-    setStatus(wasCurrent ? QString("已删除离线账号 %1；当前没有选中的账号，请选择或新建账号。")
-                              .arg(target.name)
-                        : QString("已删除离线账号 %1。").arg(target.name));
+    setStatus(wasCurrent ? i18n::message("accounts.controller.status.offline_deleted_no_selection", QVariantList{target.name})
+                        : i18n::message("accounts.controller.status.offline_deleted", QVariantList{target.name}));
     emit accountsChanged();
     emit currentIdentityChanged();
     return true;
@@ -611,9 +627,9 @@ bool AccountsController::selectAccount(const QString &key)
         const StoredMicrosoftAccount *saved = findStored(raw);
         const bool sessionMatch = m_identity.isValid() && m_identity.uuid == raw;
         if (!saved && !sessionMatch) {
-            setFailure("没有找到这个微软账号，请重新登录。",
-                       "点击「刷新」重新读取已保存账号，或重新登录微软账号。",
-                       "微软账号未切换。");
+            setFailure(i18n::message("accounts.controller.error.microsoft_account_not_found"),
+                       i18n::message("accounts.controller.suggestion.microsoft_account_not_found"),
+                       i18n::message("accounts.controller.status.microsoft_not_switched"));
             return false;
         }
         const QString newKey = saved ? saved->key : raw;
@@ -626,7 +642,7 @@ bool AccountsController::selectAccount(const QString &key)
         if (identityForTarget) {
             emit accountsChanged();
             emit currentIdentityChanged();
-            setStatus(QString("已切换到微软账号 %1；将以这个在线身份启动游戏。").arg(m_identity.name));
+            setStatus(i18n::message("accounts.controller.status.microsoft_selected", QVariantList{m_identity.name}));
             return true;
         }
         // 目标账号尚未在本会话刷新：清空旧身份，必要时后台静默刷新。
@@ -635,20 +651,20 @@ bool AccountsController::selectAccount(const QString &key)
         emit currentIdentityChanged();
         if (saved && m_setup.enableCredentialPersistence) {
             if (!saved->refreshToken.isEmpty()) {
-                setStatus(QString("正在刷新微软账号 %1 的登录状态…").arg(saved->name));
+                setStatus(i18n::message("accounts.controller.status.refreshing_microsoft", QVariantList{saved->name}));
                 startRefresh(saved->refreshToken, saved->key, false);
             } else {
                 m_needsReloginKey = saved->key;
-                setFailure(QString("微软账号 %1 需要重新登录。").arg(saved->name),
-                           "点击「浏览器登录」或「设备码登录」重新登录该账号。",
-                           QString("微软账号 %1 需要重新登录。").arg(saved->name));
+                setFailure(i18n::message("accounts.controller.error.microsoft_relogin_required", QVariantList{saved->name}),
+                           i18n::message("accounts.controller.suggestion.microsoft_relogin"),
+                           i18n::message("accounts.controller.error.microsoft_relogin_required", QVariantList{saved->name}));
             }
             return true;
         }
         m_needsReloginKey = newKey;
-        setFailure(QString("微软账号 %1 需要重新登录。").arg(saved ? saved->name : raw),
-                   "点击「浏览器登录」或「设备码登录」重新登录该账号。",
-                   QString("微软账号 %1 需要重新登录。").arg(saved ? saved->name : raw));
+        setFailure(i18n::message("accounts.controller.error.microsoft_relogin_required", QVariantList{saved ? saved->name : raw}),
+                   i18n::message("accounts.controller.suggestion.microsoft_relogin"),
+                   i18n::message("accounts.controller.error.microsoft_relogin_required", QVariantList{saved ? saved->name : raw}));
         return true;
     }
 
@@ -660,20 +676,20 @@ bool AccountsController::selectAccount(const QString &key)
         }
     }
     if (!target.isValid()) {
-        setFailure("没有保存过这个离线账号", "请新建该离线账号后重试。", "离线账号未切换。");
+        setFailure(i18n::message("accounts.common.error.offline_account_missing"), i18n::message("accounts.controller.suggestion.create_offline_account"), i18n::message("accounts.controller.status.offline_not_switched"));
         return false;
     }
     QString error;
     if (!m_accounts.select(target.uuid, &error)) {
-        setFailure(error.isEmpty() ? QString("无法保存离线账号选择") : error,
-                   "请检查应用数据目录权限后重试。", "离线账号未切换。");
+        setFailure(error.isEmpty() ? i18n::message("accounts.controller.error.save_offline_selection") : i18n::Message::raw(error),
+                   i18n::message("accounts.controller.suggestion.check_data_dir_permissions"), i18n::message("accounts.controller.status.offline_not_switched"));
         return false;
     }
     m_selectedMicrosoftKey.clear();
     m_needsReloginKey.clear();
     persistSelection();
     clearFailure();
-    setStatus(QString("已切换到离线账号 %1；重启后会继续使用它。").arg(target.name));
+    setStatus(i18n::message("accounts.controller.status.offline_selected", QVariantList{target.name}));
     emit accountsChanged();
     emit currentIdentityChanged();
     return true;
@@ -700,7 +716,7 @@ void AccountsController::beginSignIn(MicrosoftAuthMode mode)
         return;
     }
     if (m_refreshPending) {
-        setStatus("正在刷新微软账号登录状态，请稍候再登录。");
+        setStatus(i18n::message("accounts.controller.status.refreshing_wait_to_sign_in"));
         return;
     }
     hideDeviceCodePanel();
@@ -713,11 +729,11 @@ void AccountsController::beginSignIn(MicrosoftAuthMode mode)
     m_auth->resetCancellation();
     m_signInPending = true;
     emit signInStateChanged();
-    setStatus(mode == MicrosoftAuthMode::DeviceCode ? QString("正在获取设备码…")
-                                                    : QString("正在打开系统浏览器完成微软登录…"));
+    setStatus(mode == MicrosoftAuthMode::DeviceCode ? i18n::message("accounts.controller.status.device_code_requesting")
+                                                    : i18n::message("accounts.controller.status.opening_browser"));
     if (m_app) {
         QPointer<AccountsController> guard(this);
-        m_taskId = m_app->registerCancelable("auth", "微软登录", [guard] {
+        m_taskId = m_app->registerCancelableMessage("auth", i18n::message("accounts.controller.task.label"), [guard] {
             if (!guard) return;
             guard->m_cancelRequested = true;
             guard->m_cancelSilent = false;
@@ -738,21 +754,21 @@ void AccountsController::cancelSignIn(const QString &reason)
             m_refreshCancelRequested = true;
             m_refreshCancelTimer.start();
             m_auth->cancel();
-            setStatus("正在取消刷新微软账号登录状态…");
+            setStatus(i18n::message("accounts.controller.status.cancelling_refresh"));
         }
         return;
     }
     m_cancelRequested = true;
     m_cancelSilent = false;
     if (!reason.trimmed().isEmpty()) {
-        m_cancelReason = reason.trimmed();
-        m_cancelSuggestion = "点击「设备码登录」重新获取；本次没有切换身份。";
+        m_cancelReason = i18n::Message::raw(reason.trimmed());
+        m_cancelSuggestion = i18n::message("accounts.controller.suggestion.device_code_retry");
     } else {
         m_cancelReason = defaultCancelReason();
         m_cancelSuggestion = defaultCancelSuggestion();
     }
     hideDeviceCodePanel();
-    setStatus("正在取消微软登录…");
+    setStatus(i18n::message("accounts.controller.status.cancelling_sign_in"));
     if (m_auth) m_auth->cancel();
 }
 
@@ -764,7 +780,7 @@ void AccountsController::cancelSignInSilently()
     m_cancelReason.clear();
     m_cancelSuggestion.clear();
     hideDeviceCodePanel();
-    setStatus("正在取消微软登录…");
+    setStatus(i18n::message("accounts.controller.status.cancelling_sign_in"));
     if (m_auth) m_auth->cancel();
 }
 
@@ -795,12 +811,12 @@ void AccountsController::signInFinished()
         const bool silent = m_cancelSilent;
         m_cancelRequested = false;
         m_cancelSilent = false;
-        const QString reason = m_cancelReason.isEmpty() ? defaultCancelReason() : m_cancelReason;
-        const QString suggestion = m_cancelSuggestion.isEmpty() ? defaultCancelSuggestion()
+        const AccountsText reason = m_cancelReason.isEmpty() ? AccountsText(defaultCancelReason()) : m_cancelReason;
+        const AccountsText suggestion = m_cancelSuggestion.isEmpty() ? AccountsText(defaultCancelSuggestion())
                                                                 : m_cancelSuggestion;
         m_cancelReason.clear();
         m_cancelSuggestion.clear();
-        if (!silent) setFailure(reason, suggestion, "微软登录未完成。");
+        if (!silent) setFailure(reason, suggestion, i18n::message("accounts.controller.status.microsoft_incomplete"));
         return;
     }
     if (result.ok()) {
@@ -820,8 +836,7 @@ void AccountsController::applySignInSuccess(const MicrosoftIdentity &identity)
 
     if (!m_setup.enableCredentialPersistence) {
         // 仅本次会话：不写凭据库与账号文件，不保存选择；列表由当前在线身份显示。
-        setStatus(QString("将以微软账号 %1 启动；登录凭据只用于启动游戏，不会显示或写入日志。")
-                      .arg(identity.name));
+        setStatus(i18n::message("accounts.controller.status.microsoft_start_identity", QVariantList{identity.name}));
         emit accountsChanged();
         emit currentIdentityChanged();
         return;
@@ -839,15 +854,18 @@ void AccountsController::applySignInSuccess(const MicrosoftIdentity &identity)
     if (!persisted) {
         m_microsoftAccounts = previous;
         saveCredentialSelection(m_selectedMicrosoftKey);
-        setStatus(QString("微软登录成功，但登录凭据未能持久化（%1）；重启后需要重新登录。")
-                      .arg(error.isEmpty() ? QString("无法保存登录凭据") : error));
+        setStatus(AccountsText::fromBuilder([error] {
+            return error.isEmpty()
+                ? i18n::text("accounts.controller.status.microsoft_persist_failed")
+                      .arg(i18n::text("accounts.controller.error.save_login_credentials"))
+                : i18n::text("accounts.controller.status.microsoft_persist_failed").arg(error);
+        }));
         emit accountsChanged();
         emit currentIdentityChanged();
         emit credentialProtectionChanged();
         return;
     }
-    setStatus(QString("将以微软账号 %1 启动；登录凭据只用于启动游戏，不会显示或写入日志。")
-                  .arg(identity.name));
+    setStatus(i18n::message("accounts.controller.status.microsoft_start_identity", QVariantList{identity.name}));
     emit accountsChanged();
     emit currentIdentityChanged();
     emit credentialProtectionChanged();
@@ -868,7 +886,7 @@ void AccountsController::startRefresh(const QString &refreshToken, const QString
     emit signInStateChanged();
     if (m_app) {
         QPointer<AccountsController> guard(this);
-        m_refreshTaskId = m_app->registerCancelable("auth", "微软登录", [guard] {
+        m_refreshTaskId = m_app->registerCancelableMessage("auth", i18n::message("accounts.controller.task.label"), [guard] {
             if (!guard) return;
             guard->m_refreshCancelRequested = true;
             guard->m_refreshCancelTimer.start();
@@ -884,11 +902,11 @@ void AccountsController::refreshMicrosoftAccount(const QString &key)
 {
     if (m_shuttingDown) return;
     if (m_signInPending) {
-        setStatus("微软登录正在进行中，请稍候。");
+        setStatus(i18n::message("accounts.controller.status.sign_in_in_progress"));
         return;
     }
     if (m_refreshPending) {
-        setStatus("正在刷新微软账号登录状态，请稍候。");
+        setStatus(i18n::message("accounts.controller.status.refresh_in_progress"));
         return;
     }
     QString raw = key.trimmed();
@@ -897,9 +915,9 @@ void AccountsController::refreshMicrosoftAccount(const QString &key)
         const StoredMicrosoftAccount *saved = findStored(raw);
         const bool session = m_identity.isValid() && m_identity.uuid == raw;
         if (!saved && !session) {
-            setFailure("没有找到这个微软账号，无法刷新。",
-                       "点击「刷新」重新读取已保存账号，或重新登录微软账号。",
-                       "微软账号未刷新。");
+            setFailure(i18n::message("accounts.controller.error.microsoft_not_found_refresh"),
+                       i18n::message("accounts.controller.suggestion.microsoft_account_not_found"),
+                       i18n::message("accounts.controller.status.microsoft_not_refreshed"));
             return;
         }
         const QString targetKey = saved ? saved->key : raw;
@@ -915,8 +933,8 @@ void AccountsController::refreshMicrosoftAccount(const QString &key)
             emit currentIdentityChanged();
         }
     } else if (!selectedIsMicrosoft()) {
-        setFailure("当前没有选中的微软账号可刷新。",
-                   "请先登录或选择一个已保存的微软账号。", "微软账号未刷新。");
+        setFailure(i18n::message("accounts.controller.error.no_microsoft_account_to_refresh"),
+                   i18n::message("accounts.controller.suggestion.select_microsoft_account"), i18n::message("accounts.controller.status.microsoft_not_refreshed"));
         return;
     }
 
@@ -931,14 +949,14 @@ void AccountsController::refreshMicrosoftAccount(const QString &key)
                                       : (identityForSelected ? m_identity.name : m_selectedMicrosoftKey);
     if (token.isEmpty()) {
         m_needsReloginKey = m_selectedMicrosoftKey;
-        setFailure(QString("微软账号 %1 没有保存刷新凭据，需要重新登录。").arg(displayName),
-                   "点击「浏览器登录」或「设备码登录」重新登录该账号。",
-                   QString("微软账号 %1 需要重新登录。").arg(displayName));
+        setFailure(i18n::message("accounts.controller.error.microsoft_no_refresh_token", QVariantList{displayName}),
+                   i18n::message("accounts.controller.suggestion.microsoft_relogin"),
+                   i18n::message("accounts.controller.error.microsoft_relogin_required", QVariantList{displayName}));
         emit accountsChanged();
         emit currentIdentityChanged();
         return;
     }
-    setStatus(QString("正在刷新微软账号 %1 的登录状态…").arg(displayName));
+    setStatus(i18n::message("accounts.controller.status.refreshing_microsoft", QVariantList{displayName}));
     startRefresh(token, m_selectedMicrosoftKey, false);
 }
 
@@ -971,16 +989,26 @@ void AccountsController::applyRefreshSuccess(const MicrosoftIdentity &identity,
     clearFailure();
     const QString protection = m_credentials.protectionLevel();
     if (!persisted) {
-        setStatus(QString("已刷新微软账号 %1 的登录状态，但登录凭据未能持久化（%2）；重启后需要重新登录。")
-                      .arg(identity.name, error.isEmpty() ? QString("无法保存登录凭据") : error));
+        setStatus(AccountsText::fromBuilder([identity, error] {
+            const QString detail = error.isEmpty()
+                ? i18n::text("accounts.controller.error.save_login_credentials") : error;
+            return i18n::text("accounts.controller.status.microsoft_refreshed_persist_failed")
+                .arg(identity.name, detail);
+        }));
     } else if (m_refreshAutomatic) {
-        setStatus(QString("已自动恢复微软账号 %1 的登录状态（凭据保护：%2）。")
-                      .arg(identity.name, m_setup.enableCredentialPersistence ? protection
-                                                                              : QString("未启用")));
+        setStatus(AccountsText::fromBuilder([this, identity, protection] {
+            return i18n::text("accounts.controller.status.microsoft_restored")
+                .arg(identity.name, m_setup.enableCredentialPersistence
+                                        ? protection
+                                        : i18n::text("accounts.controller.protection.not_enabled"));
+        }));
     } else {
-        setStatus(QString("已刷新微软账号 %1 的登录状态（凭据保护：%2）。")
-                      .arg(identity.name, m_setup.enableCredentialPersistence ? protection
-                                                                              : QString("未启用")));
+        setStatus(AccountsText::fromBuilder([this, identity, protection] {
+            return i18n::text("accounts.controller.status.microsoft_refreshed")
+                .arg(identity.name, m_setup.enableCredentialPersistence
+                                        ? protection
+                                        : i18n::text("accounts.controller.protection.not_enabled"));
+        }));
     }
     emit accountsChanged();
     emit currentIdentityChanged();
@@ -1005,14 +1033,14 @@ void AccountsController::refreshFinished()
         // 取消刷新不当作登录失败；保留已有在线身份。没有有效身份时标记需重新登录，
         // 绝不自动改用离线账号。
         if (identityMatchesSelected()) {
-            setStatus("已取消刷新微软账号的登录状态；当前在线身份保持不变。");
+            setStatus(i18n::message("accounts.controller.status.refresh_cancelled_identity_kept"));
         } else if (selectedIsMicrosoft()) {
             m_needsReloginKey = m_selectedMicrosoftKey;
-            setStatus("已取消刷新微软账号的登录状态；该账号需要重新登录后才能使用。");
+            setStatus(i18n::message("accounts.controller.status.refresh_cancelled_relogin_required"));
             emit accountsChanged();
             emit currentIdentityChanged();
         } else {
-            setStatus("已取消刷新微软账号的登录状态。");
+            setStatus(i18n::message("accounts.controller.status.refresh_cancelled"));
         }
         return;
     }
@@ -1042,7 +1070,7 @@ void AccountsController::refreshFinished()
         m_identity = MicrosoftIdentity{};
         m_needsReloginKey.clear();
     }
-    showMicrosoftFailure(result, "；当前微软账号需重新登录，不会自动改用离线身份。");
+    showMicrosoftFailure(result, i18n::message("accounts.controller.suggestion.relogin_suffix"));
     emit accountsChanged();
     emit currentIdentityChanged();
 }
@@ -1057,9 +1085,7 @@ void AccountsController::showDeviceCode(const QString &code, const QString &uri,
     m_deviceRemaining = qMax(0, expiresIn);
     m_deviceCodeTimer.start();
     emit deviceCodeChanged();
-    setStatus(QString("在浏览器打开 %1 并输入代码 %2（%3 秒内有效）；登录期间启动器保持可操作。")
-                  .arg(uri, code)
-                  .arg(m_deviceRemaining));
+    setStatus(i18n::message("accounts.controller.status.device_code_instructions", QVariantList{uri, code, m_deviceRemaining}));
 }
 
 void AccountsController::hideDeviceCodePanel()
@@ -1086,11 +1112,11 @@ void AccountsController::deviceCodeTick()
     m_deviceCodeTimer.stop();
     m_cancelRequested = true;
     m_cancelSilent = false;
-    m_cancelReason = "设备码已过期，请重新获取设备码。";
-    m_cancelSuggestion = "点击「设备码登录」重新获取；本次没有切换身份。";
+    m_cancelReason = i18n::message("accounts.controller.error.device_code_expired");
+    m_cancelSuggestion = i18n::message("accounts.controller.suggestion.device_code_retry");
     hideDeviceCodePanel();
     if (m_auth) m_auth->cancel();
-    setFailure(m_cancelReason, m_cancelSuggestion, "微软登录未完成。");
+    setFailure(m_cancelReason, m_cancelSuggestion, i18n::message("accounts.controller.status.microsoft_incomplete"));
 }
 
 void AccountsController::copyDeviceCode()
@@ -1101,7 +1127,7 @@ void AccountsController::copyDeviceCode()
     } else if (auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
         if (auto *clipboard = gui->clipboard()) clipboard->setText(m_deviceCode);
     }
-    setStatus("设备码已复制到剪贴板。");
+    setStatus(i18n::message("accounts.controller.status.device_code_copied"));
 }
 
 void AccountsController::openDeviceVerificationUri()
@@ -1109,8 +1135,8 @@ void AccountsController::openDeviceVerificationUri()
     if (m_deviceVerificationUri.isEmpty()) return;
     const QUrl uri(m_deviceVerificationUri);
     if (!msauth::isOfficialVerificationUri(uri)) {
-        setFailure("验证地址不是微软官方入口，已拒绝打开。",
-                   "请重新点击「设备码登录」获取新的验证地址。", "验证地址未打开。");
+        setFailure(i18n::message("accounts.controller.error.verification_uri_not_official"),
+                   i18n::message("accounts.controller.suggestion.verification_uri_not_official"), i18n::message("accounts.controller.status.verification_uri_not_opened"));
         return;
     }
     if (m_urlOpener) {
@@ -1130,8 +1156,8 @@ void AccountsController::signOutMicrosoftAccount(const QString &key)
     if (raw.startsWith("msa:")) raw = raw.mid(4);
     if (raw.isEmpty()) {
         if (!selectedIsMicrosoft()) {
-            setFailure("当前没有选中的微软账号可退出。",
-                       "请先在账号列表中选择要退出的微软账号。", "微软账号未退出。");
+            setFailure(i18n::message("accounts.controller.error.no_microsoft_account_to_sign_out"),
+                       i18n::message("accounts.controller.suggestion.select_microsoft_account_to_sign_out"), i18n::message("accounts.controller.status.microsoft_not_signed_out"));
             return;
         }
         raw = m_selectedMicrosoftKey;
@@ -1139,8 +1165,8 @@ void AccountsController::signOutMicrosoftAccount(const QString &key)
     const StoredMicrosoftAccount *found = findStored(raw);
     const bool sessionIdentity = m_identity.isValid() && m_identity.uuid == raw;
     if (!found && !sessionIdentity) {
-        setFailure("没有找到这个微软账号，无法退出。",
-                   "点击「刷新」重新读取已保存账号。", "微软账号未退出。");
+        setFailure(i18n::message("accounts.controller.error.microsoft_not_found_sign_out"),
+                   i18n::message("accounts.controller.suggestion.refresh_saved_accounts"), i18n::message("accounts.controller.status.microsoft_not_signed_out"));
         return;
     }
     const StoredMicrosoftAccount saved = found ? *found : StoredMicrosoftAccount{};
@@ -1154,9 +1180,13 @@ void AccountsController::signOutMicrosoftAccount(const QString &key)
     if (found) {
         QString error;
         if (!m_credentials.removeAccount(removeKey, &error)) {
-            setFailure(QString("无法删除本机保存的登录凭据：%1")
-                           .arg(error.isEmpty() ? QString("未知原因") : error),
-                       "请检查凭据库或应用数据目录权限后重试。", "微软账号未退出。");
+            setFailure(AccountsText::fromBuilder([error] {
+                           return i18n::text("accounts.controller.error.delete_saved_credentials")
+                               .arg(error.isEmpty()
+                                        ? i18n::text("accounts.controller.error.unknown_reason") : error);
+                       }),
+                       i18n::message("accounts.controller.suggestion.check_credentials_permissions"),
+                       i18n::message("accounts.controller.status.microsoft_not_signed_out"));
             return;
         }
         for (int index = m_microsoftAccounts.size() - 1; index >= 0; --index) {
@@ -1169,7 +1199,7 @@ void AccountsController::signOutMicrosoftAccount(const QString &key)
     if (!removingSelected) {
         // 退出非当前选中的已保存账号：当前身份与选择保持不变。
         clearFailure();
-        setStatus(QString("已退出微软账号 %1 并删除本机保存的登录凭据。").arg(accountName));
+        setStatus(i18n::message("accounts.controller.status.microsoft_signed_out", QVariantList{accountName}));
         emit accountsChanged();
         return;
     }
@@ -1182,27 +1212,25 @@ void AccountsController::signOutMicrosoftAccount(const QString &key)
         m_selectedMicrosoftKey.clear();
         persistSelection();
         clearFailure();
-        setStatus("已退出微软账号并删除本机保存的登录凭据；当前回到离线账号。");
+        setStatus(i18n::message("accounts.controller.status.microsoft_signed_out_back_to_offline"));
     } else if (!m_microsoftAccounts.isEmpty()) {
         const StoredMicrosoftAccount next = m_microsoftAccounts.first();
         m_selectedMicrosoftKey = next.key;
         persistSelection();
         clearFailure();
         if (!next.refreshToken.isEmpty() && m_setup.enableCredentialPersistence) {
-            setStatus(QString("已退出微软账号并删除本机保存的登录凭据；正在恢复微软账号 %1 的登录状态…")
-                          .arg(next.name));
+            setStatus(i18n::message("accounts.controller.status.microsoft_signed_out_restoring", QVariantList{next.name}));
             startRefresh(next.refreshToken, next.key, false);
             startedRefresh = true;
         } else {
             m_needsReloginKey = next.key;
-            setStatus(QString("已退出微软账号并删除本机保存的登录凭据；当前选择微软账号 %1，需要重新登录。")
-                          .arg(next.name));
+            setStatus(i18n::message("accounts.controller.status.microsoft_signed_out_relogin", QVariantList{next.name}));
         }
     } else {
         m_selectedMicrosoftKey.clear();
         persistSelection();
         clearFailure();
-        setStatus("已退出微软账号并删除本机保存的登录凭据；当前没有选中的账号。");
+        setStatus(i18n::message("accounts.controller.status.microsoft_signed_out_no_selection"));
     }
     emit accountsChanged();
     emit currentIdentityChanged();

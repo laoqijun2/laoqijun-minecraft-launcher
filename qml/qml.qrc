@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file>Main.qml</file>
+        <file>Format.js</file>
         <file>GameDirectoryBar.qml</file>
         <file>GameDirectoryDialog.qml</file>
         <file>FolderPicker.qml</file>
@@ -31,6 +32,7 @@
         <file>dialogs/InstanceLogPane.qml</file>
         <file>dialogs/InstanceNotesPane.qml</file>
         <file>dialogs/InstanceVersionPane.qml</file>
+        <file>dialogs/VersionInstallPanel.qml</file>
         <file>dialogs/InstanceWorldsPane.qml</file>
         <file>dialogs/InstanceServersPane.qml</file>
         <file>dialogs/InstanceScreenshotsPane.qml</file>

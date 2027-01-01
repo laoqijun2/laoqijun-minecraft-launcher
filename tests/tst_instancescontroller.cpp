@@ -1,5 +1,6 @@
 #include "instancescontroller.h"
 #include "catalog.h"
+#include "i18n.h"
 #include "checksettings.h"
 #include "diagnostics.h"
 #include "instances.h"
@@ -115,6 +116,12 @@ struct TempEnvHome {
         if (hadHome) qputenv("HOME", oldHome); else qunsetenv("HOME");
         if (hadXdg) qputenv("XDG_DATA_HOME", oldXdg); else qunsetenv("XDG_DATA_HOME");
     }
+};
+
+// 语言热切换用例结束后恢复简体中文，避免影响后续用例的中文断言。
+struct RestoreChineseLanguage {
+    RestoreChineseLanguage() { i18n::selectLanguage(QStringLiteral("zh_CN")); }
+    ~RestoreChineseLanguage() { i18n::selectLanguage(QStringLiteral("zh_CN")); }
 };
 
 InstancesControllerOptions optionsFor(const Sample &sample, const QString &instancesFile)
@@ -1274,6 +1281,520 @@ private slots:
         // 未就绪时直接启动：说明需先检查。
         QVERIFY(!controller.launch());
         QVERIFY(controller.actionError().contains("文件检查"));
+    }
+
+    // 版本组件变更后原位刷新：保持当前已选实例；当前实例的 Java 变化使旧检查报告失效，
+    // 其他实例的组件变更不影响当前选择与当前报告。
+    void componentsChangedKeepsSelectionAndRefreshesState()
+    {
+        Sample sample;
+        sample.complete();
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("甲");
+        const auto first = store.create(request);
+        request.name = QStringLiteral("乙");
+        const auto second = store.create(request);
+        QVERIFY(first.isValid() && second.isValid());
+        const auto secondPlan = components::current(second);
+        QCOMPARE(secondPlan.versionDirectory, sample.version);
+        QCOMPARE(secondPlan.javaExecutable, sample.java + "/bin/java");
+        QCOMPARE(secondPlan.minecraft, QString("1.20.1"));
+
+        // 另一份可用的 Java 运行时：组件方案改了 Java 字段后应同步到实例与首页上下文。
+        const auto jdk2 = sample.temp.filePath("jdk2");
+        sample.put(jdk2 + "/bin/java", "inert");
+        QFile::setPermissions(jdk2 + "/bin/java", QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        sample.put(jdk2 + "/release", "JAVA_VERSION=\"17.0.9\"\nOS_ARCH=\""
+                   + QSysInfo::currentCpuArchitecture().toUtf8() + "\"\n");
+
+        InstancesController controller(options);
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QCOMPARE(controller.instanceCount(), 2);
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.canLaunch());
+
+        // 当前实例的组件变更（Java 字段变化）：保持选择不变；旧报告失效并清除。
+        auto changed = secondPlan;
+        changed.javaExecutable = jdk2 + "/bin/java";
+        QString error;
+        QVERIFY2(store.applyComponents(second.id, changed, &error), qPrintable(error));
+        controller.componentsChanged(second.id);
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QCOMPARE(controller.currentInstanceName(), QStringLiteral("乙"));
+        QCOMPARE(controller.instanceCount(), 2);
+        QCOMPARE(controller.javaPath(), jdk2 + "/bin/java");
+        QVERIFY2(!controller.ready(), "组件换了当前实例的 Java 后旧检查报告应失效");
+        QCOMPARE(controller.badgeText(), QString("等待检查"));
+        QVERIFY2(controller.statusText().contains("组件"), qPrintable(controller.statusText()));
+        QVERIFY(!controller.canLaunch());
+        // 重新检查通过后恢复可启动（新 Java 起作用）。
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.canLaunch());
+        QVERIFY2(controller.reportJavaText().contains("17.0.9"), qPrintable(controller.reportJavaText()));
+
+        // 非当前实例的组件变更：保持当前选择与当前报告，不改写当前实例的状态。
+        auto otherPlan = components::current(first);
+        otherPlan.patches = {components::Patch{QString(64, QLatin1Char('a')),
+                                                QStringLiteral("first.jar"), true}};
+        QVERIFY2(store.applyComponents(first.id, otherPlan, &error), qPrintable(error));
+        controller.componentsChanged(first.id);
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QCOMPARE(controller.currentInstanceName(), QStringLiteral("乙"));
+        QVERIFY(controller.ready());
+        QVERIFY2(controller.statusText().contains("组件"), qPrintable(controller.statusText()));
+        // 另一个实例的组件记录确实持久化，当前实例的记录没有被串改。
+        store.load();
+        QCOMPARE(store.instance(first.id).components.patches.size(), 1);
+        QCOMPARE(store.instance(second.id).components.patches.size(), 0);
+
+        // 未知 id：只刷新，不改变选择，不崩溃。
+        controller.componentsChanged(QStringLiteral("missing"));
+        QCOMPARE(controller.currentInstanceId(), second.id);
+        QVERIFY(controller.ready());
+    }
+
+    // 组件/安装/目录切换任务占用实例时，旧 launch() 与直接 launchInstance 都不能启动，
+    // 实例也不能删除；任务结束后恢复正常；其他实例不受影响。
+    void componentBusyCheckBlocksLaunchAndDelete()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("忙碌");
+        const auto instance = store.create(request);
+        request.name = QStringLiteral("其他");
+        const auto other = store.create(request);
+        QVERIFY(instance.isValid() && other.isValid());
+        InstancesController controller(options);
+        QString busyId;
+        controller.setComponentBusyCheck([&busyId](const QString &id) {
+            return busyId.size() > 0 && id == busyId;
+        });
+
+        // 旧 launch() 依赖当前选择：当前实例（其他）忙碌时拒绝，并说明原因。
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.currentInstanceId(), other.id);
+        busyId = other.id;
+        QVERIFY(!controller.canLaunch());
+        QVERIFY(!controller.launch());
+        QVERIFY2(controller.launchFailureReason().contains("组件"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY2(controller.launchFailureReason().contains("暂不能启动"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(!controller.running());
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!controller.deleteInstance(other.id));
+        QVERIFY2(controller.actionError().contains("组件"), qPrintable(controller.actionError()));
+        QCOMPARE(controller.instanceCount(), 2);
+
+        // 非忙碌实例的直接启动不受影响；占用中的实例不能启动或删除。
+        busyId = instance.id;
+        QVERIFY(controller.launchInstance(other.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), other.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(other.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+        QVERIFY(QFile::remove(capture + "/args.txt"));
+
+        QVERIFY(!controller.launchInstance(instance.id));
+        QVERIFY2(controller.launchFailureReason().contains("组件"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY2(controller.launchFailureReason().contains("暂不能启动"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!controller.deleteInstance(instance.id));
+        QVERIFY2(controller.actionError().contains("组件"), qPrintable(controller.actionError()));
+        QCOMPARE(controller.instanceCount(), 2);
+
+        // 任务结束：可启动，可删除（只影响该实例，另一个实例与选择保持）。
+        busyId.clear();
+        QVERIFY(controller.launchInstance(instance.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args.txt"), 8000);
+        QCOMPARE(capturedArgument(capture, "--gameDir"), instance.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(instance.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+        QVERIFY(controller.deleteInstance(instance.id));
+        QCOMPARE(controller.instanceCount(), 1);
+        QCOMPARE(controller.currentInstanceId(), other.id);
+    }
+
+    // 直接启动准备期间组件变化：旧方案准备的进程不得启动；再次启动使用新方案与新 Java。
+    void componentChangeDuringDirectPreparationCancelsOldPlan()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("准备中");
+        const auto instance = store.create(request);
+        QVERIFY(instance.isValid());
+
+        // 另一份可用的脚本 Java：组件把实例切到它之后，新启动应使用它。
+        const auto jdk2 = sample.temp.filePath("jdk2");
+        sample.put(jdk2 + "/release", "JAVA_VERSION=\"17.0.9\"\nOS_ARCH=\""
+                   + QSysInfo::currentCpuArchitecture().toUtf8() + "\"\n");
+        sample.put(jdk2 + "/bin/java", "#!/bin/sh\nprintf '%s\\n' \"$@\" > \""
+                   + capture.toUtf8() + "/args2.txt\"\nprintf 'Created: 1024x512x4 "
+                   "minecraft:textures/atlas/blocks.png-atlas\\n'\nsleep 2\n");
+        QFile::setPermissions(jdk2 + "/bin/java", QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+
+        InstancesController controller(options);
+        QSemaphore entered;
+        QSemaphore release;
+        LaunchRequest captured;
+        bool gate = true;
+        controller.setLaunchPreparation([&](const LaunchRequest &launchRequest,
+                                           const LaunchCancelToken &cancel) {
+            if (gate) {
+                captured = launchRequest;
+                entered.release();
+                release.acquire();
+            }
+            return prepareLaunch(launchRequest, RuntimeEnvironment::detected(), cancel);
+        });
+        QVERIFY(controller.launchInstance(instance.id));
+        QVERIFY2(entered.tryAcquire(1, 3000), "启动准备没有开始");
+        QCOMPARE(captured.components.versionDirectory, sample.version);
+        QCOMPARE(captured.components.javaExecutable, sample.java + "/bin/java");
+        QVERIFY(captured.components.patches.size() == 0);
+
+        // 准备期间组件变更（Java 字段）：旧准备完成时复核失败并被取消，不创建进程。
+        auto changed = components::current(store.instance(instance.id));
+        changed.javaExecutable = jdk2 + "/bin/java";
+        QString error;
+        QVERIFY2(store.applyComponents(instance.id, changed, &error), qPrintable(error));
+        controller.componentsChanged(instance.id);
+        QCOMPARE(controller.currentInstanceId(), instance.id);
+        release.release(1);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("failed"), 8000);
+        QVERIFY2(controller.launchFailureReason().contains("实例组件在启动准备期间发生变化"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+        QVERIFY(!QFileInfo::exists(capture + "/args2.txt"));
+
+        // 重新启动：请求携带新方案与新 Java，真实启动使用它。
+        gate = false;
+        controller.setLaunchPreparation([&captured](const LaunchRequest &launchRequest,
+                                                    const LaunchCancelToken &cancel) {
+            captured = launchRequest;
+            return prepareLaunch(launchRequest, RuntimeEnvironment::detected(), cancel);
+        });
+        QVERIFY(controller.launchInstance(instance.id));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(capture + "/args2.txt"), 8000);
+        QCOMPARE(captured.javaExecutable, jdk2 + "/bin/java");
+        QCOMPARE(captured.components.javaExecutable, jdk2 + "/bin/java");
+        QCOMPARE(captured.components.versionDirectory, sample.version);
+        QFile secondArgs(capture + "/args2.txt");
+        QVERIFY(secondArgs.open(QIODevice::ReadOnly));
+        const auto secondLines = QString::fromUtf8(secondArgs.readAll()).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(secondLines.value(secondLines.indexOf("--gameDir") + 1), instance.directory);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("running"), 8000);
+        QVERIFY(controller.stopInstance(instance.id));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("idle"), 8000);
+    }
+
+    // 旧 launch() 准备期间组件变化：同样不能沿用旧方案启动进程。
+    void componentChangeDuringLegacyPreparationCancelsOldPlan()
+    {
+#ifndef Q_OS_LINUX
+        QSKIP("The fake Java executable is a POSIX shell script.");
+#endif
+        TempEnvHome home;
+        Sample sample;
+        sample.complete();
+        const auto capture = sample.temp.filePath("capture");
+        sample.scriptJava(capture, 2);
+        auto options = optionsFor(sample, sample.temp.filePath("instances.json"));
+        options.autoCheckOnRestore = false;
+        InstanceStore store(options.instancesFile, options.instancesRoot);
+        InstanceRequest request;
+        request.versionDirectory = sample.version;
+        request.javaExecutable = sample.java + "/bin/java";
+        request.name = QStringLiteral("旧入口");
+        const auto instance = store.create(request);
+        QVERIFY(instance.isValid());
+        InstancesController controller(options);
+        QSemaphore entered;
+        QSemaphore release;
+        LaunchRequest captured;
+        controller.setLaunchPreparation([&](const LaunchRequest &launchRequest,
+                                           const LaunchCancelToken &cancel) {
+            captured = launchRequest;
+            entered.release();
+            release.acquire();
+            return prepareLaunch(launchRequest, RuntimeEnvironment::detected(), cancel);
+        });
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.launch());
+        QVERIFY2(entered.tryAcquire(1, 3000), "启动准备没有开始");
+        QCOMPARE(captured.components.versionDirectory, sample.version);
+        QCOMPARE(captured.components.javaExecutable, sample.java + "/bin/java");
+
+        // 准备期间组件变更（新增核心补丁）：旧方案准备的进程不得启动。
+        auto changed = components::current(store.instance(instance.id));
+        changed.patches = {components::Patch{QString(64, QLatin1Char('a')),
+                                             QStringLiteral("late.jar"), true}};
+        QString error;
+        QVERIFY2(store.applyComponents(instance.id, changed, &error), qPrintable(error));
+        controller.componentsChanged(instance.id);
+        QCOMPARE(controller.currentInstanceId(), instance.id);
+        release.release(1);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.launchState(), QString("failed"), 8000);
+        QVERIFY2(controller.launchFailureReason().contains("实例组件在启动准备期间发生变化"),
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY(controller.runningInstanceId().isEmpty());
+        QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+    }
+
+    // 语言热切换：默认 badge/status 与窗口偏好提示都是启动器自有文案，读取时按当前语言渲染；
+    // 切换只发只读通知，不重新读取/发布实例索引，也不改变检查与启动状态。
+    void defaultStateTextsRetranslateOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        const QString zhBadge = controller.badgeText();
+        const QString zhStatus = controller.statusText();
+        const QString zhWindowText = controller.windowPreferenceText();
+        const QString zhWindowHint = controller.windowPreferenceHint();
+        QCOMPARE(zhBadge, i18n::text("instance.badge.waiting"));
+        QCOMPARE(zhStatus, i18n::text("instance.status.check_no_change"));
+        QVERIFY(!zhWindowText.isEmpty());
+        QSignalSpy statusSpy(&controller, &InstancesController::statusChanged);
+        QSignalSpy instancesSpy(&controller, &InstancesController::instancesChanged);
+        QSignalSpy windowSpy(&controller, &InstancesController::windowPreferenceChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(statusSpy.count() >= 1, "语言切换应通知 badge/status 刷新");
+        QVERIFY2(windowSpy.count() >= 1, "语言切换应通知窗口偏好提示刷新");
+        QCOMPARE(controller.badgeText(), i18n::text("instance.badge.waiting"));
+        QCOMPARE(controller.statusText(), i18n::text("instance.status.check_no_change"));
+        QVERIFY2(controller.badgeText() != zhBadge, qPrintable(controller.badgeText()));
+        QVERIFY2(controller.statusText() != zhStatus, qPrintable(controller.statusText()));
+        QVERIFY2(controller.windowPreferenceText() != zhWindowText,
+                 qPrintable(controller.windowPreferenceText()));
+        QVERIFY2(controller.windowPreferenceHint() != zhWindowHint,
+                 qPrintable(controller.windowPreferenceHint()));
+        // 只读通知：不重新读取或发布实例索引，也不改变检查状态。
+        QCOMPARE(instancesSpy.count(), 0);
+        QVERIFY(!controller.checking());
+        QVERIFY(!controller.running());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(controller.badgeText(), zhBadge);
+        QCOMPARE(controller.statusText(), zhStatus);
+        QCOMPARE(controller.windowPreferenceText(), zhWindowText);
+    }
+
+    // 操作错误与状态栏是启动器自有文案：语言切换后重译，操作结果与实例索引保持原样。
+    void actionErrorRetranslatesOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        QVERIFY(!controller.selectInstance(QStringLiteral("missing-instance")));
+        const QString zhError = controller.actionError();
+        QCOMPARE(zhError, i18n::text("instance.error.select_valid_instance"));
+        QCOMPARE(controller.statusText(), zhError);
+        QSignalSpy actionSpy(&controller, &InstancesController::actionErrorChanged);
+        QSignalSpy statusSpy(&controller, &InstancesController::statusChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(actionSpy.count() >= 1, "语言切换应通知操作错误刷新");
+        QVERIFY2(statusSpy.count() >= 1, "语言切换应通知状态栏刷新");
+        QVERIFY2(controller.actionError() != zhError, qPrintable(controller.actionError()));
+        QCOMPARE(controller.actionError(), i18n::text("instance.error.select_valid_instance"));
+        QCOMPARE(controller.statusText(), controller.actionError());
+        // 操作没有重放：实例索引与选择仍是原来的空态。
+        QCOMPARE(controller.instanceCount(), 0);
+        QVERIFY(controller.currentInstanceId().isEmpty());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(controller.actionError(), zhError);
+    }
+
+    // 可从本控制器生成的启动阶段/原因/建议/检查报告在语言切换后重译；
+    // 启动状态、启动次数、检查进行中的状态与游戏目录都保持不变。
+    void launchPhaseTextsRetranslateOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        DeferredCheck deferred;
+        controller.setOptionsReadinessCheck([&deferred](const QString &, const QString &,
+                                                        const ReadinessOptions &) {
+            return deferred.future;
+        });
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QVERIFY(controller.checking());
+        QVERIFY(!controller.launch());
+        QCOMPARE(controller.launchState(), QString("failed"));
+        QCOMPARE(controller.launchPhaseText(), i18n::text("instance.launch.title.cannot_start"));
+        QCOMPARE(controller.launchDetail(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchFailureReason(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchSuggestion(), i18n::text("instance.launch.suggestion.wait_check"));
+        QCOMPARE(controller.badgeText(), i18n::text("instance.badge.needs_action"));
+        const QString zhPhase = controller.launchPhaseText();
+        const QString zhReason = controller.launchFailureReason();
+        const QString zhSuggestion = controller.launchSuggestion();
+        const QStringList zhIssues = controller.issues();
+        QCOMPARE(zhIssues.size(), 2);
+        const QString zhDiagnostics = controller.diagnosticsText();
+        const int launchCount = controller.launchCount();
+        const QString gamePath = controller.gamePath();
+        QSignalSpy launchSpy(&controller, &InstancesController::launchChanged);
+        QSignalSpy reportSpy(&controller, &InstancesController::reportChanged);
+        QSignalSpy diagnosticsSpy(&controller, &InstancesController::diagnosticsChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(launchSpy.count() >= 1, "语言切换应通知启动阶段刷新");
+        QVERIFY2(reportSpy.count() >= 1, "语言切换应通知检查报告刷新");
+        QVERIFY2(diagnosticsSpy.count() >= 1, "语言切换应通知诊断文本刷新");
+        QCOMPARE(controller.launchPhaseText(), i18n::text("instance.launch.title.cannot_start"));
+        QCOMPARE(controller.launchDetail(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchFailureReason(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchSuggestion(), i18n::text("instance.launch.suggestion.wait_check"));
+        QCOMPARE(controller.badgeText(), i18n::text("instance.badge.needs_action"));
+        QCOMPARE(controller.statusText(), i18n::text("instance.launch.reason.checking"));
+        QVERIFY2(controller.launchPhaseText() != zhPhase, qPrintable(controller.launchPhaseText()));
+        QVERIFY2(controller.launchFailureReason() != zhReason,
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY2(controller.launchSuggestion() != zhSuggestion,
+                 qPrintable(controller.launchSuggestion()));
+        const QStringList enIssues = controller.issues();
+        QCOMPARE(enIssues.size(), 2);
+        QVERIFY2(enIssues.at(0) != zhIssues.at(0), qPrintable(enIssues.at(0)));
+        QVERIFY2(enIssues.at(0).startsWith(i18n::text("instance.report.reason_prefix")),
+                 qPrintable(enIssues.at(0)));
+        QVERIFY2(enIssues.at(0).endsWith(i18n::text("instance.launch.reason.checking")),
+                 qPrintable(enIssues.at(0)));
+        QVERIFY2(controller.diagnosticsText() != zhDiagnostics, "诊断文本应随语言重译");
+        // 启动/检查状态保持不变：语言切换不取消检查、不重新发起启动、不改变目标。
+        QCOMPARE(controller.launchState(), QString("failed"));
+        QCOMPARE(controller.launchCount(), launchCount);
+        QVERIFY(controller.checking());
+        QCOMPARE(controller.gamePath(), gamePath);
+        QVERIFY(!controller.running());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(controller.launchDetail(), zhReason);
+        QCOMPARE(controller.issues(), zhIssues);
+        deferred.finish(readyReport(sample));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.checking(), 5000);
+    }
+
+    // 列表行与实例详情中由启动器生成的说明（加载器、Java、就绪状态）随语言切换重译；
+    // 实例索引与当前选择不变，不重扫磁盘也不改变就绪状态。
+    void listAndDetailTextsRetranslateOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        sample.complete();
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        controller.setJavaPath(sample.java);
+        controller.setGamePath(sample.version);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.createInstance(QString()));
+        QCOMPARE(controller.instanceCount(), 1);
+        InstancesModel *model = controller.model();
+        QCOMPARE(model->rowCount(), 1);
+        const QString id = controller.currentInstanceId();
+        QVERIFY(!id.isEmpty());
+        const QModelIndex row = model->index(0, 0);
+        const QString zhLoader = model->data(row, InstancesModel::LoaderTextRole).toString();
+        const QString zhJava = model->data(row, InstancesModel::JavaTextRole).toString();
+        const QString zhTip = model->data(row, InstancesModel::JavaTipRole).toString();
+        const QString zhReady = model->data(row, InstancesModel::ReadyTextRole).toString();
+        QCOMPARE(zhLoader, i18n::text("instance.loader.vanilla"));
+        QCOMPARE(zhReady, i18n::text("instance.state.ready"));
+        QVERIFY(!zhJava.isEmpty());
+        QVERIFY(!zhTip.isEmpty());
+        QCOMPARE(controller.currentInstanceLoaderText(), zhLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("loaderText")).toString(), zhLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("javaText")).toString(), zhJava);
+        QSignalSpy modelSpy(model, &QAbstractItemModel::dataChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(modelSpy.count() >= 1, "语言切换应通知列表行文本刷新");
+        const QString enLoader = model->data(row, InstancesModel::LoaderTextRole).toString();
+        const QString enReady = model->data(row, InstancesModel::ReadyTextRole).toString();
+        QCOMPARE(enLoader, i18n::text("instance.loader.vanilla"));
+        QCOMPARE(enReady, i18n::text("instance.state.ready"));
+        QVERIFY2(enLoader != zhLoader, qPrintable(enLoader));
+        QVERIFY2(enReady != zhReady, qPrintable(enReady));
+        QVERIFY2(model->data(row, InstancesModel::JavaTextRole).toString() != zhJava,
+                 qPrintable(model->data(row, InstancesModel::JavaTextRole).toString()));
+        QVERIFY2(model->data(row, InstancesModel::JavaTipRole).toString() != zhTip,
+                 qPrintable(model->data(row, InstancesModel::JavaTipRole).toString()));
+        QCOMPARE(controller.currentInstanceLoaderText(), enLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("loaderText")).toString(), enLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("javaText")).toString(),
+                 model->data(row, InstancesModel::JavaTextRole).toString());
+        // 实例索引、选择与就绪状态都不因语言切换改变。
+        QCOMPARE(controller.instanceCount(), 1);
+        QCOMPARE(controller.currentInstanceId(), id);
+        QCOMPARE(controller.gamePath(), sample.version);
+        QVERIFY(controller.ready());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(model->data(row, InstancesModel::LoaderTextRole).toString(), zhLoader);
+        QCOMPARE(model->data(row, InstancesModel::ReadyTextRole).toString(), zhReady);
     }
 };
 

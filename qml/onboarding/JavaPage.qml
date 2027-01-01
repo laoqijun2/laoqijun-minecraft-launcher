@@ -7,7 +7,7 @@ import org.kde.kirigami as Kirigami
 ColumnLayout {
     id: root
     property var controller: null
-    property string title: "Java 运行时"
+    property string title: qsTrId("home.onboarding.step.java")
     spacing: Kirigami.Units.largeSpacing
             
     function syncFromController() {
@@ -28,15 +28,14 @@ ColumnLayout {
     Kirigami.Heading {
         Layout.fillWidth: true
         level: 2
-        text: "Java 运行时"
+        text: qsTrId("home.onboarding.step.java")
     }
 
     QQC2.Label {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         color: Kirigami.Theme.textColor
-        text: "填写 Java 可执行文件路径，或让启动器自动检测系统 Java；"
-              + "没有可用运行时时可以自动下载官方 Java 运行时。"
+        text: qsTrId("home.onboarding.java.intro")
     }
 
     RowLayout {
@@ -46,7 +45,7 @@ ColumnLayout {
         QQC2.TextField {
             id: javaField
             Layout.fillWidth: true
-            placeholderText: "例如 /usr/lib/jvm/java-17-openjdk/bin/java"
+            placeholderText: qsTrId("home.onboarding.java.pathPlaceholder")
             text: root.controller ? root.controller.javaPath : ""
             onTextEdited: {
                 if (root.controller)
@@ -54,11 +53,11 @@ ColumnLayout {
             }
         }
         QQC2.Button {
-            text: "浏览…"
+            text: qsTrId("home.common.browse")
             onClicked: javaFileDialog.open()
         }
         QQC2.Button {
-            text: "自动检测"
+            text: qsTrId("home.onboarding.java.detect")
             onClicked: {
                 if (root.controller)
                     root.controller.detectJava()
@@ -68,8 +67,11 @@ ColumnLayout {
 
     FileDialog {
         id: javaFileDialog
-        title: "选择 Java 可执行文件"
-        nameFilters: ["Java 可执行文件 (*)", "所有文件 (*)"]
+        title: qsTrId("home.onboarding.java.file.title")
+        fileMode: FileDialog.OpenFile
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("home.onboarding.java.file.filter.java"), qsTrId("home.onboarding.java.file.filter.all")]
         onAccepted: {
             var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
             if (root.controller)
@@ -80,7 +82,7 @@ ColumnLayout {
     QQC2.CheckBox {
         id: detectCheck
         Layout.fillWidth: true
-        text: "自动检测系统 Java"
+        text: qsTrId("home.onboarding.java.autoDetect")
         checked: root.controller ? root.controller.autoDetectJava : true
         onToggled: {
             if (root.controller)
@@ -91,7 +93,7 @@ ColumnLayout {
     QQC2.CheckBox {
         id: downloadCheck
         Layout.fillWidth: true
-        text: "未找到时自动下载 Java 运行时"
+        text: qsTrId("home.onboarding.java.autoDownload")
         checked: root.controller ? root.controller.autoDownloadJava : true
         onToggled: {
             if (root.controller)
@@ -102,21 +104,21 @@ ColumnLayout {
     Kirigami.Heading {
         Layout.fillWidth: true
         level: 3
-        text: "内存设置"
+        text: qsTrId("home.onboarding.java.memory.title")
     }
 
     QQC2.Label {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         color: Kirigami.Theme.textColor
-        text: "按本机内存与游戏实例需求设置 Java 的最小与最大堆内存（MB）。"
+        text: qsTrId("home.onboarding.java.memory.intro")
     }
 
     RowLayout {
         Layout.fillWidth: true
         spacing: Kirigami.Units.largeSpacing
 
-        QQC2.Label { text: "最小内存 (MB)" }
+        QQC2.Label { text: qsTrId("home.onboarding.java.memory.min") }
         QQC2.SpinBox {
             id: minSpin
             from: 128
@@ -129,7 +131,7 @@ ColumnLayout {
             }
         }
         Item { Layout.fillWidth: true }
-        QQC2.Label { text: "最大内存 (MB)" }
+        QQC2.Label { text: qsTrId("home.onboarding.java.memory.max") }
         QQC2.SpinBox {
             id: maxSpin
             from: 128

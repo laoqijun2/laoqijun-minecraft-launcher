@@ -1,5 +1,6 @@
 #include "loader.h"
 
+#include "i18n.h"
 #include "install.h"
 #include "versionmeta.h"
 
@@ -50,16 +51,16 @@ bool writeBody(const QString &path, const QByteArray &body)
 bool fetchJson(const QUrl &url, const CatalogFetch &fetch, QByteArray *body, QString *error)
 {
     if (!fetch) {
-        *error = QStringLiteral("未配置取数实现");
+        *error = i18n::text("loaders.common.fetch_not_configured");
         return false;
     }
     QString failure;
     if (!fetch(url, body, &failure)) {
-        *error = failure.isEmpty() ? QStringLiteral("取数失败") : failure;
+        *error = failure.isEmpty() ? i18n::text("loaders.common.fetch_failed") : failure;
         return false;
     }
     if (body->size() > kMaxBodyBytes) {
-        *error = QStringLiteral("响应过大");
+        *error = i18n::text("loaders.common.response_too_large");
         return false;
     }
     return true;
@@ -126,7 +127,7 @@ void addPlanFile(InstallPlan *plan, const DownloadItem &item, bool reusable)
     }
     if (item.size < 0) {
         ++plan->unknownSizes;
-        plan->notes << QStringLiteral("%1 未声明大小，预计下载量未包含它").arg(item.label);
+        plan->notes << i18n::text("loaders.common.unknown_size").arg(item.label);
     } else {
         plan->totalBytes += item.size;
     }
@@ -289,19 +290,18 @@ bool QuiltPlan::chooseBuild()
         const auto *recommended = catalog.latestStable();
         if (!recommended) {
             return fail(catalog.error.isEmpty()
-                            ? QStringLiteral("Quilt Loader 没有适用于 Minecraft %1 的稳定发行版，"
-                                             "请明确选择一个预发布构建")
+                            ? i18n::text("loaders.quilt.build.no_stable_release")
                                   .arg(baseVersion.id)
                             : catalog.error);
         }
         buildVersion = recommended->build;
     }
     if (!mcmeta::safeRelative(buildVersion) || buildVersion.contains('/'))
-        return fail(QStringLiteral("Quilt Loader 构建标识无效：%1").arg(buildVersion));
+        return fail(i18n::text("loaders.quilt.build.invalid_build_id").arg(buildVersion));
     result.kind = LoaderKind::Quilt;
     result.gameVersion = baseVersion.id;
     result.build = buildVersion;
-    result.notes << QStringLiteral("Quilt Loader %1（来自官方 meta.quiltmc.org）")
+    result.notes << i18n::text("loaders.quilt.build.resolved_from_official")
                         .arg(buildVersion);
     return true;
 }
@@ -316,22 +316,22 @@ bool QuiltPlan::readBuildInfo(QJsonObject *single)
     QString fetchError;
     if (!fetchJson(metaUrl(baseVersion.id, buildVersion, {}), fetch, &body, &fetchError)) {
         if (!path.isEmpty() && readBody(path, &body)) {
-            result.notes << QStringLiteral("网络不可用，使用上次缓存的 Quilt Loader 构建信息。");
+            result.notes << i18n::text("loaders.quilt.build.using_cached_build_info");
         } else {
-            return fail(QStringLiteral("无法获取 Quilt Loader %1 的构建信息：%2")
+            return fail(i18n::text("loaders.quilt.build.build_info_fetch_failed")
                             .arg(buildVersion, fetchError));
         }
     } else if (!path.isEmpty() && !writeBody(path, body)) {
-        result.notes << QStringLiteral("无法把 Quilt Loader 构建信息写入本地缓存。");
+        result.notes << i18n::text("loaders.quilt.build.build_info_cache_write_failed");
     }
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isObject())
-        return fail(QStringLiteral("Quilt Loader %1 的构建信息不是有效的 JSON 对象")
+        return fail(i18n::text("loaders.quilt.build.invalid_build_info")
                         .arg(buildVersion));
     *single = document.object();
     const auto loader = single->value(QStringLiteral("loader")).toObject();
     if (loader.value(QStringLiteral("version")).toString() != buildVersion)
-        return fail(QStringLiteral("Quilt Loader %1 的构建信息与请求的构建不一致")
+        return fail(i18n::text("loaders.quilt.build.build_info_mismatch")
                         .arg(buildVersion));
     const auto launcherMeta = single->value(QStringLiteral("launcherMeta")).toObject();
     result.requiredJavaMajor = launcherMeta.value(QStringLiteral("min_java_version")).toInt();
@@ -349,17 +349,17 @@ bool QuiltPlan::readProfile(QJsonObject *profile)
     if (!fetchJson(metaUrl(baseVersion.id, buildVersion, QStringLiteral("/profile/json")), fetch,
                    &body, &fetchError)) {
         if (!path.isEmpty() && readBody(path, &body)) {
-            result.notes << QStringLiteral("网络不可用，使用上次缓存的 Quilt Loader 配置。");
+            result.notes << i18n::text("loaders.quilt.build.using_cached_profile");
         } else {
-            return fail(QStringLiteral("无法获取 Quilt Loader %1 的安装配置：%2")
+            return fail(i18n::text("loaders.quilt.build.profile_fetch_failed")
                             .arg(buildVersion, fetchError));
         }
     } else if (!path.isEmpty() && !writeBody(path, body)) {
-        result.notes << QStringLiteral("无法把 Quilt Loader 安装配置写入本地缓存。");
+        result.notes << i18n::text("loaders.quilt.build.profile_cache_write_failed");
     }
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isObject())
-        return fail(QStringLiteral("Quilt Loader %1 的安装配置不是有效的 JSON 对象")
+        return fail(i18n::text("loaders.quilt.build.invalid_profile")
                         .arg(buildVersion));
     *profile = document.object();
     return true;
@@ -370,26 +370,26 @@ bool QuiltPlan::collectLibraries(const QJsonObject &single, const QJsonObject &p
 {
     const auto fullId = profile.value(QStringLiteral("id")).toString();
     if (fullId.isEmpty() || !mcmeta::safeRelative(fullId) || fullId.contains('/'))
-        return fail(QStringLiteral("Quilt Loader 配置中的版本标识无效：%1").arg(fullId));
+        return fail(i18n::text("loaders.quilt.build.invalid_profile_version_id").arg(fullId));
     const auto inherits = profile.value(QStringLiteral("inheritsFrom")).toString();
     if (inherits != baseVersion.id) {
-        return fail(QStringLiteral("Quilt Loader %1 针对的是 Minecraft %2，而不是 %3")
+        return fail(i18n::text("loaders.quilt.build.minecraft_version_mismatch")
                         .arg(buildVersion,
-                             inherits.isEmpty() ? QStringLiteral("未知") : inherits,
+                             inherits.isEmpty() ? i18n::text("loaders.common.unknown") : inherits,
                              baseVersion.id));
     }
     const auto mainClass = profile.value(QStringLiteral("mainClass")).toString();
     if (mainClass.isEmpty())
-        return fail(QStringLiteral("Quilt Loader %1 的配置缺少主类").arg(buildVersion));
+        return fail(i18n::text("loaders.quilt.build.profile_missing_main_class").arg(buildVersion));
     const auto declaredMain =
         launcherMeta.value(QStringLiteral("mainClass")).toObject().value(QStringLiteral("client"))
             .toString();
     if (!declaredMain.isEmpty() && mainClass != declaredMain) {
-        return fail(QStringLiteral("Quilt Loader %1 的安装配置主类（%2）与构建信息（%3）不一致")
+        return fail(i18n::text("loaders.quilt.build.profile_main_class_mismatch")
                         .arg(buildVersion, mainClass, declaredMain));
     }
     if (!profile.value(QStringLiteral("libraries")).isArray())
-        return fail(QStringLiteral("Quilt Loader %1 的配置缺少依赖库列表").arg(buildVersion));
+        return fail(i18n::text("loaders.quilt.build.profile_missing_libraries").arg(buildVersion));
 
     result.fullId = fullId;
     result.versionDirectory = QDir(gameRoot).filePath(QStringLiteral("versions/") + fullId);
@@ -428,7 +428,7 @@ bool QuiltPlan::collectLibraries(const QJsonObject &single, const QJsonObject &p
         const auto name = library.value(QStringLiteral("name")).toString();
         QString path;
         if (!mavenPath(name, &path))
-            return fail(QStringLiteral("Quilt Loader 依赖库的坐标无效：%1").arg(name));
+            return fail(i18n::text("loaders.quilt.build.invalid_library_coordinate").arg(name));
         if (seen.contains(path)) continue;
         seen.insert(path);
         if (name == expectedLoader) hasLoader = true;
@@ -438,13 +438,13 @@ bool QuiltPlan::collectLibraries(const QJsonObject &single, const QJsonObject &p
         item.relativePath = QStringLiteral("libraries/") + path;
         item.label = name;
         item.category = name.startsWith(QStringLiteral("org.quiltmc:quilt-loader:"))
-            ? QStringLiteral("Quilt Loader")
-            : QStringLiteral("Quilt 依赖库");
+            ? i18n::source("loaders.category.quilt_loader")
+            : i18n::source("loaders.category.quilt_libraries");
         const auto baseText = library.value(QStringLiteral("url")).toString();
         const QUrl baseUrl(baseText);
         if (!allowedQuiltMaven(baseUrl)) {
-            return fail(QStringLiteral("Quilt 依赖库 %1 的来源不在允许的官方 Maven 内：%2")
-                            .arg(name, baseText.isEmpty() ? QStringLiteral("缺少地址")
+            return fail(i18n::text("loaders.quilt.build.library_source_not_allowed")
+                            .arg(name, baseText.isEmpty() ? i18n::text("loaders.common.missing_address")
                                                           : baseText));
         }
         auto normalized = baseText;
@@ -457,23 +457,23 @@ bool QuiltPlan::collectLibraries(const QJsonObject &single, const QJsonObject &p
             QString hashError;
             if (!fetchJson(QUrl(item.url.toString() + QStringLiteral(".sha1")), fetch, &hashBody,
                            &hashError)) {
-                return fail(QStringLiteral("无法取得 Quilt 依赖 %1 的 SHA1 校验值：%2")
+                return fail(i18n::text("loaders.quilt.build.library_sha1_fetch_failed")
                                 .arg(name, hashError));
             }
             if (!hashText(hashBody, &item.sha1))
-                return fail(QStringLiteral("Quilt 依赖 %1 的 SHA1 校验值无效").arg(name));
+                return fail(i18n::text("loaders.quilt.build.invalid_library_sha1").arg(name));
         }
         result.files.append(item);
         if (plan) addPlanFile(plan, item, alreadyPresent(gameRoot, reuseRoot, item));
     }
     if (result.files.isEmpty())
-        return fail(QStringLiteral("Quilt Loader %1 的配置没有依赖库").arg(buildVersion));
+        return fail(i18n::text("loaders.quilt.build.profile_without_libraries").arg(buildVersion));
     if (!hasLoader) {
-        return fail(QStringLiteral("Quilt Loader %1 的安装配置没有引用对应的加载器依赖 %2")
+        return fail(i18n::text("loaders.quilt.build.profile_missing_loader_dependency")
                         .arg(buildVersion, expectedLoader));
     }
     if (!hasHashed) {
-        return fail(QStringLiteral("Quilt Loader %1 的安装配置没有引用映射依赖 %2")
+        return fail(i18n::text("loaders.quilt.build.profile_missing_mapping_dependency")
                         .arg(buildVersion, expectedHashed));
     }
 
@@ -485,20 +485,13 @@ bool QuiltPlan::collectLibraries(const QJsonObject &single, const QJsonObject &p
         layerItem.sha1 = QString::fromLatin1(
             QCryptographicHash::hash(layerBody, QCryptographicHash::Sha1).toHex());
         layerItem.size = layerBody.size();
-        layerItem.category = QStringLiteral("加载器描述");
+        layerItem.category = i18n::source("loaders.category.loader_description");
         layerItem.label = fullId + QStringLiteral(".json");
         addPlanFile(plan, layerItem, alreadyPresent(gameRoot, reuseRoot, layerItem));
 
-        result.notes << QStringLiteral(
-            "Quilt 依赖库来自 Quilt 与 Fabric 官方 Maven（maven.quiltmc.org、"
-            "maven.fabricmc.net）；BMCLAPI 未镜像 Quilt Meta 与这些 Maven，"
-            "Quilt 资源只从发布方的官方来源取得，不经过镜像改写。");
-        result.notes << QStringLiteral(
-            "Quilt Loader 与 hashed 的内容标识来自 Quilt 官方构建信息；"
-            "其余依赖的内容标识来自对应官方 Maven 的 .sha1 文件。");
-        result.notes << QStringLiteral(
-            "Quilt 标准库（QSL）、Fabric API 等模组前置库不随 Quilt Loader 安装；"
-            "需要它们的模组会在依赖补齐时单独判断（工单 26）。");
+        result.notes << i18n::text("loaders.quilt.build.note_dependencies_from_official_maven");
+        result.notes << i18n::text("loaders.quilt.build.note_checksum_sources");
+        result.notes << i18n::text("loaders.quilt.build.note_prerequisite_libraries_not_bundled");
         plan->notes << result.notes;
     }
     return true;
@@ -531,7 +524,7 @@ LoaderCatalog quiltLoaderCatalog(const QString &gameVersion, const CatalogFetch 
     catalog.gameVersion = gameVersion;
     catalog.familyName = loaderKindName(LoaderKind::Quilt);
     if (gameVersion.trimmed().isEmpty()) {
-        catalog.error = QStringLiteral("没有指定游戏版本，无法查找 Quilt Loader");
+        catalog.error = i18n::text("loaders.quilt.catalog.missing_game_version");
         return catalog;
     }
 
@@ -546,26 +539,25 @@ LoaderCatalog quiltLoaderCatalog(const QString &gameVersion, const CatalogFetch 
     if (!fetchJson(listUrl, fetch, &body, &fetchError)) {
         if (!cacheFile.isEmpty() && readBody(cacheFile, &body)) {
             fromCache = true;
-            catalog.notes << QStringLiteral("网络不可用，使用上次缓存的 Quilt Loader 发行版列表。");
+            catalog.notes << i18n::text("loaders.quilt.catalog.using_cached_release_list");
         } else if (isNotFound(fetchError)) {
             // Quilt Meta 对未收录的游戏版本返回 404：保留玩家选择并说明没有匹配发行版。
-            catalog.error = QStringLiteral("Quilt Loader 没有适用于 Minecraft %1 的发行版"
-                                           "（Quilt Meta 未收录该游戏版本）")
+            catalog.error = i18n::text("loaders.quilt.catalog.no_release_for_version")
                                 .arg(gameVersion);
             return catalog;
         } else {
-            catalog.error = QStringLiteral("无法获取 Quilt Loader 发行版：%1").arg(fetchError);
+            catalog.error = i18n::text("loaders.quilt.catalog.fetch_failed").arg(fetchError);
             return catalog;
         }
     }
 
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isArray()) {
-        catalog.error = QStringLiteral("Quilt Loader 发行版响应不是有效的 JSON 数组");
+        catalog.error = i18n::text("loaders.quilt.catalog.invalid_response");
         return catalog;
     }
     if (!fromCache && !cacheFile.isEmpty() && !writeBody(cacheFile, body))
-        catalog.notes << QStringLiteral("无法把 Quilt Loader 发行版列表写入本地缓存。");
+        catalog.notes << i18n::text("loaders.quilt.catalog.cache_write_failed");
 
     catalog.fromCache = fromCache;
     catalog.loaded = true;
@@ -587,15 +579,14 @@ LoaderCatalog quiltLoaderCatalog(const QString &gameVersion, const CatalogFetch 
                   return compareVersions(left.build, right.build) > 0;
               });
     if (catalog.entries.isEmpty()) {
-        catalog.error = QStringLiteral("Quilt Loader 没有适用于 Minecraft %1 的发行版"
-                                       "（上游未返回任何构建）")
+        catalog.error = i18n::text("loaders.quilt.catalog.no_release_from_upstream")
                             .arg(gameVersion);
         return catalog;
     }
     if (auto *stable = const_cast<LoaderCatalogEntry *>(catalog.latestStable()))
         stable->recommended = true;
     else
-        catalog.notes << QStringLiteral("Quilt Loader 目前没有稳定版构建，界面会列出可选构建。");
+        catalog.notes << i18n::text("loaders.quilt.catalog.no_stable_release");
     return catalog;
 }
 
@@ -613,15 +604,15 @@ bool resolveQuiltLoaderBuild(const LoaderSelection &selection, const CatalogVers
         return false;
     };
     if (!selection.valid())
-        return failNow(QStringLiteral("没有选择模组加载器"));
+        return failNow(i18n::text("loaders.common.no_loader_selected"));
     if (selection.kind != LoaderKind::Quilt)
-        return failNow(QStringLiteral("%1 不是 Quilt Loader").arg(loaderKindName(selection.kind)));
+        return failNow(i18n::text("loaders.quilt.build.wrong_loader_kind").arg(loaderKindName(selection.kind)));
     if (baseVersion.id.isEmpty() || !mcmeta::safeRelative(baseVersion.id)
         || baseVersion.id.contains('/')) {
-        return failNow(QStringLiteral("游戏版本标识不能安全地用作路径：%1").arg(baseVersion.id));
+        return failNow(i18n::text("loaders.common.unsafe_version_path").arg(baseVersion.id));
     }
-    if (gameRoot.isEmpty()) return failNow(QStringLiteral("没有指定启动器管理的游戏目录"));
-    if (!fetch) return failNow(QStringLiteral("未配置取数实现"));
+    if (gameRoot.isEmpty()) return failNow(i18n::text("loaders.common.no_game_root"));
+    if (!fetch) return failNow(i18n::text("loaders.common.fetch_not_configured"));
 
     QuiltPlan runner(selection, baseVersion, fetch, cache, gameRoot, reuseRoot, plan, build);
     return runner.run(error);

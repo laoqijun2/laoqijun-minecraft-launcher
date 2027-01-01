@@ -44,14 +44,14 @@ QQC2.Dialog {
         return id || ""
     }
     title: root.running
-           ? (root.versionId !== "" ? "正在安装 " + root.versionId : "正在安装游戏版本")
+           ? (root.versionId !== "" ? qsTrId("download.progress.title.installing").arg(root.versionId) : qsTrId("download.progress.title.installingNoVersion"))
            : root.state === "succeeded"
-             ? (root.versionId !== "" ? "安装完成 " + root.versionId : "安装完成")
+             ? (root.versionId !== "" ? qsTrId("download.progress.title.succeeded").arg(root.versionId) : qsTrId("download.progress.title.succeededNoVersion"))
              : root.state === "cancelled"
-               ? (root.versionId !== "" ? "已取消 " + root.versionId : "已取消")
+               ? (root.versionId !== "" ? qsTrId("download.progress.title.cancelled").arg(root.versionId) : qsTrId("download.progress.title.cancelledNoVersion"))
                : root.state === "failed"
-                 ? (root.versionId !== "" ? "安装未完成 " + root.versionId : "安装未完成")
-                 : (root.versionId !== "" ? "正在安装 " + root.versionId : "正在安装游戏版本")
+                 ? (root.versionId !== "" ? qsTrId("download.progress.title.failed").arg(root.versionId) : qsTrId("download.progress.title.failedNoVersion"))
+                 : (root.versionId !== "" ? qsTrId("download.progress.title.installing").arg(root.versionId) : qsTrId("download.progress.title.installingNoVersion"))
 
     onOpened: root.errorText = ""
     onClosed: {
@@ -72,7 +72,7 @@ QQC2.Dialog {
         if (!root.controller.retryInstall()) {
             root.errorText = root.controller.installBlockedReason !== ""
                            ? root.controller.installBlockedReason
-                           : "当前无法继续安装，请关闭后检查安装清单与下载源。"
+                           : qsTrId("download.progress.error.blocked")
         } else {
             root.errorText = ""
         }
@@ -160,7 +160,7 @@ QQC2.Dialog {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
-                        text: "可以关闭这个对话框让安装继续在后台进行；关闭不会取消安装。"
+                        text: qsTrId("download.progress.backgroundHint")
                     }
                 }
 
@@ -175,7 +175,7 @@ QQC2.Dialog {
                         wrapMode: Text.Wrap
                         font.bold: true
                         color: Kirigami.Theme.positiveTextColor
-                        text: "已取消，已下载内容已保留，下次可续传"
+                        text: qsTrId("download.progress.cancelled")
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
@@ -209,7 +209,7 @@ QQC2.Dialog {
                     QQC2.Button {
                         objectName: "recoverMetadataInstallButton"
                         visible: root.controller !== null && root.controller.installGated
-                        text: "仅为元数据改用其他来源，然后重试"
+                        text: qsTrId("download.progress.recover.metadata")
                         onClicked: {
                             if (root.controller)
                                 root.controller.recoverMetadataSource()
@@ -223,7 +223,7 @@ QQC2.Dialog {
                         visible: root.controller !== null && root.controller.pausedFiles.length > 0
                         font.bold: true
                         color: Kirigami.Theme.textColor
-                        text: "暂停的文件（其他文件仍遵守锁定来源）"
+                        text: qsTrId("download.progress.paused.title")
                     }
                     Repeater {
                         model: root.controller ? root.controller.pausedFiles : []
@@ -266,14 +266,14 @@ QQC2.Dialog {
                                     wrapMode: Text.Wrap
                                     visible: pausedCard.modelData.hasLocalFile === true
                                     color: Kirigami.Theme.textColor
-                                    text: "已选本地补件：" + (pausedCard.modelData.localFile || "")
+                                    text: qsTrId("download.progress.paused.localFile").arg(pausedCard.modelData.localFile || "")
                                 }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: Kirigami.Units.smallSpacing
                                     QQC2.Button {
                                         objectName: "recoverLocalButton"
-                                        text: "选择本地补件…"
+                                        text: qsTrId("download.progress.paused.chooseLocal")
                                         onClicked: {
                                             root.pendingPausePath = pausedCard.modelData.relativePath || ""
                                             localFileDialog.open()
@@ -281,7 +281,7 @@ QQC2.Dialog {
                                     }
                                     QQC2.Button {
                                         objectName: "recoverOtherSourceButton"
-                                        text: "仅为此文件换源"
+                                        text: qsTrId("download.progress.paused.otherSource")
                                         enabled: pausedCard.modelData.allowOtherSource === true
                                         onClicked: {
                                             if (root.controller && pausedCard.modelData.relativePath)
@@ -305,7 +305,7 @@ QQC2.Dialog {
                         wrapMode: Text.Wrap
                         font.bold: true
                         color: Kirigami.Theme.positiveTextColor
-                        text: "安装完成"
+                        text: qsTrId("download.progress.succeeded")
                     }
                     QQC2.Label {
                         objectName: "installSummaryTextLabel"
@@ -329,7 +329,7 @@ QQC2.Dialog {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
-                    text: root.controller ? root.controller.installStatusText : "尚未开始安装"
+                    text: root.controller ? root.controller.installStatusText : qsTrId("download.progress.idle")
                 }
 
                 QQC2.Label {
@@ -351,7 +351,7 @@ QQC2.Dialog {
         QQC2.Button {
             objectName: "cancelInstallButton"
             visible: root.running
-            text: root.controller && root.controller.cancelling ? "正在取消…" : "取消安装"
+            text: root.controller && root.controller.cancelling ? qsTrId("download.progress.cancelling") : qsTrId("download.progress.cancelInstall")
             onClicked: {
                 if (root.controller)
                     root.controller.cancel()
@@ -360,13 +360,13 @@ QQC2.Dialog {
         QQC2.Button {
             objectName: "closeProgressButton"
             visible: !root.running
-            text: "关闭"
+            text: qsTrId("download.progress.close")
             onClicked: root.close()
         }
         QQC2.Button {
             objectName: "retryInstallButton"
             visible: root.state === "cancelled" || root.state === "failed"
-            text: root.state === "cancelled" ? "继续安装" : "重试安装"
+            text: root.state === "cancelled" ? qsTrId("download.progress.continueInstall") : qsTrId("download.progress.retryInstall")
             highlighted: true
             enabled: root.controller !== null && root.controller.installReady
             onClicked: root.retry()
@@ -374,7 +374,7 @@ QQC2.Dialog {
         QQC2.Button {
             objectName: "launchGameButton"
             visible: root.state === "succeeded"
-            text: "启动游戏"
+            text: qsTrId("download.progress.launch")
             highlighted: true
             onClicked: {
                 root.close()
@@ -386,8 +386,10 @@ QQC2.Dialog {
     // 为暂停文件选择经校验的本地补件（本地文件路径由 FileDialog 选择后交给控制器校验）。
     FileDialog {
         id: localFileDialog
-        title: "选择本地补件"
+        title: qsTrId("download.progress.localFile.title")
         fileMode: FileDialog.OpenFile
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
         onAccepted: {
             var target = root.pendingPausePath
             root.pendingPausePath = ""

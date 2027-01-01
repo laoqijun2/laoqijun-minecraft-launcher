@@ -3,6 +3,7 @@
 #include "accounts.h"
 #include "auth.h"
 #include "credentials.h"
+#include "i18n.h"
 #include "launchidentity.h"
 
 #include <QFutureWatcher>
@@ -18,6 +19,32 @@
 #include <memory>
 
 class AppController;
+
+// 控制器状态里保存的界面文案。稳定键消息（i18n::Message）在 getter 渲染时按当前语言求值；
+// 个别需要拼接/嵌套的文案用 builder 在渲染时从稳定状态数据重算，绝不从已翻译字符串反查键，
+// 也不把动态用户数据当键。外部文本用 i18n::Message::raw 原样直通。
+class AccountsText {
+public:
+    AccountsText() = default;
+    AccountsText(const i18n::Message &message) : m_message(message) {}
+    static AccountsText fromBuilder(std::function<QString()> builder)
+    {
+        AccountsText text;
+        text.m_builder = std::move(builder);
+        return text;
+    }
+    QString render() const { return m_builder ? m_builder() : m_message.render(); }
+    bool isEmpty() const { return m_builder ? m_builder().isEmpty() : m_message.isEmpty(); }
+    void clear()
+    {
+        m_message.clear();
+        m_builder = nullptr;
+    }
+
+private:
+    i18n::Message m_message;
+    std::function<QString()> m_builder;
+};
 
 // 账号与微软登录控制器（工单 06）：把 Home 的离线账号、微软登录（浏览器 loopback + PKCE、
 // 设备码）、静默刷新、登出与多账号切换提取为不依赖控件的 QObject，供 AccountsPage 绑定。
@@ -94,9 +121,9 @@ public:
     QString deviceCode() const { return m_deviceCode; }
     QString deviceVerificationUri() const { return m_deviceVerificationUri; }
     int deviceCodeExpiresIn() const { return m_deviceRemaining; }
-    QString statusText() const { return m_statusText; }
-    QString failureText() const { return m_failureText; }
-    QString failureSuggestion() const { return m_failureSuggestion; }
+    QString statusText() const { return m_statusText.render(); }
+    QString failureText() const { return m_failureText.render(); }
+    QString failureSuggestion() const { return m_failureSuggestion.render(); }
     bool hasFailure() const { return !m_failureText.isEmpty(); }
     bool microsoftConfigured() const { return m_setup.config.configured(); }
 
@@ -137,10 +164,14 @@ private:
     void ensureAuth();
     void beginSignIn(MicrosoftAuthMode mode);
     void cancelSignInSilently();
-    void setFailure(const QString &reason, const QString &suggestion, const QString &status);
+    void setFailure(const AccountsText &reason, const AccountsText &suggestion,
+                    const AccountsText &status, const AccountsText &suffix = AccountsText());
     void clearFailure();
-    void setStatus(const QString &text);
-    void showMicrosoftFailure(const MicrosoftAuthResult &result, const QString &suffix = QString());
+    void setStatus(const AccountsText &text);
+    // 语言热切换：状态/错误/保护说明都是按稳定键保存的 i18n::Message（或同等 builder），
+    // 读取时渲染；这里只重新广播只读文案的 NOTIFY 信号，不改业务状态、不触发任何操作。
+    void retranslate();
+    void showMicrosoftFailure(const MicrosoftAuthResult &result, const AccountsText &suffix = AccountsText());
     void applySignInSuccess(const MicrosoftIdentity &identity);
     void signInFinished();
     void refreshFinished();
@@ -180,8 +211,8 @@ private:
     bool m_signInPending = false;
     bool m_cancelRequested = false;
     bool m_cancelSilent = false;
-    QString m_cancelReason;
-    QString m_cancelSuggestion;
+    AccountsText m_cancelReason;
+    AccountsText m_cancelSuggestion;
     QString m_taskId;
     QString m_refreshTaskId;
 
@@ -193,9 +224,10 @@ private:
     // 刷新任务启动时会重置 MicrosoftAuth 的取消标志：取消刷新期间持续重设，避免早期取消被吞掉。
     QTimer m_refreshCancelTimer;
 
-    QString m_statusText;
-    QString m_failureText;
-    QString m_failureSuggestion;
+    AccountsText m_statusText;
+    AccountsText m_failureText;
+    AccountsText m_failureSuggestion;
+    AccountsText m_failureSuffix;
 
     QFutureWatcher<MicrosoftAuthResult> m_signInWatcher;
     QFutureWatcher<MicrosoftAuthResult> m_refreshWatcher;

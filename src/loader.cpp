@@ -1,5 +1,6 @@
 #include "loader.h"
 
+#include "i18n.h"
 #include "install.h"
 #include "versionmeta.h"
 
@@ -47,16 +48,16 @@ bool writeBody(const QString &path, const QByteArray &body)
 bool fetchJson(const QUrl &url, const CatalogFetch &fetch, QByteArray *body, QString *error)
 {
     if (!fetch) {
-        *error = QStringLiteral("未配置取数实现");
+        *error = i18n::text("loaders.common.fetch_not_configured");
         return false;
     }
     QString failure;
     if (!fetch(url, body, &failure)) {
-        *error = failure.isEmpty() ? QStringLiteral("取数失败") : failure;
+        *error = failure.isEmpty() ? i18n::text("loaders.common.fetch_failed") : failure;
         return false;
     }
     if (body->size() > kMaxBodyBytes) {
-        *error = QStringLiteral("响应过大");
+        *error = i18n::text("loaders.common.response_too_large");
         return false;
     }
     return true;
@@ -102,7 +103,7 @@ void addPlanFile(InstallPlan *plan, const DownloadItem &item, bool reusable)
     }
     if (item.size < 0) {
         ++plan->unknownSizes;
-        plan->notes << QStringLiteral("%1 未声明大小，预计下载量未包含它").arg(item.label);
+        plan->notes << i18n::text("loaders.common.unknown_size").arg(item.label);
     } else {
         plan->totalBytes += item.size;
     }
@@ -212,23 +213,23 @@ const LoaderCatalogEntry *LoaderCatalog::latestStable() const
 QString loaderMetadataCategory(const QUrl &url)
 {
     const auto host = url.host().toLower();
-    if (host.endsWith(QStringLiteral("fabricmc.net"))) return QStringLiteral("Fabric 加载器元数据");
-    if (host.endsWith(QStringLiteral("quiltmc.org"))) return QStringLiteral("Quilt 加载器元数据");
-    if (host.endsWith(QStringLiteral("minecraftforge.net"))) return QStringLiteral("Forge 加载器元数据");
+    if (host.endsWith(QStringLiteral("fabricmc.net"))) return i18n::source("loaders.meta_category.fabric");
+    if (host.endsWith(QStringLiteral("quiltmc.org"))) return i18n::source("loaders.meta_category.quilt");
+    if (host.endsWith(QStringLiteral("minecraftforge.net"))) return i18n::source("loaders.meta_category.forge");
     if (host.endsWith(QStringLiteral("legacyfabric.net")))
-        return QStringLiteral("Legacy Fabric 加载器元数据");
+        return i18n::source("loaders.meta_category.legacy_fabric");
     if (host == QStringLiteral("maven.neoforged.net")
         || host.endsWith(QStringLiteral(".neoforged.net"))) {
         // BMCLAPI 文档给出了 NeoForge Maven 映射，安装器与 .asc 可由镜像提供；
         // 但它没有同步 .sha1/.sha256 校验值，因此校验值单独归类，只让官方源提供。
         const auto path = url.path();
         if (path.endsWith(QStringLiteral(".sha1")) || path.endsWith(QStringLiteral(".sha256")))
-            return QStringLiteral("NeoForge 校验值");
+            return i18n::source("loaders.meta_category.neoforge_checksum");
         if (path.endsWith(QStringLiteral(".asc")))
-            return QStringLiteral("NeoForge 安装器签名");
-        return QStringLiteral("NeoForge 加载器元数据");
+            return i18n::source("loaders.meta_category.neoforge_installer_signature");
+        return i18n::source("loaders.meta_category.neoforge");
     }
-    return QStringLiteral("加载器元数据");
+    return i18n::source("loaders.meta_category.generic");
 }
 
 CatalogFetch policyLoaderFetch(const CatalogFetch &fetch, const DownloadSourcePolicy &policy,
@@ -246,7 +247,7 @@ CatalogFetch policyLoaderFetch(const CatalogFetch &fetch, const DownloadSourcePo
             && url.host().toLower().contains(QStringLiteral("bangbang93.com"))) {
             if (gated) *gated = true;
             const auto message =
-                QStringLiteral("锁定的官方源不请求 BMCLAPI 镜像（未授权仅为元数据临时换源）：%1")
+                i18n::text("loaders.metadata.locked_official_source_mirror_blocked")
                     .arg(category);
             if (gateError) *gateError = message;
             if (error) *error = message;
@@ -285,13 +286,12 @@ LoaderCatalog loadLoaderCatalog(LoaderKind kind, const QString &gameVersion,
     catalog.familyName = loaderKindName(kind);
     if (kind != LoaderKind::Fabric) {
         catalog.error =
-            QStringLiteral("%1 的发行版取数尚未接入；当前支持 Fabric Loader、Quilt Loader、"
-                           "Legacy Fabric、LiteLoader 与 Forge")
+            i18n::text("loaders.catalog.family_not_implemented")
                 .arg(loaderKindName(kind));
         return catalog;
     }
     if (gameVersion.trimmed().isEmpty()) {
-        catalog.error = QStringLiteral("没有指定游戏版本，无法查找 Fabric Loader");
+        catalog.error = i18n::text("loaders.fabric.catalog.missing_game_version");
         return catalog;
     }
 
@@ -306,22 +306,22 @@ LoaderCatalog loadLoaderCatalog(LoaderKind kind, const QString &gameVersion,
     if (!fetchJson(listUrl, fetch, &body, &fetchError)) {
         if (!cacheFile.isEmpty() && readBody(cacheFile, &body)) {
             catalog.fromCache = true;
-            catalog.notes << QStringLiteral("网络不可用，使用上次缓存的 Fabric Loader 发行版列表。");
+            catalog.notes << i18n::text("loaders.fabric.catalog.using_cached_release_list");
             fetched = true;
         } else {
-            catalog.error = QStringLiteral("无法获取 Fabric Loader 发行版：%1").arg(fetchError);
+            catalog.error = i18n::text("loaders.fabric.catalog.fetch_failed").arg(fetchError);
             return catalog;
         }
     } else {
         fetched = true;
         if (!cacheFile.isEmpty() && !writeBody(cacheFile, body))
-            catalog.notes << QStringLiteral("无法把 Fabric Loader 发行版列表写入本地缓存。");
+            catalog.notes << i18n::text("loaders.fabric.catalog.cache_write_failed");
     }
     if (!fetched) return catalog;
 
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isArray()) {
-        catalog.error = QStringLiteral("Fabric Loader 发行版响应不是有效的 JSON 数组");
+        catalog.error = i18n::text("loaders.fabric.catalog.invalid_response");
         return catalog;
     }
     catalog.loaded = true;
@@ -339,15 +339,14 @@ LoaderCatalog loadLoaderCatalog(LoaderKind kind, const QString &gameVersion,
         catalog.entries.append(parsed);
     }
     if (catalog.entries.isEmpty()) {
-        catalog.error = QStringLiteral("Fabric Loader 没有适用于 Minecraft %1 的发行版（上游未返回"
-                                       "任何构建）")
+        catalog.error = i18n::text("loaders.fabric.catalog.no_release_for_version")
                             .arg(gameVersion);
         return catalog;
     }
     if (auto *stable = const_cast<LoaderCatalogEntry *>(catalog.latestStable()))
         stable->recommended = true;
     else
-        catalog.notes << QStringLiteral("Fabric Loader 目前没有标记为稳定的构建，界面会列出可选构建。");
+        catalog.notes << i18n::text("loaders.fabric.catalog.no_stable_release");
     if (catalog.fromCache && !catalog.notes.isEmpty()) {
         // 保留缓存说明；缓存内容已经过 JSON 校验。
     }
@@ -367,7 +366,7 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
         if (error) *error = message;
         return false;
     };
-    if (!selection.valid()) return fail(QStringLiteral("没有选择模组加载器"));
+    if (!selection.valid()) return fail(i18n::text("loaders.common.no_loader_selected"));
     if (selection.kind == LoaderKind::Quilt) {
         return resolveQuiltLoaderBuild(selection, baseVersion, fetch, cache, gameRoot, reuseRoot,
                                        plan, build, error);
@@ -388,16 +387,15 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
                                           reuseRoot, plan, build, error);
     if (selection.kind != LoaderKind::Fabric) {
         return fail(
-            QStringLiteral("%1 的安装清单尚未接入；当前支持 Fabric Loader、Quilt Loader、"
-                           "Legacy Fabric、LiteLoader 与 Forge")
+            i18n::text("loaders.plan.family_not_implemented")
                 .arg(loaderKindName(selection.kind)));
     }
     if (baseVersion.id.isEmpty() || !mcmeta::safeRelative(baseVersion.id)
         || baseVersion.id.contains('/')) {
-        return fail(QStringLiteral("游戏版本标识不能安全地用作路径：%1").arg(baseVersion.id));
+        return fail(i18n::text("loaders.common.unsafe_version_path").arg(baseVersion.id));
     }
-    if (gameRoot.isEmpty()) return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+    if (gameRoot.isEmpty()) return fail(i18n::text("loaders.common.no_game_root"));
+    if (!fetch) return fail(i18n::text("loaders.common.fetch_not_configured"));
 
     LoaderBuild result;
     result.kind = LoaderKind::Fabric;
@@ -410,28 +408,28 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
         const auto *recommended = catalog.latestStable();
         if (!recommended) {
             return fail(catalog.error.isEmpty()
-                            ? QStringLiteral("Fabric Loader 没有适用于 Minecraft %1 的稳定发行版")
+                            ? i18n::text("loaders.fabric.build.no_stable_release")
                                   .arg(baseVersion.id)
                             : catalog.error);
         }
         buildVersion = recommended->build;
     }
     if (!mcmeta::safeRelative(buildVersion) || buildVersion.contains('/'))
-        return fail(QStringLiteral("Fabric Loader 构建标识无效：%1").arg(buildVersion));
+        return fail(i18n::text("loaders.fabric.build.invalid_build_id").arg(buildVersion));
     result.build = buildVersion;
-    if (plan) plan->notes << QStringLiteral("Fabric Loader %1（来自官方 meta.fabricmc.net）")
+    if (plan) plan->notes << i18n::text("loaders.fabric.build.resolved_from_official")
                                  .arg(buildVersion);
 
     // 单个构建的元数据：主类与最低 Java 版本。
     QByteArray singleBody;
     QString singleError;
     if (!fetchJson(metaUrl(baseVersion.id, buildVersion, {}), fetch, &singleBody, &singleError))
-        return fail(QStringLiteral("无法获取 Fabric Loader %1 的元数据：%2")
+        return fail(i18n::text("loaders.fabric.build.metadata_fetch_failed")
                         .arg(buildVersion, singleError));
     const auto single = QJsonDocument::fromJson(singleBody).object();
     const auto loaderObject = single.value(QStringLiteral("loader")).toObject();
     if (loaderObject.value(QStringLiteral("version")).toString() != buildVersion)
-        return fail(QStringLiteral("Fabric Loader %1 的元数据与请求的构建不一致")
+        return fail(i18n::text("loaders.fabric.build.metadata_mismatch")
                         .arg(buildVersion));
     const auto launcherMeta = single.value(QStringLiteral("launcherMeta")).toObject();
     result.requiredJavaMajor =
@@ -450,33 +448,33 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
                    &profileBody, &profileError)) {
         if (!profileCache.isEmpty() && readBody(profileCache, &profileBody)) {
             profileCached = true;
-            result.notes << QStringLiteral("网络不可用，使用上次缓存的 Fabric Loader 配置。");
+            result.notes << i18n::text("loaders.fabric.build.using_cached_profile");
         } else {
-            return fail(QStringLiteral("无法获取 Fabric Loader %1 的安装配置：%2")
+            return fail(i18n::text("loaders.fabric.build.profile_fetch_failed")
                             .arg(buildVersion, profileError));
         }
     } else if (!profileCache.isEmpty() && !writeBody(profileCache, profileBody)) {
-        result.notes << QStringLiteral("无法把 Fabric Loader 安装配置写入本地缓存。");
+        result.notes << i18n::text("loaders.fabric.build.profile_cache_write_failed");
     }
     Q_UNUSED(profileCached);
     const auto profileDocument = QJsonDocument::fromJson(profileBody);
     if (!profileDocument.isObject())
-        return fail(QStringLiteral("Fabric Loader %1 的安装配置不是有效的 JSON 对象")
+        return fail(i18n::text("loaders.fabric.build.invalid_profile")
                         .arg(buildVersion));
     const auto profile = profileDocument.object();
     const auto fullId = profile.value(QStringLiteral("id")).toString();
     if (fullId.isEmpty() || !mcmeta::safeRelative(fullId) || fullId.contains('/'))
-        return fail(QStringLiteral("Fabric Loader 配置中的版本标识无效：%1").arg(fullId));
+        return fail(i18n::text("loaders.fabric.build.invalid_profile_version_id").arg(fullId));
     const auto inherits = profile.value(QStringLiteral("inheritsFrom")).toString();
     if (inherits != baseVersion.id) {
-        return fail(QStringLiteral("Fabric Loader %1 针对的是 Minecraft %2，而不是 %3")
-                        .arg(buildVersion, inherits.isEmpty() ? QStringLiteral("未知") : inherits,
+        return fail(i18n::text("loaders.fabric.build.minecraft_version_mismatch")
+                        .arg(buildVersion, inherits.isEmpty() ? i18n::text("loaders.common.unknown") : inherits,
                              baseVersion.id));
     }
     if (profile.value(QStringLiteral("mainClass")).toString().isEmpty())
-        return fail(QStringLiteral("Fabric Loader %1 的配置缺少主类").arg(buildVersion));
+        return fail(i18n::text("loaders.fabric.build.profile_missing_main_class").arg(buildVersion));
     if (!profile.value(QStringLiteral("libraries")).isArray())
-        return fail(QStringLiteral("Fabric Loader %1 的配置缺少依赖库列表").arg(buildVersion));
+        return fail(i18n::text("loaders.fabric.build.profile_missing_libraries").arg(buildVersion));
 
     result.fullId = fullId;
     result.versionDirectory = QDir(gameRoot).filePath(QStringLiteral("versions/") + fullId);
@@ -491,7 +489,7 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
         QUrl url;
         if (!loaderMavenArtifact(name, library.value(QStringLiteral("url")).toString(), &path,
                                  &url)) {
-            return fail(QStringLiteral("Fabric Loader 依赖库的坐标无效：%1").arg(name));
+            return fail(i18n::text("loaders.fabric.build.invalid_library_coordinate").arg(name));
         }
         if (seen.contains(path)) continue;
         seen.insert(path);
@@ -499,8 +497,8 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
         item.relativePath = QStringLiteral("libraries/") + path;
         item.label = name;
         item.category = name.startsWith(QStringLiteral("net.fabricmc:fabric-loader:"))
-            ? QStringLiteral("Fabric Loader")
-            : QStringLiteral("Fabric 依赖库");
+            ? i18n::source("loaders.category.fabric_loader")
+            : i18n::source("loaders.category.fabric_libraries");
         item.url = url;
         item.sha1 = library.value(QStringLiteral("sha1")).toString().trimmed().toLower();
         item.size = library.value(QStringLiteral("size")).toInteger(-1);
@@ -511,11 +509,11 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
             QString hashError;
             if (!fetchJson(QUrl(item.url.toString() + QStringLiteral(".sha1")), fetch, &hashBody,
                            &hashError)) {
-                return fail(QStringLiteral("无法取得 Fabric 依赖 %1 的 SHA1 校验值：%2")
+                return fail(i18n::text("loaders.fabric.build.library_sha1_fetch_failed")
                                 .arg(name, hashError));
             }
             if (!hashText(hashBody, &item.sha1))
-                return fail(QStringLiteral("Fabric 依赖 %1 的 SHA1 校验值无效").arg(name));
+                return fail(i18n::text("loaders.fabric.build.invalid_library_sha1").arg(name));
         }
         result.files.append(item);
         if (plan) addPlanFile(plan, item, alreadyPresent(gameRoot, reuseRoot, item));
@@ -529,17 +527,14 @@ bool buildLoaderPlan(const LoaderSelection &selection, const CatalogVersion &bas
         layerItem.sha1 = QString::fromLatin1(
             QCryptographicHash::hash(result.layerBody, QCryptographicHash::Sha1).toHex());
         layerItem.size = result.layerBody.size();
-        layerItem.category = QStringLiteral("加载器描述");
+        layerItem.category = i18n::source("loaders.category.loader_description");
         layerItem.label = fullId + QStringLiteral(".json");
         addPlanFile(plan, layerItem, alreadyPresent(gameRoot, reuseRoot, layerItem));
 
         // 前置库与加载器分开：Fabric API 不随加载器安装，由模组依赖补齐判断。
-        categoryFor(plan, QStringLiteral("Fabric API"));
-        result.notes << QStringLiteral(
-            "Fabric API 是前置库，不随 Fabric Loader 安装；需要它的模组会在依赖补齐时"
-            "单独判断（工单 26）。");
-        result.notes << QStringLiteral("Fabric Loader 的依赖库来自官方 Maven"
-                                       "（maven.fabricmc.net），不经过镜像改写。");
+        categoryFor(plan, i18n::source("loaders.category.fabric_api"));
+        result.notes << i18n::text("loaders.fabric.build.note_fabric_api_prerequisite");
+        result.notes << i18n::text("loaders.fabric.build.note_dependencies_from_official_maven");
         plan->notes << result.notes;
     }
 
@@ -562,7 +557,7 @@ bool installLoaderBuild(const LoaderBuild &build, const LoaderInstallContext &co
         return false;
     };
     if (!build.valid()) {
-        return fail(build.error.isEmpty() ? QStringLiteral("加载器构建无效") : build.error);
+        return fail(build.error.isEmpty() ? i18n::text("loaders.common.loader_build_invalid") : build.error);
     }
     if (build.kind == LoaderKind::Forge || build.kind == LoaderKind::NeoForge)
         return installForgeLoaderBuild(build, context, result, error);
@@ -570,12 +565,12 @@ bool installLoaderBuild(const LoaderBuild &build, const LoaderInstallContext &co
     // 分层加载器（Fabric/Quilt/Legacy Fabric）共用同一条安装路径；安装器类加载器
     // （Forge/NeoForge）由各自模块提供 install*LoaderBuild，不经过这里。
     if (build.layer.isEmpty() || !build.installerUrl.isEmpty()) {
-        return fail(QStringLiteral("%1 的安装路径尚未接入").arg(familyName));
+        return fail(i18n::text("loaders.common.install_path_not_supported").arg(familyName));
     }
     if (!context.download)
-        return fail(QStringLiteral("未配置下载实现，无法安装 %1").arg(familyName));
+        return fail(i18n::text("loaders.common.download_not_configured").arg(familyName));
     if (context.gameRoot.isEmpty())
-        return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
+        return fail(i18n::text("loaders.common.no_game_root"));
 
     DownloadOptions options = context.downloadOptions;
     options.allowSourceSwitch = context.source.allowsSourceSwitch();
@@ -600,20 +595,18 @@ bool installLoaderBuild(const LoaderBuild &build, const LoaderInstallContext &co
             QStringList paused;
             for (const auto &file : downloads.files) {
                 if (file.paused)
-                    paused << QStringLiteral("%1（%2）").arg(file.label, file.relativePath);
+                    paused << i18n::text("forge.common.parenthesized").arg(file.label, file.relativePath);
             }
-            return fail(QStringLiteral("%1 有 %2 个文件因锁定来源缺项暂停：%3。已通过校验的文件保留；"
-                                       "可重试、为暂停文件选择经 SHA1 校验的本地补件，"
-                                       "或仅为该文件临时改用另一来源；其他文件与之后的安装仍遵守%4锁定")
+            return fail(i18n::text("loaders.install.locked_source_paused")
                             .arg(familyName)
                             .arg(downloads.paused)
-                            .arg(paused.join(QStringLiteral("，")))
+                            .arg(paused.join(i18n::text("forge.common.comma_separator")))
                             .arg(context.source.name()));
         }
-        return fail(QStringLiteral("%1 有 %2 个文件未能安装：%3")
+        return fail(i18n::text("loaders.install.files_failed")
                         .arg(familyName)
                         .arg(downloads.failures.size())
-                        .arg(downloads.failures.join(QStringLiteral("；"))));
+                        .arg(downloads.failures.join(i18n::text("forge.common.semicolon_separator"))));
     }
 
     // 依赖库全部通过校验后才写入加载器层；失败不会留下可被当成已安装的版本描述。
@@ -626,11 +619,11 @@ bool installLoaderBuild(const LoaderBuild &build, const LoaderInstallContext &co
     }
     if (!reusedLayer) {
         if (!QDir().mkpath(directory))
-            return fail(QStringLiteral("无法建立加载器版本目录 %1").arg(directory));
+            return fail(i18n::text("loaders.install.version_dir_create_failed").arg(directory));
         QSaveFile file(target);
         if (!file.open(QIODevice::WriteOnly) || file.write(build.layerBody) != build.layerBody.size()
             || !file.commit())
-            return fail(QStringLiteral("无法写入加载器版本描述 %1：%2")
+            return fail(i18n::text("loaders.install.layer_write_failed")
                             .arg(target, file.errorString()));
     }
     ++result->files;
@@ -639,7 +632,7 @@ bool installLoaderBuild(const LoaderBuild &build, const LoaderInstallContext &co
     result->bytes += build.layerBody.size();
     result->versionDirectory = directory;
     result->notes << build.notes;
-    result->notes << QStringLiteral("%1 %2 已安装到 %3")
+    result->notes << i18n::text("loaders.install.installed")
                          .arg(familyName, build.build, directory);
     result->ok = true;
     if (error) error->clear();

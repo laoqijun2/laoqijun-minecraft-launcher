@@ -38,7 +38,7 @@ QQC2.Dialog {
         active: false
         source: "FolderPicker.qml"
         onLoaded: {
-            item.title = "选择游戏目录（安装位置）"
+            item.title = Qt.binding(function() { return qsTrId("home.gameDir.picker.title") })
             item.initialPath = targetPath.text.trim().length > 0 ? targetPath.text
                                 : (dialog.directory ? dialog.directory.defaultPath : "")
             item.directoryChosen.connect(function(path) {
@@ -58,7 +58,7 @@ QQC2.Dialog {
         Kirigami.Heading {
             Layout.fillWidth: true
             level: 2
-            text: dialog.legacy ? "归并旧实例到游戏目录" : "更改游戏目录"
+            text: dialog.legacy ? qsTrId("home.gameDir.dialog.mergeTitle") : qsTrId("home.gameDir.dialog.changeTitle")
             wrapMode: Text.Wrap
         }
         QQC2.ScrollView {
@@ -77,14 +77,14 @@ QQC2.Dialog {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: "当前安装位置：" + (dialog.directory ? dialog.directory.path : "")
+                    text: qsTrId("home.gameDir.dialog.currentLocation").arg(dialog.directory ? dialog.directory.path : "")
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     text: dialog.legacy
-                        ? "旧实例与游戏文件目前分开保存。保留下面的路径可就地归并，也可以选择新的空目录。"
-                        : "选择一个空目录，作为游戏安装位置和全部实例的存放位置。"
+                        ? qsTrId("home.gameDir.dialog.mergeIntro")
+                        : qsTrId("home.gameDir.dialog.changeIntro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -94,31 +94,31 @@ QQC2.Dialog {
                         objectName: "gameDirectoryTarget"
                         Layout.minimumWidth: 0
                         Layout.fillWidth: true
-                        placeholderText: "目标游戏目录的完整路径"
-                        Accessible.name: "目标游戏目录"
+                        placeholderText: qsTrId("home.gameDir.dialog.pathPlaceholder")
+                        Accessible.name: qsTrId("home.gameDir.dialog.targetA11y")
                         selectByMouse: true
                     }
                     QQC2.Button {
                         objectName: "gameDirectoryBrowseButton"
-                        text: "浏览…"
+                        text: qsTrId("home.common.browse")
                         icon.name: "folder-open"
                         onClicked: dialog.openPicker()
                     }
                 }
                 QQC2.Button {
-                    text: "填入默认位置"
+                    text: qsTrId("home.gameDir.dialog.defaultPath")
                     enabled: !dialog.busy
                     onClicked: targetPath.text = dialog.directory.defaultPath
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: "请先关闭游戏和其他启动器窗口。确认后会复制并校验托管的版本、资源、依赖库和每个实例的存档、模组及配置。成功后才切换，原件保留作备份。"
+                    text: qsTrId("home.gameDir.dialog.mergeNote")
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: "不会覆盖同名目录，也不会移动导入来源、Java、账号或启动器设置。"
+                    text: qsTrId("home.gameDir.dialog.keepNote")
                 }
                 QQC2.Label {
                     id: problem
@@ -142,19 +142,19 @@ QQC2.Dialog {
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: dialog.busy ? "正在复制并校验，请勿断开磁盘…" : ""
+                text: dialog.busy ? qsTrId("home.gameDir.dialog.busy") : ""
             }
             QQC2.Button {
                 objectName: "cancelGameDirectory"
                 enabled: !dialog.busy
-                text: "取消"
+                text: qsTrId("home.common.cancel")
                 onClicked: dialog.reject()
             }
             QQC2.Button {
                 objectName: "confirmGameDirectory"
                 enabled: !!dialog.directory && !dialog.busy && targetPath.text.trim().length > 0
                          && (dialog.legacy || targetPath.text !== dialog.directory.path)
-                text: "确认并归并"
+                text: qsTrId("home.gameDir.dialog.confirm")
                 onClicked: dialog.directory.confirm(targetPath.text)
             }
         }

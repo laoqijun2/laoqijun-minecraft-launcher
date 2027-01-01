@@ -11,7 +11,7 @@ import org.kde.kirigami as Kirigami
 QQC2.Dialog {
     id: root
     objectName: "folderPicker"
-    title: "选择目录"
+    title: qsTrId("home.folder.title")
     modal: true
     focus: true
     parent: QQC2.Overlay.overlay
@@ -33,7 +33,10 @@ QQC2.Dialog {
     // 单击选中的子目录（空表示未选中，此时确认按钮选择当前目录）。
     property string selectedPath: ""
     property int selectedIndex: -1
-    property string errorText: ""
+    // 错误按“文案工厂 + 原始动态文本”保存，展示为只读绑定；切换界面语言后随重译自动刷新。
+    property var errorSpec: null
+    property string errorRaw: ""
+    readonly property string errorText: root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
     readonly property bool hasSelection: selectedPath.length > 0
     readonly property bool navigating: pendingPath.length > 0
     readonly property int selectedOutlineWidth: 2
@@ -210,6 +213,11 @@ QQC2.Dialog {
         return "file://" + out.join("/")
     }
 
+    function setError(spec, raw) {
+        root.errorSpec = spec || null
+        root.errorRaw = raw || ""
+    }
+
     // ---- 导航 ----
     // 可信目录（列表项/上级）：直接列出，不再探测。
     function openKnownDir(path) {
@@ -218,7 +226,7 @@ QQC2.Dialog {
         fallbackQueue = []
         currentFolder = path
         pathField.text = path
-        errorText = ""
+        root.setError(null, "")
         selectedPath = ""
         selectedIndex = -1
         folderModel.folder = toFolderUrl(path)
@@ -229,10 +237,10 @@ QQC2.Dialog {
     function requestDir(raw, fallback) {
         const p = normalizePath(raw)
         if (p.length === 0) {
-            errorText = "请输入以 / 开头的完整目录路径。"
+            root.setError(function() { return qsTrId("home.folder.error.absolutePath") })
             return false
         }
-        errorText = ""
+        root.setError(null, "")
         selectedPath = ""
         selectedIndex = -1
         if (p === "/") {
@@ -302,7 +310,7 @@ QQC2.Dialog {
         pendingFallback = false
         fallbackQueue = []
         pendingAccept = false
-        errorText = "无法打开目录：" + candidate
+        root.setError(function() { return qsTrId("home.folder.error.openFailed").arg(candidate) })
         pathField.text = currentFolder
     }
     function begin() {
@@ -310,7 +318,7 @@ QQC2.Dialog {
         probeParent = ""
         probeTimer.stop()
         probeRetryTimer.stop()
-        errorText = ""
+        root.setError(null, "")
         selectedPath = ""
         selectedIndex = -1
         pendingPath = ""
@@ -345,10 +353,10 @@ QQC2.Dialog {
     function navigateFromField() {
         const typed = normalizePath(pathField.text)
         if (typed.length === 0) {
-            errorText = "请输入以 / 开头的完整目录路径。"
+            root.setError(function() { return qsTrId("home.folder.error.absolutePath") })
             return
         }
-        errorText = ""
+        root.setError(null, "")
         if (typed === currentFolder && pendingPath.length === 0) {
             pathField.text = typed
             listView.forceActiveFocus()
@@ -403,7 +411,7 @@ QQC2.Dialog {
         }
         const typed = normalizePath(pathField.text)
         if (typed.length === 0) {
-            errorText = "请输入以 / 开头的完整目录路径。"
+            root.setError(function() { return qsTrId("home.folder.error.absolutePath") })
             return
         }
         if (typed !== currentFolder) {
@@ -508,12 +516,12 @@ QQC2.Dialog {
                 objectName: "folderPickerPathField"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                placeholderText: "输入目录的完整路径，按 Enter 进入"
+                placeholderText: qsTrId("home.folder.pathPlaceholder")
                 selectByMouse: true
                 color: root.fieldForegroundColor
                 placeholderTextColor: root.fieldForegroundColor
-                Accessible.name: "当前目录路径"
-                onTextEdited: root.errorText = ""
+                Accessible.name: qsTrId("home.folder.pathA11y")
+                onTextEdited: root.setError(null, "")
                 onAccepted: root.navigateFromField()
                 background: Rectangle {
                     color: root.fieldBackgroundColor
@@ -524,17 +532,17 @@ QQC2.Dialog {
             }
             QQC2.Button {
                 objectName: "folderPickerGoButton"
-                text: "转到"
+                text: qsTrId("home.folder.go")
                 icon.name: "go-jump"
-                Accessible.name: "进入输入的目录"
+                Accessible.name: qsTrId("home.folder.goA11y")
                 onClicked: root.navigateFromField()
             }
             QQC2.Button {
                 objectName: "folderPickerUpButton"
-                text: "上级目录"
+                text: qsTrId("home.folder.up")
                 icon.name: "go-up"
                 enabled: !root.navigating && root.currentFolder.length > 0 && root.currentFolder !== "/"
-                Accessible.name: "返回上级目录"
+                Accessible.name: qsTrId("home.folder.upA11y")
                 onClicked: root.goParent()
             }
         }
@@ -623,19 +631,19 @@ QQC2.Dialog {
                             wrapMode: Text.NoWrap
                             color: row.foreground
                             font.bold: row.selected
-                            Accessible.name: (row.selected ? "已选中文件夹 " : "文件夹 ") + row.fileName
+                            Accessible.name: qsTrId(row.selected ? "home.folder.a11y.selectedFolder" : "home.folder.a11y.folder").arg(row.fileName)
                         }
                         QQC2.Label {
                             objectName: "folderPickerHiddenBadge" + row.index
                             visible: row.hiddenDir
-                            text: "隐藏"
+                            text: qsTrId("home.folder.hiddenBadge")
                             color: row.foreground
                             font.pointSize: Math.max(8, Kirigami.Theme.defaultFont.pointSize - 1)
                         }
                         QQC2.Label {
                             objectName: "folderPickerSelectedBadge" + row.index
                             visible: row.selected
-                            text: "已选"
+                            text: qsTrId("home.folder.selectedBadge")
                             font.bold: true
                             color: row.foreground
                         }
@@ -665,7 +673,7 @@ QQC2.Dialog {
                 visible: folderModel.count === 0 && !root.navigating && root.currentFolder.length > 0 && root.errorText.length === 0
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
-                text: "此文件夹没有子目录，可直接选择当前文件夹。"
+                text: qsTrId("home.folder.empty")
                 color: root.rowForegroundColor
             }
         }
@@ -689,21 +697,21 @@ QQC2.Dialog {
                 wrapMode: Text.Wrap
                 color: root.rowForegroundColor
                 text: root.hasSelection
-                      ? "已选中 1 个文件夹，点右侧按钮确认。"
-                      : "单击选中，双击进入；也可直接选择当前文件夹。"
+                      ? qsTrId("home.folder.hint.selected")
+                      : qsTrId("home.folder.hint.idle")
             }
             QQC2.Button {
                 objectName: "folderPickerCancelButton"
-                text: "取消"
-                Accessible.name: "取消选择"
+                text: qsTrId("home.common.cancel")
+                Accessible.name: qsTrId("home.folder.cancelA11y")
                 onClicked: root.cancel()
             }
             QQC2.Button {
                 objectName: "folderPickerConfirmButton"
-                text: root.hasSelection ? "选择所选文件夹" : "选择当前文件夹"
+                text: root.hasSelection ? qsTrId("home.folder.confirm.selected") : qsTrId("home.folder.confirm.current")
                 highlighted: true
                 enabled: !root.navigating && root.currentFolder.length > 0
-                Accessible.name: root.hasSelection ? "选择所选文件夹" : "选择当前文件夹"
+                Accessible.name: root.hasSelection ? qsTrId("home.folder.confirm.selected") : qsTrId("home.folder.confirm.current")
                 onClicked: root.confirmSelection()
             }
         }

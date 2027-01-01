@@ -1,4 +1,5 @@
 #include "appcontroller.h"
+#include "i18n.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -19,14 +20,18 @@ constexpr int kQuitWaitMs = 1500;
 constexpr int kEventSliceMs = 10;
 
 // 任务 kind → 玩家可读的在途任务名。未知 kind 原样展示。
+// 这里启动、就绪检查、微软登录、模组前置库的短语与相应控制器登记的任务标签保持一致
+// （InstancesController 的 instance.task.launch / instance.task.readiness，
+// AccountsController 的 accounts.controller.task.label，ModsController 的 mods.controller.task.label），
+// 避免同一条任务在关闭确认里重复显示括号说明。
 QString kindDisplayName(const QString &kind)
 {
-    if (kind == "download" || kind == "install") return QStringLiteral("下载或安装");
-    if (kind == "auth") return QStringLiteral("微软登录");
-    if (kind == "launch") return QStringLiteral("启动准备");
-    if (kind == "catalog") return QStringLiteral("版本清单");
-    if (kind == "mods") return QStringLiteral("模组前置库");
-    if (kind == "readiness") return QStringLiteral("就绪检查");
+    if (kind == "download" || kind == "install") return i18n::text("app.task_kind.download_install");
+    if (kind == "auth") return i18n::text("app.task_kind.microsoft_sign_in");
+    if (kind == "launch") return i18n::text("app.task_kind.launch_prepare");
+    if (kind == "catalog") return i18n::text("app.task_kind.catalog");
+    if (kind == "mods") return i18n::text("app.task_kind.mods_prerequisites");
+    if (kind == "readiness") return i18n::text("app.task_kind.readiness_check");
     return kind;
 }
 } // namespace
@@ -39,6 +44,10 @@ AppController::AppController(const QString &settingsPath, QObject *parent)
                          : settingsPath)
     , m_quitWaitMs(kQuitWaitMs)
 {
+    connect(this, &AppController::busyChanged, this, &AppController::quitTextChanged);
+    // 关闭确认文案在读取时按当前界面语言渲染。
+    if (I18n *context = I18n::instance())
+        connect(context, &I18n::languageChanged, this, &AppController::retranslate);
     loadSettings();
 }
 
@@ -69,7 +78,7 @@ bool AppController::saveSettings(QString *error) const
     const QFileInfo info(m_settingsPath);
     if (!QDir().mkpath(info.absolutePath())) {
         if (error)
-            *error = QStringLiteral("无法创建设置目录：%1").arg(info.absolutePath());
+            *error = i18n::text("app.error.create_data_dir").arg(info.absolutePath());
         return false;
     }
     QJsonObject object;
@@ -98,7 +107,7 @@ void AppController::setConfirmOnClose(bool enabled)
     if (m_persistConfirmOnClose) {
         QString error;
         if (!saveSettings(&error))
-            qWarning("无法保存关闭确认设置 %s：%s", qPrintable(m_settingsPath), qPrintable(error));
+            qWarning("%s", qUtf8Printable(i18n::text("app.warning.save_quit_setting_failed").arg(m_settingsPath, error)));
     }
     emit confirmOnCloseChanged();
 }
@@ -118,25 +127,26 @@ QString AppController::busySummary() const
     parts.reserve(m_tasks.size());
     for (const auto &task : m_tasks) {
         QString name = kindDisplayName(task.kind);
-        const QString label = task.label.trimmed();
+        // 消息在读取时渲染：语言热切换后已打开关闭确认里的在途任务说明随新语言重译。
+        const QString label = task.label.render().trimmed();
         // label 为空或与任务名重复时不追加括号说明。
         if (!label.isEmpty() && label != name)
-            name += QStringLiteral("（%1）").arg(label);
+            name = i18n::text("app.task_with_label").arg(name, label);
         parts << name;
     }
-    return parts.join(QStringLiteral("、"));
+    return parts.join(i18n::text("app.separator.list"));
 }
 
 QString AppController::quitDescription() const
 {
     QStringList lines;
-    lines << QStringLiteral("确定要退出启动器吗？");
+    lines << i18n::text("app.quit.title");
     if (hasActiveTasks()) {
-        lines << QStringLiteral("以下任务正在进行：%1。确认退出会取消这些任务；已下载的部分会保留，下次可以继续。")
+        lines << i18n::text("app.quit.tasks_running")
                      .arg(busySummary());
     }
     if (gameRunning()) {
-        lines << QStringLiteral("游戏正在运行：退出启动器后游戏会继续运行。");
+        lines << i18n::text("app.quit.game_running");
     }
     return lines.join(QLatin1Char('\n'));
 }
@@ -227,8 +237,15 @@ void AppController::confirmClose()
 QString AppController::registerCancelable(const QString &kind, const QString &label,
                                           std::function<void()> cancel)
 {
+    // 兼容旧调用：label 是调用方给的展示文本/原始数据，按原样保存，不查表、不翻译。
+    return registerCancelableMessage(kind, i18n::Message::raw(label), std::move(cancel));
+}
+
+QString AppController::registerCancelableMessage(const QString &kind, const i18n::Message &message,
+                                                 std::function<void()> cancel)
+{
     const QString id = QStringLiteral("task-%1").arg(++m_taskSequence);
-    m_tasks.append(Task{id, kind, label, std::move(cancel)});
+    m_tasks.append(Task{id, kind, message, std::move(cancel)});
     emit busyChanged();
     // 退出过程中才登记的任务立即取消，避免新工作拖长退出等待。
     if (m_quitting && m_tasks.last().cancel) {
@@ -304,6 +321,13 @@ void AppController::setSourceStatusText(const QString &text)
         return;
     m_sourceStatusText = text;
     emit sourceStatusChanged();
+}
+
+void AppController::retranslate()
+{
+    // 界面语言切换只刷新文案。
+    emit quitTextChanged();
+    emit retranslatedChanged();
 }
 
 void AppController::handleWindowIntent(WindowIntent intent)

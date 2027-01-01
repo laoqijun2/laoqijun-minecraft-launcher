@@ -2,6 +2,7 @@
 #include "appcontroller.h"
 #include "auth.h"
 #include "catalog.h"
+#include "componentmanager.h"
 #include "credentials.h"
 #include "diagnostics.h"
 #include "download.h"
@@ -13,6 +14,7 @@
 #include "install.h"
 #include "instancescontroller.h"
 #include "gamedirectorycontroller.h"
+#include "i18n.h"
 #include "modscontroller.h"
 #include "onboarding.h"
 #include "settingscontroller.h"
@@ -91,13 +93,11 @@ static void runOnboardingSignIn(QPointer<OnboardingController> controller,
     };
     const auto unregisterOnExit = qScopeGuard(unregister);
     Q_UNUSED(unregisterOnExit);
-    const auto finish = [&](const QString &status, bool loggedIn = false, bool cancelled = false) {
+    // 状态文案以 i18n::Message 交给控制器保存：引导成功/失败提示在语言切换后按稳定键重译；
+    // auth 核心给出的原因只按原文直通（不改 auth 核心）。取消原因仍由控制器在 GUI 线程优先取用。
+    const auto finish = [&](const i18n::Message &status, bool loggedIn = false, bool cancelled = false) {
         postToOnboarding(controller, [status, loggedIn, cancelled](OnboardingController *c) {
-            const QString cancelReason = cancelled ? c->cancelReason() : QString();
-            c->clearDeviceCode();
-            c->setSignInPending(false);
-            if (loggedIn) c->setLoggedIn(true);
-            c->setStatus(cancelReason.isEmpty() ? status : cancelReason);
+            c->finishSignIn(status, loggedIn, cancelled);
         });
     };
     auth->setConfig(MicrosoftAppConfig::fromEnvironment());
@@ -106,6 +106,7 @@ static void runOnboardingSignIn(QPointer<OnboardingController> controller,
     auth->setCallbackFactory(authLoopbackCallback());
     auth->setStatusHandler([controller](const QString &status) {
         postToOnboarding(controller, [status](OnboardingController *c) {
+            // auth 核心在事件发生时已按当时语言生成阶段提示；不改 auth 核心，按原文直通。
             c->setStatus(status);
         });
     });
@@ -114,20 +115,21 @@ static void runOnboardingSignIn(QPointer<OnboardingController> controller,
             const QString uri = verificationUri.toString();
             postToOnboarding(controller, [userCode, uri, expiresInSeconds](OnboardingController *c) {
                 c->setDeviceCode(userCode, uri, expiresInSeconds);
-                c->setStatus(QStringLiteral(
-                    "请在系统浏览器打开 %1 并输入代码 %2（%3 秒内有效）。")
-                        .arg(uri, userCode)
-                        .arg(expiresInSeconds));
+                // 提示是启动器自有文案，保存稳定键 + 原始参数（URL/验证码/秒数直通），切换语言后重译。
+                c->setStatusMessage(i18n::message("launch.main.onboarding.device_code_instruction",
+                                                  QVariantList{uri, userCode, expiresInSeconds}));
             });
         });
     const auto result = auth->signIn(mode);
     if (!result.ok()) {
         const bool cancelled = auth->cancelled();
-        const QString reason = cancelled
-            ? QStringLiteral("已取消微软登录；本次没有切换身份。")
-            : result.reason;
+        // 取消提示是启动器自有文案（稳定键，切换语言后重译）；其余失败原因是 auth 核心
+        // 已脱敏的诊断文本，按原文直通。
+        const i18n::Message reason = cancelled
+            ? i18n::message("launch.main.onboarding.cancelled")
+            : i18n::Message::raw(result.reason);
         diagnostics::append(QStringLiteral("auth"),
-                            QStringLiteral("引导登录未完成：%1").arg(int(result.failure)));
+                            i18n::text("launch.main.onboarding.sign_in_incomplete").arg(int(result.failure)));
         finish(reason, false, cancelled);
         return;
     }
@@ -137,19 +139,23 @@ static void runOnboardingSignIn(QPointer<OnboardingController> controller,
     if (store.upsertAccount(stored, &error)) {
         if (!saveCredentialSelection(stored.key)) {
             diagnostics::append(QStringLiteral("auth"),
-                                QStringLiteral("引导登录成功，保存当前账号选择失败"));
-            finish(QStringLiteral("已为 %1 保存登录凭据。保存当前账号选择失败。").arg(stored.name), true);
+                                i18n::text("launch.main.onboarding.credentials_saved_selection_failed"));
+            finish(i18n::message("launch.main.onboarding.credentials_saved_selection_failed_detail",
+                                 QVariantList{stored.name}),
+                   true);
             return;
         }
-        const QString statusText = QStringLiteral("已登录 %1（凭据保护：%2）")
-                                       .arg(stored.name, store.protectionLevel());
-        diagnostics::append(QStringLiteral("auth"), QStringLiteral("引导登录成功并已保存凭据"));
+        // 账号名与凭据保护级别是原始值直通；模板按当前语言在读取时渲染。
+        const i18n::Message statusText =
+            i18n::message("launch.main.onboarding.signed_in_with_protection",
+                          QVariantList{stored.name, store.protectionLevel()});
+        diagnostics::append(QStringLiteral("auth"), i18n::text("launch.main.onboarding.credentials_saved"));
         finish(statusText, true);
         postToOnboarding(controller, &OnboardingController::microsoftAccountSaved);
     } else {
-        const QString statusText =
-            QStringLiteral("登录成功但凭据未能保存：%1").arg(error);
-        diagnostics::append(QStringLiteral("auth"), QStringLiteral("引导登录成功但凭据保存失败"));
+        const i18n::Message statusText =
+            i18n::message("launch.main.onboarding.credentials_save_failed", QVariantList{error});
+        diagnostics::append(QStringLiteral("auth"), i18n::text("launch.main.onboarding.credentials_save_failed_detail"));
         finish(statusText);
     }
 }
@@ -171,6 +177,8 @@ int main(int argc, char **argv)
     QGuiApplication app(argc, argv);
     // 在读取任何设置前设置应用名，继续使用已有的账号、实例与引导配置目录。
     app.setApplicationName("Local Launcher");
+    // 应用名确定后再初始化国际化：定位 AppDataLocation/lang，并在显示任何文案前载入已选语言。
+    i18n::initialize();
     app.setApplicationDisplayName("laoqijun-minecraft-launcher");
     // XDG 应用 ID、KDE 配色/图标/字体：尊重玩家显式设置的 QT_QPA_PLATFORMTHEME。
     kde_theme::applyDesktopIntegration(&app);
@@ -308,12 +316,14 @@ int main(int argc, char **argv)
     const bool runProbe = probePending && !measureStartup;
     const auto sourceStatusText = [](const DownloadSourcePolicy &current, bool probing) -> QString {
         if (current.mode == DownloadSourceMode::Auto) {
-            return probing ? QString("自动 · 正在测速…")
-                           : QString("自动 · 当前首选 %1").arg(downloadSourceName(current.preferred));
+            return probing ? i18n::text("launch.main.source_status.auto_probing")
+                           : i18n::text("launch.main.source_status.auto_preferred").arg(downloadSourceName(current.preferred));
         }
         return current.name(); // 仅官方源 / 仅 BMCLAPI
     };
-    appController.setSourceStatusText(sourceStatusText(policy, runProbe));
+    // 后台探测期间的语言切换必须保留“正在测速…”状态，不能误报为已有首选来源。
+    bool probeRunning = runProbe;
+    appController.setSourceStatusText(sourceStatusText(policy, probeRunning));
 
     // 下载页控制器：使用真实的取数与目录；QML 以上下文属性 downloads 绑定。
     const auto makeCatalogSetup = [&policy] {
@@ -355,6 +365,10 @@ int main(int argc, char **argv)
             return appController.registerCancelable(kind, label, std::move(cancel));
         },
         [&appController](const QString &id) { appController.removeCancelable(id); });
+    instancesController.setCancelableMessageRegistry(
+        [&appController](const QString &kind, const i18n::Message &label, std::function<void()> cancel) {
+            return appController.registerCancelableMessage(kind, label, std::move(cancel));
+        });
     instancesController.setCatalogSetup(makeCatalogSetup());
 
     ImportController importController;
@@ -375,6 +389,11 @@ int main(int argc, char **argv)
 
     // 新建窗口独占版本选择，不会改变主下载页的预览或复用已有实例。
     DownloadController creator(makeCatalogSetup(), makeInstallSetup());
+    // 版本组件安装器：独立于新建窗口与主下载页的下载控制器，只由 ComponentManager 驱动；
+    // 版本安装面板未打开时既不加载版本清单，也不发起任何网络请求。
+    DownloadController versionInstaller(makeCatalogSetup(), makeInstallSetup());
+    // 实例组件管理（进程内单个）：使用默认应用数据目录下的同一份实例索引；QML 上下文 versionManager。
+    ComponentManager versionManager;
     InstanceFiles instanceFiles;
     PackController packsController;
     packs::Setup packSetup;
@@ -387,24 +406,90 @@ int main(int argc, char **argv)
         packsController.setSetup(packSetup);
         creator.setCatalogSetup(packSetup.catalog);
         creator.setInstallSetup(packSetup.install);
+        versionInstaller.setCatalogSetup(packSetup.catalog);
+        versionInstaller.setInstallSetup(packSetup.install);
     };
     QObject::connect(&settingsController, &SettingsController::javaPathChanged, &creator, updatePackSetup);
+    QObject::connect(&settingsController, &SettingsController::javaPathChanged, &versionInstaller, updatePackSetup);
     packsController.setCreator([&creator] { return creator.install(); }, [&creator] { creator.cancel(); },
                                [&creator] { return creator.installError(); });
     packsController.setGuard([&]() -> QString {
         if (appController.quitting() || downloadsController.installing() || importController.importing()
-            || modsController.busy() || instancesController.gameRunning())
-            return QStringLiteral("请等待当前任务或游戏结束后再创建实例。");
+            || modsController.busy() || instancesController.gameRunning() || versionManager.busy())
+            return i18n::text("launch.main.guard.wait_instance_creation");
         return gameDirectory.installationError();
     });
     creator.setDirectoryCheck([&]() -> QString {
-        if (downloadsController.installing()) return QStringLiteral("请等待下载页的安装完成。");
+        if (downloadsController.installing()) return i18n::text("launch.main.guard.wait_download_install");
+        if (versionManager.busy()) return i18n::text("launch.main.guard.wait_version_components");
         return gameDirectory.installationError();
     });
     downloadsController.setDirectoryCheck([&]() -> QString {
-        if (packsController.busy()) return QStringLiteral("请等待实例任务完成。");
+        if (packsController.busy()) return i18n::text("launch.main.guard.wait_instance_tasks");
+        if (versionManager.busy()) return i18n::text("launch.main.guard.wait_version_components");
         return gameDirectory.installationError();
     });
+
+    // ---- 实例组件管理接线（versionManager / versionInstaller）----
+    // 版本组件安装器与主下载页、新建窗口、导入/打包任务互斥；同一个游戏目录同时只允许一个安装写入者。
+    versionInstaller.setDirectoryCheck([&]() -> QString {
+        if (appController.quitting()) return i18n::text("launch.main.guard.launcher_quitting");
+        if (downloadsController.installing()) return i18n::text("launch.main.guard.wait_download_install");
+        if (packsController.busy()) return i18n::text("launch.main.guard.wait_instance_tasks");
+        if (creator.installing()) return i18n::text("launch.main.guard.wait_creator_install");
+        if (importController.importing()) return i18n::text("launch.main.guard.wait_import");
+        return gameDirectory.installationError();
+    });
+    versionManager.setInstaller(&versionInstaller);
+    // 跨窗口任务守卫：
+    //  - 正在启动准备或运行中的实例始终拒绝修改（先于 busy 自放行，组件任务的后续步骤也不例外）。
+    //  - versionManager 自己的安装/修复进行中会对同一实例再次调用守卫（应用安装结果、修复准备），
+    //    因此仅当目标实例 id 非空且命中 activeId 时放行；其他实例在组件任务进行中拒绝修改。
+    //  - 其它会写入游戏目录的安装/导入/新建任务以及目录迁移期间拒绝修改。
+    versionManager.setGuard([&](const QString &id) -> QString {
+        if (appController.quitting())
+            return i18n::text("launch.main.guard.launcher_quitting_components");
+        if (id.size() > 0 && instancesController.runningInstanceId() == id)
+            return i18n::text("launch.main.guard.instance_busy_components");
+        if (versionManager.busy()) {
+            if (id.size() > 0 && versionManager.activeId() == id) return QString();
+            return i18n::text("launch.main.guard.other_instance_components_busy");
+        }
+        if (downloadsController.installing() || packsController.busy() || creator.installing()
+            || importController.importing())
+            return i18n::text("launch.main.guard.wait_install_or_import_for_components");
+        if (gameDirectory.installationError().size() > 0)
+            return gameDirectory.installationError();
+        return QString();
+    });
+    // 组件安装/修复占用该实例时，阻止该实例被启动或删除（不牵连同目录下的其他实例）。
+    instancesController.setComponentBusyCheck([&versionManager](const QString &id) {
+        return versionManager.busy()
+            && (versionManager.activeId().isEmpty() || versionManager.activeId() == id);
+    });
+    // 终态（成功变更、回滚、安装失败/取消后）只原位刷新该实例：不改变当前选中实例，
+    // 也不复用 onVersionInstalled（那会改选择或新建实例）；模组页同步受管 OptiFine 模组变化。
+    QObject::connect(&versionManager, &ComponentManager::changed, &instancesController,
+                     &InstancesController::componentsChanged);
+    QObject::connect(&versionManager, &ComponentManager::changed, &modsController, [&modsController] {
+        modsController.refresh();
+    });
+    // 在途组件安装登记为可取消任务：关闭确认/退出时取消安装器（断点与已完成内容保留），完成后自动注销。
+    QString versionTask;
+    QObject::connect(&versionManager, &ComponentManager::busyChanged, &appController, [&] {
+        if (versionManager.busy()) {
+            const QString label = versionManager.status().isEmpty()
+                ? i18n::text("launch.main.task.version_components_install") : versionManager.status();
+            versionTask = appController.registerCancelable(QStringLiteral("install"), label,
+                                                           [&versionManager] { versionManager.cancel(); });
+        } else {
+            appController.removeCancelable(versionTask);
+            versionTask.clear();
+        }
+    });
+    // 组件任务开始/结束会改变实例能否启动（canLaunch 取决于组件占用检查）：通知实例页重新计算启动可用性。
+    QObject::connect(&versionManager, &ComponentManager::busyChanged, &instancesController,
+                     [&instancesController] { emit instancesController.launchAvailabilityChanged(); });
     QObject::connect(&creator, &DownloadController::installFinished, &packsController, [&](bool ok) {
         packsController.finishCreation(creator.lastInstallResult(), ok ? QString() : creator.installError());
     });
@@ -427,14 +512,16 @@ int main(int argc, char **argv)
 
     // 游戏目录与检查路径分离。切换时不允许有仍会写入旧位置的任务。
     gameDirectory.setBusyCheck([&] {
-        return appController.quitting() || appController.hasActiveTasks()
+        return appController.quitting() || versionManager.busy() || appController.hasActiveTasks()
             || !instancesController.canCheck() || instancesController.versionsRefreshing()
             || importController.importing() || modsController.busy()
             || downloadsController.installing() || downloadsController.catalogLoading()
             || downloadsController.previewLoading() || downloadsController.loadersLoading()
             || downloadsController.optiFineLoading() || packsController.busy() || creator.installing()
             || creator.catalogLoading() || creator.previewLoading() || creator.loadersLoading()
-            || creator.optiFineLoading();
+            || creator.optiFineLoading() || versionInstaller.installing()
+            || versionInstaller.catalogLoading() || versionInstaller.previewLoading()
+            || versionInstaller.loadersLoading() || versionInstaller.optiFineLoading();
     });
     QObject::connect(&gameDirectory, &GameDirectoryController::directoryChanged,
                      &appController, [&] {
@@ -490,7 +577,8 @@ int main(int argc, char **argv)
             // 自动模式才允许换源；探测期间若玩家已改为锁定来源（后续设置页）也不覆盖：这里只在仍是自动
             // 且仍无保存锁定时更新。
             if (policy.mode == DownloadSourceMode::Auto) policy.preferred = selected;
-            appController.setSourceStatusText(sourceStatusText(policy, false));
+            probeRunning = false;
+            appController.setSourceStatusText(sourceStatusText(policy, probeRunning));
             // 让设置页/来源策略同步记住后台测速结果（触发 sourcePolicyChanged → 各控制器重下发）。
             settingsController.setPreferredSource(policy.preferred);
             // 重新下发策略：下载页预览/安装立即使用新的首选来源。
@@ -518,6 +606,7 @@ int main(int argc, char **argv)
         applyDownloadProfile(tuning.profile, &options);
         downloadsController.setDownloadOptions(options);
         creator.setDownloadOptions(options);
+        versionInstaller.setDownloadOptions(options);
         packSetup.options = options;
         updatePackSetup();
     };
@@ -533,7 +622,7 @@ int main(int argc, char **argv)
         updatePackSetup();
         modsController.setSourcePolicy(updated);
         instancesController.setCatalogSetup(makeCatalogSetup());
-        appController.setSourceStatusText(sourceStatusText(policy, false));
+        appController.setSourceStatusText(sourceStatusText(policy, probeRunning));
     });
     // 窗口行为（保持原样/隐藏后恢复/完全退出）：立即同步到 QML 实例启动使用的窗口策略。
     QObject::connect(&settingsController, &SettingsController::windowPreferenceChanged,
@@ -556,6 +645,9 @@ int main(int argc, char **argv)
     qmlEngine->rootContext()->setContextProperty("app", &appController);
     qmlEngine->rootContext()->setContextProperty("downloads", &downloadsController);
     qmlEngine->rootContext()->setContextProperty("creator", &creator);
+    // 版本组件管理：全局唯一 ComponentManager 与独立安装器（InstanceVersionPane 打开安装面板时按需使用）。
+    qmlEngine->rootContext()->setContextProperty("versionManager", &versionManager);
+    qmlEngine->rootContext()->setContextProperty("versionInstaller", &versionInstaller);
     qmlEngine->rootContext()->setContextProperty("packs", &packsController);
     qmlEngine->rootContext()->setContextProperty("instanceFiles", &instanceFiles);
     qmlEngine->rootContext()->setContextProperty("gameDirectory", &gameDirectory);
@@ -565,11 +657,26 @@ int main(int argc, char **argv)
     qmlEngine->rootContext()->setContextProperty("accounts", &accountsController);
     qmlEngine->rootContext()->setContextProperty("settings", &settingsController);
     qmlEngine->rootContext()->setContextProperty("mods", &modsController);
+    // 国际化上下文：QML 用 i18n.text(key[, args])、i18n.language / i18n.languageName(code) 绑定；
+    // 语言切换立即生效：retranslate() 刷新所有已打开页面/实例窗口的 qsTrId 绑定，languageChanged()
+    // 刷新依赖 i18n.language 的绑定与 settings 状态；C++ 状态文案按稳定键在读取时重取。
+    I18n *i18nContext = I18n::instance();
+    qmlEngine->rootContext()->setContextProperty("i18n", i18nContext);
+    QObject::connect(i18nContext, &I18n::languageChanged, qmlEngine.get(), [engine = qmlEngine.get()] {
+        if (engine) engine->retranslate();
+    });
+    // settingsController 在构造时已连接 I18n::languageChanged -> onLanguageChanged，
+    // 由它刷新 language 属性与各译文字段，避免重复连接造成同一信号发两次。
+    QObject::connect(i18nContext, &I18n::languageChanged, &appController, [&] {
+        appController.setSourceStatusText(sourceStatusText(policy, probeRunning));
+    });
     const auto startOnboardingSignIn = [&](MicrosoftAuthMode mode) {
         g_onboardingAuth->resetCancellation();
         // 登记可取消任务：关闭确认/退出时取消 MicrosoftAuth，等待由 AppController 有界兜底。
-        const QString taskId = appController.registerCancelable(
-            QString("auth"), QString("首次运行引导"), [&] { g_onboardingAuth->cancel(); });
+        // 任务标签保存稳定键消息，已打开的关闭确认等随语言切换重译。
+        const QString taskId = appController.registerCancelableMessage(
+            QString("auth"), i18n::message("launch.main.task.onboarding_sign_in"),
+            [&] { g_onboardingAuth->cancel(); });
         QtConcurrent::run(&onboardingPool, runOnboardingSignIn,
                           QPointer<OnboardingController>(&onboardingController),
                           QPointer<AppController>(&appController), taskId,
@@ -591,13 +698,13 @@ int main(int argc, char **argv)
     if (qmlEngine->rootObjects().isEmpty()) {
         // 失败兜底：QML 外壳本身加载失败时无法显示任何界面，在 stderr 给出原因并非零退出。
         // 页面级加载失败由 Main.qml 的占位错误页处理（重试 / 返回首页）。
-        qCritical("无法加载 QML 外壳 qrc:/Main.qml，启动器退出");
+        qCritical("%s", qUtf8Printable(i18n::text("launch.main.qml_shell_load_failed")));
         return 2;
     }
     qmlRoot = qmlEngine->rootObjects().first();
     auto *qmlWindow = qobject_cast<QQuickWindow *>(qmlRoot.data());
     if (!qmlWindow) {
-        qCritical("QML 外壳根对象不是 QQuickWindow，启动器退出");
+        qCritical("%s", qUtf8Printable(i18n::text("launch.main.qml_root_not_window")));
         return 2;
     }
     appController.setMainWindow(qmlWindow);
@@ -784,6 +891,9 @@ int main(int argc, char **argv)
         // 否则 QThreadPool 析构会无限等待仍在运行的任务。无法排空时 flush 后强制退出。
         packsController.cancel();
         creator.cancelLoad();
+        // 组件安装取消并保留断点；独立安装器的版本清单取数一起中止。
+        versionManager.cancel();
+        versionInstaller.cancelLoad();
         cancelActiveCatalogFetch();
         if (g_onboardingAuth) g_onboardingAuth->cancel();
         // 实例/启动控制器与账号控制器各自持有受管线程池与在途登录/检查：先取消再有界等待。

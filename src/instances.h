@@ -1,5 +1,7 @@
 #pragma once
 
+#include "componentstate.h"
+
 #include <QList>
 #include <QString>
 
@@ -24,6 +26,12 @@ struct GameInstance {
     bool verifyGame = true;
     bool verifyJava = true;
 
+    // 组件方案：当前生效的方案与上次成功变更前的方案。只保留一条前态供一次撤销，
+    // 回滚成功后清空；previousComponents 的本机路径是变更前的旧路径。
+    components::Plan components;
+    components::Plan previousComponents;
+    bool hasPreviousComponents = false;
+
     bool isValid() const
     {
         return !id.isEmpty() && !name.isEmpty() && !directory.isEmpty();
@@ -45,7 +53,18 @@ struct InstanceRequest {
     QString javaExecutable;
     QString group;
     QString icon;
+    // 创建/导入实例时一并写入的组件方案；为空字段由版本目录与请求补齐。
+    components::Plan components;
 };
+
+namespace components {
+// 实例当前生效的组件方案。索引里已有组件数据时直接返回并让 versionDirectory、
+// javaExecutable、minecraft 与实例字段保持同步；旧索引没有组件数据时，从版本层
+// 元数据（加载器、独立 OptiFine）与 mods/ 中可保守识别的组合 OptiFine 模组补齐。
+// versionDirectory/javaExecutable 是本机路径；跨机器写入整合包请用 toPackJson()
+// 或 withoutHostPaths()，不要把实例外的绝对路径写进包。
+Plan current(const GameInstance &instance);
+} // namespace components
 
 // 游戏实例的应用接口：界面与自动化测试共用同一套实例逻辑。
 // 应用数据目录保留 instances.json 索引；每个实例在游戏目录下使用独立的 instances/<id>/。
@@ -103,6 +122,19 @@ public:
     // verifyGame/verifyJava。id、目录与共享路径不可改；javaChoice 为空表示取消指定。
     // 先校验再原子写入；失败时不变更已有记录。
     bool update(const QString &id, const GameInstance &values, QString *error = nullptr);
+
+    // 应用新的组件方案。校验游戏版本目录（必须位于该实例共享的游戏根目录内且
+    // 可读取）、Java 运行时与方案字段；成功后原子保存，并把上一个成功方案保留为
+    // 唯一前态。受管组合 OptiFine 模组从实例缓存 .launcher/components/blobs/<hash>.jar
+    // 复制到 mods/ 或禁用/删除，只处理能由记录哈希与缓存核对的对象，不覆盖同名
+    // 无关文件；失败时索引、模组与选择保持原样，实例仍是同一个稳定 id。
+    // Java 变化时：已指定运行时的实例跟随到新运行时；跟随检查结果的实例保持
+    // 「未指定」，只更新最后生效的运行时。
+    bool applyComponents(const QString &id, const components::Plan &plan, QString *error = nullptr);
+
+    // 撤销最近一次成功的组件变更：恢复上一个方案、版本/Java 选择与受管 OptiFine
+    // 模组，成功后清空前态；没有前态或恢复失败时返回 false，当前方案保持不变。
+    bool rollbackComponents(const QString &id, QString *error = nullptr);
 
     // 删除实例：只删除它自己的目录，共享内容与其余实例保持原样。
     // 未知实例或删除失败时返回 false 并说明原因。

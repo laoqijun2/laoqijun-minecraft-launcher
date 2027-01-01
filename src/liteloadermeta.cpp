@@ -1,6 +1,7 @@
 #include "loader.h"
 
 #include "download.h"
+#include "i18n.h"
 #include "install.h"
 #include "legacy.h"
 #include "versionmeta.h"
@@ -61,16 +62,16 @@ bool writeBody(const QString &path, const QByteArray &body)
 bool fetchBody(const QUrl &url, const CatalogFetch &fetch, QByteArray *body, QString *error)
 {
     if (!fetch) {
-        *error = QStringLiteral("未配置取数实现");
+        *error = i18n::text("loaders.common.fetch_not_configured");
         return false;
     }
     QString failure;
     if (!fetch(url, body, &failure)) {
-        *error = failure.isEmpty() ? QStringLiteral("取数失败") : failure;
+        *error = failure.isEmpty() ? i18n::text("loaders.common.fetch_failed") : failure;
         return false;
     }
     if (body->size() > kMaxBodyBytes) {
-        *error = QStringLiteral("响应过大");
+        *error = i18n::text("loaders.common.response_too_large");
         return false;
     }
     return true;
@@ -111,7 +112,7 @@ void addPlanFile(InstallPlan *plan, const DownloadItem &item, bool reusable)
     }
     if (item.size < 0) {
         ++plan->unknownSizes;
-        plan->notes << QStringLiteral("%1 未声明大小，预计下载量未包含它").arg(item.label);
+        plan->notes << i18n::text("loaders.common.unknown_size").arg(item.label);
     } else {
         plan->totalBytes += item.size;
     }
@@ -151,35 +152,29 @@ ManifestFetch fetchManifest(const CatalogFetch &fetch, const CatalogCache &cache
     if (fetchBody(QUrl(officialManifestUrl), fetch, &body, &officialError)) {
         result.ok = true;
         result.body = body;
-        result.notes << QStringLiteral(
-            "LiteLoader 发行清单来自发布方 versions.json（官方地址当前可能不可用；"
-            "如请求失败则由所选的 BMCLAPI 镜像提供同一清单）。");
+        result.notes << i18n::text("loaders.liteloader.manifest.official_source_note");
     } else {
         QString mirrorError;
         if (fetchBody(QUrl(mirrorManifestUrl), fetch, &body, &mirrorError)) {
             result.ok = true;
             result.fromMirror = true;
             result.body = body;
-            result.notes << QStringLiteral(
-                "LiteLoader 官方发行清单 %1 当前不可用（%2）；改用文档列出的 BMCLAPI 镜像"
-                "取得同一份 versions.json（%3）。")
+            result.notes << i18n::text("loaders.liteloader.manifest.fallback_to_mirror")
                              .arg(officialManifestUrl, officialError, mirrorManifestUrl);
         } else if (!cacheFile.isEmpty() && readBody(cacheFile, &body)) {
             result.ok = true;
             result.fromCache = true;
             result.body = body;
-            result.notes << QStringLiteral(
-                "LiteLoader 官方清单与 BMCLAPI 镜像均不可用，使用上次缓存的发行清单。");
+            result.notes << i18n::text("loaders.liteloader.manifest.using_cache");
         } else {
-            result.error = QStringLiteral("无法获取 LiteLoader 发行清单：官方源（%1）：%2；"
-                                          "BMCLAPI 镜像（%3）：%4")
+            result.error = i18n::text("loaders.liteloader.manifest.fetch_failed")
                                .arg(officialManifestUrl, officialError, mirrorManifestUrl,
                                     mirrorError);
             return result;
         }
     }
     if (!result.fromCache && !cacheFile.isEmpty() && !writeBody(cacheFile, result.body))
-        result.notes << QStringLiteral("无法把 LiteLoader 发行清单写入本地缓存。");
+        result.notes << i18n::text("loaders.liteloader.manifest.cache_write_failed");
     return result;
 }
 
@@ -293,16 +288,14 @@ ParsedVersion parseVersionEntry(const QJsonObject &versions, const QString &game
 {
     ParsedVersion parsed;
     if (!versions.contains(gameVersion)) {
-        parsed.error = QStringLiteral("LiteLoader 没有适用于 Minecraft %1 的发行版"
-                                      "（发布方发行清单未收录该游戏版本；LiteLoader 只支持到 "
-                                      "Minecraft 1.12.2）")
+        parsed.error = i18n::text("loaders.liteloader.catalog.no_release_for_version")
                            .arg(gameVersion);
         return parsed;
     }
     const auto entry = versions.value(gameVersion).toObject();
     if (!parseBuilds(entry, gameVersion, &parsed.builds, &parsed.error)
         || parsed.builds.isEmpty()) {
-        parsed.error = QStringLiteral("LiteLoader 的发行清单中 Minecraft %1 的构建信息无效")
+        parsed.error = i18n::text("loaders.liteloader.catalog.invalid_build_entry")
                            .arg(gameVersion);
         return parsed;
     }
@@ -321,7 +314,7 @@ bool parseManifest(const QByteArray &body, QJsonObject *versions, QString *error
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isObject()
         || !document.object().value(QStringLiteral("versions")).isObject()) {
-        *error = QStringLiteral("LiteLoader 发行清单不是有效的 JSON（缺少 versions 对象）");
+        *error = i18n::text("loaders.liteloader.catalog.invalid_manifest_json");
         return false;
     }
     *versions = document.object().value(QStringLiteral("versions")).toObject();
@@ -353,15 +346,11 @@ LoaderCatalog catalogFromParsed(const QString &gameVersion, const ParsedVersion 
         catalog.entries.append(entry);
     }
     if (hasStable)
-        catalog.notes << QStringLiteral(
-            "LiteLoader 的 release（稳定）构建可用；SNAPSHOT 构建标记为测试版。");
+        catalog.notes << i18n::text("loaders.liteloader.catalog.note_release_and_snapshot");
     else
-        catalog.notes << QStringLiteral(
-            "LiteLoader 没有适用于 Minecraft %1 的稳定构建，当前只提供快照（SNAPSHOT）构建。")
+        catalog.notes << i18n::text("loaders.liteloader.catalog.note_snapshot_only")
                              .arg(gameVersion);
-    catalog.notes << QStringLiteral(
-        "当前可用的发布主机与 BMCLAPI 镜像只保存每个游戏版本的最新构建；更早的历史构建可由"
-        "发行清单核对，但发布文件无法从这些来源取得，安装时会按缺项报告。");
+    catalog.notes << i18n::text("loaders.liteloader.catalog.note_latest_build_only");
     return catalog;
 }
 
@@ -373,7 +362,7 @@ LoaderCatalog catalogForVersion(const QString &gameVersion, const CatalogFetch &
     catalog.gameVersion = gameVersion;
     catalog.familyName = loaderKindName(LoaderKind::LiteLoader);
     if (gameVersion.trimmed().isEmpty()) {
-        catalog.error = QStringLiteral("没有指定游戏版本，无法查找 LiteLoader");
+        catalog.error = i18n::text("loaders.liteloader.catalog.missing_game_version");
         return catalog;
     }
     const auto manifest = fetchManifest(fetch, cache);
@@ -398,7 +387,7 @@ bool libraryOfficialUrl(const LiteLibrary &library, QUrl *url, QString *path, QS
 {
     const auto parts = library.name.split(':');
     if (parts.size() < 3 || parts.size() > 4) {
-        *error = QStringLiteral("LiteLoader 依赖库的坐标无效：%1").arg(library.name);
+        *error = i18n::text("loaders.liteloader.build.invalid_library_coordinate").arg(library.name);
         return false;
     }
     QString base;
@@ -411,7 +400,7 @@ bool libraryOfficialUrl(const LiteLibrary &library, QUrl *url, QString *path, QS
         const auto host = declared.host().toLower();
         if (declared.scheme() != QStringLiteral("http")
             && declared.scheme() != QStringLiteral("https")) {
-            *error = QStringLiteral("LiteLoader 依赖库 %1 的地址协议不受支持：%2")
+            *error = i18n::text("loaders.liteloader.build.unsupported_library_url_scheme")
                          .arg(library.name, library.declaredUrl);
             return false;
         }
@@ -420,7 +409,7 @@ bool libraryOfficialUrl(const LiteLibrary &library, QUrl *url, QString *path, QS
             || host == QStringLiteral("repo.liteloader.com")
             || host == QStringLiteral("dl.liteloader.com");
         if (!allowed) {
-            *error = QStringLiteral("LiteLoader 依赖库 %1 指向未经确认的仓库：%2")
+            *error = i18n::text("loaders.liteloader.build.untrusted_library_repository")
                          .arg(library.name, library.declaredUrl);
             return false;
         }
@@ -430,7 +419,7 @@ bool libraryOfficialUrl(const LiteLibrary &library, QUrl *url, QString *path, QS
         base = QStringLiteral("https://libraries.minecraft.net/");
     }
     if (!loaderMavenArtifact(library.name, base, path, url)) {
-        *error = QStringLiteral("LiteLoader 依赖库的坐标无效：%1").arg(library.name);
+        *error = i18n::text("loaders.liteloader.build.invalid_library_coordinate").arg(library.name);
         return false;
     }
     return true;
@@ -451,16 +440,16 @@ bool fetchSidecarSha1(const QUrl &official, const CatalogFetch &fetch, QString *
         QByteArray body;
         QString failure;
         if (!fetchBody(sidecar, fetch, &body, &failure)) {
-            failures << QStringLiteral("%1：%2").arg(sidecar.toString(), failure);
+            failures << i18n::text("forge.common.source_failure").arg(sidecar.toString(), failure);
             continue;
         }
         if (!validHex(body, 40, sha1)) {
-            failures << QStringLiteral("%1：不是 40 位十六进制 SHA1").arg(sidecar.toString());
+            failures << i18n::text("loaders.liteloader.build.invalid_sha1_sidecar").arg(sidecar.toString());
             continue;
         }
         return true;
     }
-    *error = failures.join(QStringLiteral("；"));
+    *error = failures.join(i18n::text("forge.common.semicolon_separator"));
     return false;
 }
 
@@ -475,8 +464,8 @@ bool buildFor(const ParsedVersion &parsed, const QString &buildId, LiteBuild *bu
     }
     QStringList available;
     for (const auto &candidate : parsed.builds) available << candidate.build;
-    *error = QStringLiteral("LiteLoader 中没有适用于 Minecraft 的构建 %1；可用构建：%2")
-                 .arg(buildId, available.join(QStringLiteral("、")));
+    *error = i18n::text("loaders.liteloader.build.unknown_build")
+                 .arg(buildId, available.join(i18n::text("forge.common.list_separator")));
     return false;
 }
 
@@ -529,11 +518,11 @@ bool resolveLiteloaderBuild(const LoaderSelection &selection, const CatalogVersi
         return false;
     };
     if (selection.kind != LoaderKind::LiteLoader)
-        return fail(QStringLiteral("没有选择 LiteLoader 加载器"));
+        return fail(i18n::text("loaders.liteloader.build.no_loader_selected"));
     if (baseVersion.id.isEmpty() || !mcmeta::safeRelative(baseVersion.id)
         || baseVersion.id.contains('/'))
-        return fail(QStringLiteral("游戏版本标识不能安全地用作路径：%1").arg(baseVersion.id));
-    if (gameRoot.isEmpty()) return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
+        return fail(i18n::text("loaders.common.unsafe_version_path").arg(baseVersion.id));
+    if (gameRoot.isEmpty()) return fail(i18n::text("loaders.common.no_game_root"));
 
     const auto manifest = fetchManifest(fetch, cache);
     if (!manifest.ok) return fail(manifest.error);
@@ -552,17 +541,16 @@ bool resolveLiteloaderBuild(const LoaderSelection &selection, const CatalogVersi
 
     // 元数据自洽性：tweak 类、MD5、文件路径与 launchwrapper 依赖都来自发布方清单。
     if (!chosen.md5.isEmpty() && !isHex(chosen.md5, 32))
-        return fail(QStringLiteral("LiteLoader %1 的发行信息缺少有效的 MD5").arg(chosen.build));
+        return fail(i18n::text("loaders.liteloader.build.invalid_md5").arg(chosen.build));
     if (chosen.tweakClass.isEmpty() || chosen.file.isEmpty() || chosen.version.isEmpty())
-        return fail(QStringLiteral("LiteLoader %1 的发行信息不完整").arg(chosen.build));
+        return fail(i18n::text("loaders.liteloader.build.incomplete_release_info").arg(chosen.build));
     bool hasLaunchwrapper = false;
     for (const auto &library : chosen.libraries) {
         if (library.name.startsWith(QStringLiteral("net.minecraft:launchwrapper:")))
             hasLaunchwrapper = true;
     }
     if (!hasLaunchwrapper) {
-        return fail(QStringLiteral("LiteLoader %1 的发行信息缺少 launchwrapper 依赖，"
-                                   "无法用 launchwrapper 启动")
+        return fail(i18n::text("loaders.liteloader.build.missing_launchwrapper_dependency")
                         .arg(chosen.build));
     }
 
@@ -574,45 +562,42 @@ bool resolveLiteloaderBuild(const LoaderSelection &selection, const CatalogVersi
     if (!baseCached) {
         QString baseError;
         if (!fetchBody(baseVersion.url, fetch, &baseBody, &baseError)) {
-            return fail(QStringLiteral("无法读取 Minecraft %1 的版本描述以生成 LiteLoader 启动参数：%2")
+            return fail(i18n::text("loaders.liteloader.build.minecraft_description_read_failed")
                             .arg(baseVersion.id, baseError));
         }
         if (!baseVersion.sha1.isEmpty()) {
             const auto actual = QString::fromLatin1(
                 QCryptographicHash::hash(baseBody, QCryptographicHash::Sha1).toHex());
             if (actual.compare(baseVersion.sha1, Qt::CaseInsensitive) != 0)
-                return fail(QStringLiteral("Minecraft %1 的版本描述 SHA1 校验未通过")
+                return fail(i18n::text("loaders.liteloader.build.minecraft_description_sha1_mismatch")
                                 .arg(baseVersion.id));
         }
         if (!cacheFile.isEmpty() && !writeBody(cacheFile, baseBody))
-            return fail(QStringLiteral("无法把 Minecraft %1 的版本描述写入缓存").arg(baseVersion.id));
+            return fail(i18n::text("loaders.liteloader.build.minecraft_description_cache_write_failed").arg(baseVersion.id));
     }
     const auto baseDocument = QJsonDocument::fromJson(baseBody);
     if (!baseDocument.isObject())
-        return fail(QStringLiteral("Minecraft %1 的版本描述不是有效的 JSON 对象").arg(baseVersion.id));
+        return fail(i18n::text("loaders.liteloader.build.invalid_minecraft_description").arg(baseVersion.id));
     const auto baseData = baseDocument.object();
     if (baseData.value(QStringLiteral("id")).toString() != baseVersion.id)
-        return fail(QStringLiteral("Minecraft %1 的版本描述与清单标识不一致").arg(baseVersion.id));
+        return fail(i18n::text("loaders.liteloader.build.minecraft_description_id_mismatch").arg(baseVersion.id));
     if (!legacy::usesLegacyArguments(baseData)) {
-        return fail(QStringLiteral(
-            "LiteLoader 需要旧版启动参数（minecraftArguments）；Minecraft %1 的版本描述不是"
-            "旧格式，无法生成 LiteLoader 启动配置")
+        return fail(i18n::text("loaders.liteloader.build.legacy_arguments_required")
                         .arg(baseVersion.id));
     }
     const auto baseArguments = baseData.value(QStringLiteral("minecraftArguments")).toString();
     if (baseArguments.contains(QStringLiteral("--tweakClass"))) {
-        return fail(QStringLiteral("Minecraft %1 的启动参数已包含 --tweakClass，无法安全叠加 "
-                                   "LiteLoader")
+        return fail(i18n::text("loaders.liteloader.build.tweak_class_conflict")
                         .arg(baseVersion.id));
     }
     if (!baseData.value(QStringLiteral("libraries")).isArray()
         || baseData.value(QStringLiteral("libraries")).toArray().isEmpty())
-        return fail(QStringLiteral("Minecraft %1 的版本描述缺少依赖库列表").arg(baseVersion.id));
+        return fail(i18n::text("loaders.liteloader.build.minecraft_description_missing_libraries").arg(baseVersion.id));
 
     // 分层配置：与原版共享资源与依赖，主类换成 launchwrapper，启动参数追加 tweak 类。
     const auto fullId = QStringLiteral("liteloader-") + chosen.version;
     if (!mcmeta::safeRelative(fullId) || fullId.contains('/'))
-        return fail(QStringLiteral("LiteLoader 版本标识无效：%1").arg(fullId));
+        return fail(i18n::text("loaders.liteloader.build.invalid_version_id").arg(fullId));
     const auto tweakClass = chosen.tweakClass;
     QJsonArray layerLibraries;
     for (const auto &library : chosen.libraries) {
@@ -646,30 +631,20 @@ bool resolveLiteloaderBuild(const LoaderSelection &selection, const CatalogVersi
     result.layer = layer;
     result.layerBody = QJsonDocument(layer).toJson(QJsonDocument::Indented);
     result.notes << manifest.notes;
-    result.notes << QStringLiteral(
-        "LiteLoader %1 %2（%3，来自发布方 versions.json；文件来源按下载源设置解析；"
-        "1.12.2 与 1.10.2 是官网当前列出的快照版与稳定版）")
-                        .arg(chosen.build, chosen.stable ? QStringLiteral("稳定版")
-                                                         : QStringLiteral("快照版"),
+    result.notes << i18n::text("loaders.liteloader.build.resolved_note")
+                        .arg(chosen.build, chosen.stable ? i18n::text("loaders.liteloader.build.channel_stable")
+                                                         : i18n::text("loaders.liteloader.build.channel_snapshot"),
                              fullId);
-    result.notes << QStringLiteral(
-        "LiteLoader 通过 launchwrapper 启动：主类 net.minecraft.launchwrapper.Launch，"
-        "原版启动参数追加 --tweakClass %1；需要 Java %2。")
+    result.notes << i18n::text("loaders.liteloader.build.launchwrapper_note")
                         .arg(tweakClass)
                         .arg(liteLoaderJavaMajor);
-    result.notes << QStringLiteral(
-        "官方发布主机 dl.liteloader.com 当前返回 HTTP 500；最新构建文件由 BMCLAPI 镜像保存，"
-        "自动模式下官方源失败后按文件换到 BMCLAPI；锁定来源时缺项会暂停并给出恢复选择，"
-        "实际来源会显示在安装结果里。");
+    result.notes << i18n::text("loaders.liteloader.build.official_host_unavailable_note");
     const bool mirrorAvailable = chosen.build == parsed.recommended;
     if (!mirrorAvailable) {
-        result.notes << QStringLiteral(
-            "所选构建 %1 不是该游戏版本的最新构建（最新构建为 %2）；BMCLAPI 镜像只保存最新"
-            "构建，官方发布主机当前不可用，安装下载这些文件时会报告缺项，可改选 %2。")
+        result.notes << i18n::text("loaders.liteloader.build.not_latest_build_note")
                              .arg(chosen.build, parsed.recommended);
     }
-    result.notes << QStringLiteral(
-        "LiteLoader 的模组（.litemod）不随加载器安装；需要时由玩家放入实例的 mods 目录。");
+    result.notes << i18n::text("loaders.liteloader.build.mods_not_bundled_note");
 
     QSet<QString> seen;
     auto appendItem = [&](DownloadItem item) {
@@ -691,13 +666,13 @@ bool resolveLiteloaderBuild(const LoaderSelection &selection, const CatalogVersi
         QString sha1;
         QString sidecarError;
         if (!fetchSidecarSha1(url, fetch, &sha1, &sidecarError)) {
-            return fail(QStringLiteral("无法取得 LiteLoader 依赖 %1 的 SHA1 校验值：%2")
+            return fail(i18n::text("loaders.liteloader.build.library_sha1_fetch_failed")
                             .arg(library.name, sidecarError));
         }
         DownloadItem item;
         item.relativePath = QStringLiteral("libraries/") + path;
         item.label = library.name;
-        item.category = QStringLiteral("LiteLoader 依赖库");
+        item.category = i18n::source("loaders.category.liteloader_libraries");
         item.url = url;
         item.sha1 = sha1;
         item.size = -1;
@@ -708,12 +683,12 @@ bool resolveLiteloaderBuild(const LoaderSelection &selection, const CatalogVersi
     DownloadItem jarItem;
     jarItem.relativePath = installedJarRelativePath(chosen);
     jarItem.label = chosen.file;
-    jarItem.category = QStringLiteral("LiteLoader 加载器");
+    jarItem.category = i18n::source("loaders.category.liteloader_loader");
     jarItem.url = artifactUrl(baseVersion.id, chosen, mirrorAvailable);
     jarItem.md5 = chosen.md5;
     jarItem.size = -1;
     if (chosen.md5.isEmpty())
-        return fail(QStringLiteral("LiteLoader %1 的发行信息缺少 MD5 校验值").arg(chosen.build));
+        return fail(i18n::text("loaders.liteloader.build.missing_md5").arg(chosen.build));
     appendItem(jarItem);
 
     // 层描述由启动器本地写入，不计入下载来源。
@@ -724,12 +699,11 @@ bool resolveLiteloaderBuild(const LoaderSelection &selection, const CatalogVersi
         layerItem.sha1 = QString::fromLatin1(
             QCryptographicHash::hash(result.layerBody, QCryptographicHash::Sha1).toHex());
         layerItem.size = result.layerBody.size();
-        layerItem.category = QStringLiteral("加载器描述");
+        layerItem.category = i18n::source("loaders.category.loader_description");
         layerItem.label = fullId + QStringLiteral(".json");
         addPlanFile(plan, layerItem, alreadyPresent(gameRoot, reuseRoot, layerItem));
         // 模组前置库与加载器分开：LiteLoader 加载器不附带模组，也没有需要自动补齐的前置库。
-        result.notes << QStringLiteral("LiteLoader 目前没有需要自动补齐的模组前置库（工单 26 "
-                                       "只处理有依赖声明的模组）。");
+        result.notes << i18n::text("loaders.liteloader.build.no_prerequisite_libraries_note");
         plan->notes << result.notes;
     }
 

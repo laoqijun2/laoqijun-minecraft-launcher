@@ -1,5 +1,7 @@
 #include "compat.h"
 
+#include "i18n.h"
+
 #include "gameruntime.h"
 #include "java.h"
 #include "legacy.h"
@@ -40,11 +42,6 @@ const QString kRuntimeCompatible = QStringLiteral("compatible-native");
 const QString kRuntimeTranslated = QStringLiteral("translated");
 const QString kRuntimeUnavailable = QStringLiteral("unavailable");
 
-const QString kLedgerNote = QStringLiteral(
-    "工单 31 证据台账：只记录已在目标环境进入可交互界面并核实所选组件的精确组合，"
-    "或带限制与替代说明的已知不兼容结果。同一游戏版本的不同平台、Java、运行方式"
-    "分别保存；未列出的组合保持待验证。");
-
 QString sha1Hex(const QByteArray &bytes)
 {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex());
@@ -76,10 +73,10 @@ QJsonArray appendReason(QJsonArray array, const QString &code, const QString &de
 
 QString statusZh(const QString &status)
 {
-    if (status == kStatusVerified) return QStringLiteral("已实测");
-    if (status == kStatusPending) return QStringLiteral("待验证");
-    if (status == kStatusLimitation) return QStringLiteral("已知兼容限制");
-    if (status == kStatusInputMissing) return QStringLiteral("输入缺失");
+    if (status == kStatusVerified) return i18n::text("compat.check.status.verified");
+    if (status == kStatusPending) return i18n::text("compat.check.status.pending");
+    if (status == kStatusLimitation) return i18n::text("compat.check.status.known_limitation");
+    if (status == kStatusInputMissing) return i18n::text("compat.check.status.input_missing");
     return status;
 }
 
@@ -117,17 +114,17 @@ ReadOutcome readBounded(const QString &path, qint64 limit)
     const QFileInfo info(path);
     result.exists = info.exists();
     if (!info.exists()) {
-        result.error = QStringLiteral("文件不存在：%1").arg(path);
+        result.error = i18n::text("compat.check.read.file_missing").arg(path);
         return result;
     }
     if (!info.isFile()) {
-        result.error = QStringLiteral("不是普通文件：%1").arg(path);
+        result.error = i18n::text("compat.check.read.not_regular_file").arg(path);
         return result;
     }
     result.size = info.size();
     if (info.size() > limit) {
         result.tooLarge = true;
-        result.error = QStringLiteral("文件 %1 共 %2 字节，超过有界读取上限 %3 字节")
+        result.error = i18n::text("compat.check.read.too_large")
                            .arg(path)
                            .arg(info.size())
                            .arg(limit);
@@ -135,12 +132,12 @@ ReadOutcome readBounded(const QString &path, qint64 limit)
     }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        result.error = QStringLiteral("无法读取 %1：%2").arg(path, file.errorString());
+        result.error = i18n::text("compat.check.read.failed").arg(path, file.errorString());
         return result;
     }
     result.bytes = file.readAll();
     if (result.bytes.size() != info.size()) {
-        result.error = QStringLiteral("读取 %1 不完整（%2/%3 字节）")
+        result.error = i18n::text("compat.check.read.incomplete")
                            .arg(path)
                            .arg(result.bytes.size())
                            .arg(info.size());
@@ -325,7 +322,7 @@ Ledger loadLedger(const QString &path, qint64 maxBytes)
     auto read = readBounded(path, maxBytes);
     if (!read.ok) {
         ledger.ok = false;
-        ledger.error = QStringLiteral("无法读取证据台账：%1").arg(read.error);
+        ledger.error = i18n::text("compat.check.ledger.read_failed").arg(read.error);
         return ledger;
     }
     ledger.exists = true;
@@ -335,19 +332,19 @@ Ledger loadLedger(const QString &path, qint64 maxBytes)
     const auto document = QJsonDocument::fromJson(read.bytes);
     if (!document.isObject()) {
         ledger.ok = false;
-        ledger.error = QStringLiteral("证据台账不是有效的 JSON 对象：%1").arg(path);
+        ledger.error = i18n::text("compat.check.ledger.not_json_object").arg(path);
         return ledger;
     }
     ledger.root = document.object();
     if (ledger.root.value(QStringLiteral("schema")).toString() != kLedgerSchema) {
         ledger.ok = false;
-        ledger.error = QStringLiteral("证据台账 schema 不是 %1：%2").arg(kLedgerSchema, path);
+        ledger.error = i18n::text("compat.check.ledger.schema_mismatch").arg(kLedgerSchema, path);
         return ledger;
     }
     const auto raw = ledger.root.value(QStringLiteral("records"));
     if (!raw.isArray()) {
         ledger.ok = false;
-        ledger.error = QStringLiteral("证据台账缺少 records 数组：%1").arg(path);
+        ledger.error = i18n::text("compat.check.ledger.missing_records").arg(path);
         return ledger;
     }
     const auto array = raw.toArray();
@@ -355,20 +352,20 @@ Ledger loadLedger(const QString &path, qint64 maxBytes)
         const auto value = array.at(index);
         if (!value.isObject()) {
             ledger.ok = false;
-            ledger.error = QStringLiteral("证据台账第 %1 条记录不是 JSON 对象").arg(index + 1);
+            ledger.error = i18n::text("compat.check.ledger.record_not_object").arg(index + 1);
             return ledger;
         }
         CompatEvidenceRecord record;
         QString error;
         if (!CompatEvidenceRecord::fromJson(value.toObject(), &record, &error)) {
             ledger.ok = false;
-            ledger.error = QStringLiteral("证据台账第 %1 条记录无效：%2").arg(index + 1).arg(error);
+            ledger.error = i18n::text("compat.check.ledger.record_invalid").arg(index + 1).arg(error);
             return ledger;
         }
         const auto key = record.key();
         if (ledger.byKey.contains(key)) {
             ledger.ok = false;
-            ledger.error = QStringLiteral("证据台账组合键重复（第 %1 条与第 %2 条）：%3")
+            ledger.error = i18n::text("compat.check.ledger.duplicate_key")
                                .arg(index + 1)
                                .arg(ledger.byKey.value(key) + 1)
                                .arg(key);
@@ -385,24 +382,24 @@ bool writeLedger(const QString &path, const QJsonObject &templateRoot,
 {
     QJsonObject root = templateRoot;
     root.insert(QStringLiteral("schema"), kLedgerSchema);
-    if (!root.contains(QStringLiteral("note"))) root.insert(QStringLiteral("note"), kLedgerNote);
+    if (!root.contains(QStringLiteral("note"))) root.insert(QStringLiteral("note"), i18n::source("compat.check.ledger_note"));
     QJsonArray array;
     for (const auto &record : records) array.append(record.toJson());
     root.insert(QStringLiteral("records"), array);
 
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建证据台账目录 %1").arg(info.absolutePath());
+        if (error) *error = i18n::text("compat.check.ledger.create_dir_failed").arg(info.absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("无法写入证据台账 %1：%2").arg(path, file.errorString());
+        if (error) *error = i18n::text("compat.check.ledger.write_failed").arg(path, file.errorString());
         return false;
     }
     const auto payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (file.write(payload) != payload.size() || !file.commit()) {
-        if (error) *error = QStringLiteral("写入证据台账 %1 失败：%2").arg(path, file.errorString());
+        if (error) *error = i18n::text("compat.check.ledger.write_incomplete").arg(path, file.errorString());
         return false;
     }
     return true;
@@ -471,7 +468,7 @@ ManifestLoad loadManifest(const QString &path, qint64 maxBytes, int maxVersions)
     ManifestLoad result;
     auto read = readBounded(path, maxBytes);
     if (!read.ok) {
-        result.error = QStringLiteral("无法读取冻结版本清单：%1").arg(read.error);
+        result.error = i18n::text("compat.check.manifest.read_failed").arg(read.error);
         return result;
     }
     result.bytes = read.bytes;
@@ -479,7 +476,7 @@ ManifestLoad loadManifest(const QString &path, qint64 maxBytes, int maxVersions)
     result.sha256 = sha256Hex(read.bytes);
     const auto document = QJsonDocument::fromJson(read.bytes);
     if (!document.isObject()) {
-        result.error = QStringLiteral("冻结版本清单不是有效的 JSON 对象：%1").arg(path);
+        result.error = i18n::text("compat.check.manifest.not_json_object").arg(path);
         return result;
     }
     const auto root = document.object();
@@ -488,16 +485,16 @@ ManifestLoad loadManifest(const QString &path, qint64 maxBytes, int maxVersions)
     result.latestSnapshot = latest.value(QStringLiteral("snapshot")).toString();
     const auto versions = root.value(QStringLiteral("versions"));
     if (!versions.isArray()) {
-        result.error = QStringLiteral("冻结版本清单缺少 versions 数组：%1").arg(path);
+        result.error = i18n::text("compat.check.manifest.missing_versions").arg(path);
         return result;
     }
     const auto array = versions.toArray();
     if (array.isEmpty()) {
-        result.error = QStringLiteral("冻结版本清单没有任何版本条目：%1").arg(path);
+        result.error = i18n::text("compat.check.manifest.empty").arg(path);
         return result;
     }
     if (array.size() > maxVersions) {
-        result.error = QStringLiteral("冻结版本清单共 %1 条，超过有界检查上限 %2 条")
+        result.error = i18n::text("compat.check.manifest.too_many")
                            .arg(array.size())
                            .arg(maxVersions);
         return result;
@@ -506,7 +503,7 @@ ManifestLoad loadManifest(const QString &path, qint64 maxBytes, int maxVersions)
     for (int index = 0; index < array.size(); ++index) {
         const auto item = array.at(index);
         if (!item.isObject()) {
-            result.error = QStringLiteral("冻结版本清单第 %1 条不是 JSON 对象").arg(index + 1);
+            result.error = i18n::text("compat.check.manifest.entry_not_object").arg(index + 1);
             return result;
         }
         const auto object = item.toObject();
@@ -519,11 +516,11 @@ ManifestLoad loadManifest(const QString &path, qint64 maxBytes, int maxVersions)
         entry.releaseTime = object.value(QStringLiteral("releaseTime")).toString();
         entry.complianceLevel = object.value(QStringLiteral("complianceLevel")).toInt(-1);
         if (entry.id.isEmpty()) {
-            result.error = QStringLiteral("冻结版本清单第 %1 条缺少版本标识").arg(index + 1);
+            result.error = i18n::text("compat.check.manifest.entry_missing_id").arg(index + 1);
             return result;
         }
         if (ids.contains(entry.id)) {
-            result.error = QStringLiteral("冻结版本清单出现重复版本标识：%1").arg(entry.id);
+            result.error = i18n::text("compat.check.manifest.duplicate_id").arg(entry.id);
             return result;
         }
         ids.insert(entry.id);
@@ -561,7 +558,7 @@ SideInput loadSideInput(const QString &path, qint64 maxBytes)
     const auto document = QJsonDocument::fromJson(read.bytes);
     if (!document.isObject()) {
         side.ok = false;
-        side.error = QStringLiteral("不是有效的 JSON 对象");
+        side.error = i18n::text("compat.check.json.not_object");
         return side;
     }
     side.root = document.object();
@@ -627,7 +624,7 @@ AuxState loadAuxMappings(const QString &directory, const CompatCheckOptions &opt
             const auto document = QJsonDocument::fromJson(urlRead.bytes);
             if (!document.isObject()
                 || !document.object().value(QStringLiteral("url_to_local")).isObject()) {
-                aux.urlToLocalError = QStringLiteral("url-to-local.json 缺少 url_to_local 对象");
+                aux.urlToLocalError = i18n::text("compat.check.aux.url_to_local_missing");
             } else {
                 const auto map = document.object().value(QStringLiteral("url_to_local")).toObject();
                 for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
@@ -652,7 +649,7 @@ AuxState loadAuxMappings(const QString &directory, const CompatCheckOptions &opt
             const auto document = QJsonDocument::fromJson(indexRead.bytes);
             if (!document.isObject()
                 || !document.object().value(QStringLiteral("by_version")).isObject()) {
-                aux.assetIndexMapError = QStringLiteral("asset-index-map.json 缺少 by_version 对象");
+                aux.assetIndexMapError = i18n::text("compat.check.aux.asset_index_map_missing");
             } else {
                 aux.assetIndexByVersion =
                     document.object().value(QStringLiteral("by_version")).toObject();
@@ -681,7 +678,7 @@ AuxState loadAuxMappings(const QString &directory, const CompatCheckOptions &opt
                                                  .value(QStringLiteral("sha1"))
                                                  .toString();
             } else {
-                aux.javaSummaryError = QStringLiteral("java-runtimes-summary.json 不是 JSON 对象");
+                aux.javaSummaryError = i18n::text("compat.check.aux.java_summary_not_object");
             }
         }
     } else {
@@ -704,8 +701,7 @@ void ensureJavaCatalog(AuxState *aux, const CompatCheckOptions &options)
                                               QStringLiteral("aux-dir"));
     aux->javaPath = resolution.path;
     if (!resolution.found) {
-        aux->javaError = QStringLiteral("附加缓存没有提供 Java 运行时清单 all.json"
-                                        "（url-to-local.json 未映射，约定路径 %1 也不存在）")
+        aux->javaError = i18n::text("compat.check.aux.java_catalog_missing")
                              .arg(fallback.isEmpty() ? QStringLiteral("<aux-dir>/java/all.json")
                                                      : fallback);
         return;
@@ -713,7 +709,7 @@ void ensureJavaCatalog(AuxState *aux, const CompatCheckOptions &options)
     aux->javaPresent = true;
     auto read = readBounded(resolution.path, options.maxJavaCatalogBytes);
     if (!read.ok) {
-        aux->javaError = QStringLiteral("无法读取 Java 运行时清单：%1").arg(read.error);
+        aux->javaError = i18n::text("compat.check.aux.java_catalog_read_failed").arg(read.error);
         return;
     }
     aux->javaBytes = read.bytes.size();
@@ -722,7 +718,7 @@ void ensureJavaCatalog(AuxState *aux, const CompatCheckOptions &options)
     aux->javaSha256 = sha256Hex(read.bytes);
     const auto document = QJsonDocument::fromJson(read.bytes);
     if (!document.isObject()) {
-        aux->javaError = QStringLiteral("Java 运行时清单不是有效的 JSON 对象：%1")
+        aux->javaError = i18n::text("compat.check.aux.java_catalog_not_object")
                              .arg(resolution.path);
         return;
     }
@@ -801,18 +797,17 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
     result.mapSource = resolution.source;
     result.tried = resolution.tried;
 
-    const auto context = QStringLiteral("版本 %1 的资源索引 %2（SHA1 %3）")
+    const auto context = i18n::text("compat.check.asset.index_label")
                              .arg(versionId,
-                                  result.id.isEmpty() ? QStringLiteral("<未声明>") : result.id,
-                                  result.sha1.isEmpty() ? QStringLiteral("<未声明>") : result.sha1);
+                                  result.id.isEmpty() ? i18n::text("compat.check.undeclared") : result.id,
+                                  result.sha1.isEmpty() ? i18n::text("compat.check.undeclared") : result.sha1);
     if (!resolution.found) {
         result.gaps = appendReason(
             result.gaps, QStringLiteral("asset-index-missing"),
-            QStringLiteral("%1 的缓存文件缺失：url-to-local.json 未映射，约定路径也不存在；"
-                           "声明地址：%2；已尝试：%3")
+            i18n::text("compat.check.asset.file_missing")
                 .arg(context,
-                     result.url.isEmpty() ? QStringLiteral("<未声明>") : result.url,
-                     resolution.tried.join(QStringLiteral("、"))));
+                     result.url.isEmpty() ? i18n::text("compat.check.undeclared") : result.url,
+                     resolution.tried.join(i18n::text("compat.check.list.separator_ideographic_comma"))));
         if (cache) cache->insert(cacheKey, result);
         return result;
     }
@@ -821,7 +816,7 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
     if (!read.ok) {
         result.gaps = appendReason(
             result.gaps, QStringLiteral("asset-index-unreadable"),
-            QStringLiteral("%1 无法读取：%2").arg(context, read.error));
+            i18n::text("compat.check.asset.unreadable").arg(context, read.error));
         if (cache) cache->insert(cacheKey, result);
         return result;
     }
@@ -832,7 +827,7 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
         trusted = false;
         result.gaps = appendReason(
             result.gaps, QStringLiteral("asset-index-sha1-mismatch"),
-            QStringLiteral("%1 的内容 SHA1 为 %2，与版本描述声明不一致（缓存文件 %3，映射来源 %4）")
+            i18n::text("compat.check.asset.sha1_mismatch")
                 .arg(context, result.actualSha1, resolution.path, resolution.source));
         result.sha1Ok = false;
     } else {
@@ -842,7 +837,7 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
         trusted = false;
         result.gaps = appendReason(
             result.gaps, QStringLiteral("asset-index-size-mismatch"),
-            QStringLiteral("%1 的缓存文件为 %2 字节，与声明大小 %3 不一致（缓存文件 %4）")
+            i18n::text("compat.check.asset.size_mismatch")
                 .arg(context)
                 .arg(result.actualBytes)
                 .arg(result.declaredSize)
@@ -858,7 +853,7 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
     const auto document = QJsonDocument::fromJson(read.bytes);
     if (!document.isObject()) {
         result.gaps = appendReason(result.gaps, QStringLiteral("asset-index-invalid-json"),
-                                   QStringLiteral("%1 不是有效的 JSON 对象（缓存文件 %2）")
+                                   i18n::text("compat.check.asset.not_json_object")
                                        .arg(context, resolution.path));
         if (cache) cache->insert(cacheKey, result);
         return result;
@@ -870,13 +865,13 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
     if (result.virtualLayout && result.mapToResources) {
         result.gaps = appendReason(
             result.gaps, QStringLiteral("asset-index-layout-conflict"),
-            QStringLiteral("%1 同时声明 virtual 与 map_to_resources，旧版资源布局不明确")
+            i18n::text("compat.check.asset.layout_ambiguous")
                 .arg(context));
     }
     const auto objectsValue = root.value(QStringLiteral("objects"));
     if (!objectsValue.isObject()) {
         result.gaps = appendReason(result.gaps, QStringLiteral("asset-index-objects-invalid"),
-                                   QStringLiteral("%1 缺少 objects 对象（缓存文件 %2）")
+                                   i18n::text("compat.check.asset.missing_objects")
                                        .arg(context, resolution.path));
     } else {
         static const QRegularExpression hashPattern(QStringLiteral("^[a-f0-9]{40}$"));
@@ -896,7 +891,7 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
         if (result.badObjects > 0) {
             result.gaps = appendReason(
                 result.gaps, QStringLiteral("asset-index-objects-invalid"),
-                QStringLiteral("%1 的 objects 中有 %2 项缺少有效的 hash/size（缓存文件 %3）")
+                i18n::text("compat.check.asset.invalid_objects")
                     .arg(context)
                     .arg(result.badObjects)
                     .arg(resolution.path));
@@ -907,7 +902,7 @@ IndexResult loadAssetIndex(const QJsonObject &declaration, const QString &versio
             && result.objectsBytes != result.declaredTotalSize) {
             result.gaps = appendReason(
                 result.gaps, QStringLiteral("asset-index-total-mismatch"),
-                QStringLiteral("%1 的对象大小合计 %2 与声明 totalSize %3 不一致（缓存文件 %4）")
+                i18n::text("compat.check.asset.total_size_mismatch")
                     .arg(context)
                     .arg(result.objectsBytes)
                     .arg(result.declaredTotalSize)
@@ -938,42 +933,33 @@ QVector<ComponentDef> componentDefs()
 {
     return {
         {QStringLiteral("fabric-loader"), QStringLiteral("Fabric Loader"),
-         QStringLiteral("0.20.1"), QStringLiteral("1.20.1"), QStringLiteral("模组加载器"),
-         QStringLiteral("工单 20 实机：Fabric Loader 0.20.1 + Minecraft 1.20.1；Fabric API "
-                        "是独立前置库，不随加载器安装（工单 26）。")},
+         QStringLiteral("0.20.1"), QStringLiteral("1.20.1"), i18n::text("compat.check.category.mod_loader"),
+         i18n::text("compat.check.component.fabric_loader.note")},
         {QStringLiteral("quilt-loader"), QStringLiteral("Quilt Loader"),
-         QStringLiteral("0.24.0"), QStringLiteral("1.20.1"), QStringLiteral("模组加载器"),
-         QStringLiteral("工单 21 实机：Quilt Loader 0.24.0 + Minecraft 1.20.1；默认最新稳定版"
-                        " 0.30.2 只在夹具中核对，未实机启动；QSL/Fabric API 不随加载器安装。")},
+         QStringLiteral("0.24.0"), QStringLiteral("1.20.1"), i18n::text("compat.check.category.mod_loader"),
+         i18n::text("compat.check.component.quilt_loader.note")},
         {QStringLiteral("forge"), QStringLiteral("Forge"), QStringLiteral("47.4.32"),
-         QStringLiteral("1.20.1"), QStringLiteral("模组加载器"),
-         QStringLiteral("工单 22 实机：Forge 47.4.32 + Minecraft 1.20.1；安装器需自带经典 "
-                        "zlib 的 Java 17（Temurin），游戏启动复用 Mojang Java 17。")},
+         QStringLiteral("1.20.1"), i18n::text("compat.check.category.mod_loader"),
+         i18n::text("compat.check.component.forge.note")},
         {QStringLiteral("neoforge"), QStringLiteral("NeoForge"), QStringLiteral("47.1.106"),
-         QStringLiteral("1.20.1"), QStringLiteral("模组加载器"),
-         QStringLiteral("工单 23 实机：NeoForge 47.1.106（1.20.1）经 BMCLAPI 镜像安装，安装器"
-                        "用官方 PGP 签名核对；游戏启动复用 Mojang Java 17。")},
+         QStringLiteral("1.20.1"), i18n::text("compat.check.category.mod_loader"),
+         i18n::text("compat.check.component.neoforge.note")},
         {QStringLiteral("liteloader"), QStringLiteral("LiteLoader"),
-         QStringLiteral("1.12.2-SNAPSHOT"), QStringLiteral("1.12.2"), QStringLiteral("模组加载器"),
-         QStringLiteral("工单 24 实机：LiteLoader 1.12.2-SNAPSHOT + Minecraft 1.12.2；旧格式"
-                        " minecraftArguments 追加 tweakClass，Java 8。")},
+         QStringLiteral("1.12.2-SNAPSHOT"), QStringLiteral("1.12.2"), i18n::text("compat.check.category.mod_loader"),
+         i18n::text("compat.check.component.liteloader_1_12_2.note")},
         {QStringLiteral("liteloader"), QStringLiteral("LiteLoader"), QStringLiteral("1.10.2"),
-         QStringLiteral("1.10.2"), QStringLiteral("模组加载器"),
-         QStringLiteral("工单 24 实机：LiteLoader 1.10.2 稳定版 + Minecraft 1.10.2；Java 8。")},
+         QStringLiteral("1.10.2"), i18n::text("compat.check.category.mod_loader"),
+         i18n::text("compat.check.component.liteloader_1_10_2.note")},
         {QStringLiteral("legacyfabric"), QStringLiteral("Legacy Fabric"),
-         QStringLiteral("0.20.1"), QStringLiteral("1.12.2"), QStringLiteral("模组加载器"),
-         QStringLiteral("工单 25 实机：Legacy Fabric（Fabric Loader 0.20.1，Legacy 映射"
-                        " net.legacyfabric:intermediary:1.12.2）+ Minecraft 1.12.2；Java 8。")},
+         QStringLiteral("0.20.1"), QStringLiteral("1.12.2"), i18n::text("compat.check.category.mod_loader"),
+         i18n::text("compat.check.component.legacy_fabric.note")},
         {QStringLiteral("optifine"), QStringLiteral("OptiFine"), QStringLiteral("HD_U_I6"),
-         QStringLiteral("1.20.1"), QStringLiteral("画质优化"),
-         QStringLiteral("工单 27 实机：OptiFine HD U I6（安装包 OptiFine_1.20.1_HD_U_I6.jar）"
-                        " + Minecraft 1.20.1；独立安装，不要求模组加载器；Java 17。")},
+         QStringLiteral("1.20.1"), i18n::text("compat.check.category.graphics"),
+         i18n::text("compat.check.component.optifine.note")},
         {QStringLiteral("forge-optifine"), QStringLiteral("Forge + OptiFine"),
          QStringLiteral("47.2.18+HD_U_I6"), QStringLiteral("1.20.1"),
-         QStringLiteral("模组加载器 + 画质优化"),
-         QStringLiteral("工单 28 实机：Forge 47.2.18 + OptiFine HD U I6 + Minecraft 1.20.1；"
-                        "官方 OptiFine 安装器生成的库放入实例 mods/，Video Settings 显示 "
-                        "OptiFine HD I6 Ultra；Java 17。")},
+         i18n::text("compat.check.category.mod_loader_graphics"),
+         i18n::text("compat.check.component.forge_optifine.note")},
     };
 }
 
@@ -987,13 +973,10 @@ QVector<ExternalDef> externalDefs()
 {
     return {
         {QStringLiteral("1.19_deep_dark_experimental_snapshot-1"),
-         QStringLiteral("清单外实验版（官方 ZIP）"),
-         QStringLiteral("官方实验版 ZIP 1_19_deep_dark_experimental_snapshot-1.zip 只含版本描述；"
-                        "官方 936 条清单未列出，由工单 13 按包内声明地址导入并启动；单独记录，"
-                        "不改变官方清单计数。")},
-        {QStringLiteral("1_16_combat-6"), QStringLiteral("清单外实验版（官方 ZIP）"),
-         QStringLiteral("官方 1.16 战斗测试 ZIP 1_16_combat-6.zip；工单 13 只预览识别"
-                        "为 1_16_combat-6，未实机启动，保持待验证。")},
+         i18n::text("compat.check.category.external_zip"),
+         i18n::text("compat.check.external.deep_dark.note")},
+        {QStringLiteral("1_16_combat-6"), i18n::text("compat.check.category.external_zip"),
+         i18n::text("compat.check.external.combat_test.note")},
     };
 }
 
@@ -1007,33 +990,33 @@ struct SampleDef {
 QVector<SampleDef> sampleDefs()
 {
     return {
-        {QStringLiteral("a1.2.6"), QStringLiteral("远古 Alpha"),
-         QStringLiteral("官方清单 old_alpha 代表；pre-1.6 资源布局与隔离旧版 home。"), false},
-        {QStringLiteral("b1.7.3"), QStringLiteral("远古 Beta"),
-         QStringLiteral("官方清单 old_beta 代表；pre-1.6 资源布局。"), false},
-        {QStringLiteral("1.12.2"), QStringLiteral("旧正式版（旧格式）"),
-         QStringLiteral("旧 minecraftArguments 正式版代表；Java 8。"), false},
-        {QStringLiteral("1.6.4"), QStringLiteral("旧正式版（未声明 Java）"),
-         QStringLiteral("2013 年未声明 javaVersion 的旧版代表；按工单 14/15 兜底 Java 8。"), false},
-        {QStringLiteral("1.20.1"), QStringLiteral("新正式版"),
-         QStringLiteral("现代 arguments、Java 17 代表；已有 Linux AMD64 实机证据。"), false},
-        {QStringLiteral("26.4.1"), QStringLiteral("最新正式版"),
-         QStringLiteral("冻结清单最新正式版；Java 25 代表；已由工单 33 在 Linux AMD64 实跑。"), false},
-        {QStringLiteral("1.17.1"), QStringLiteral("正式版（Java 16）"),
-         QStringLiteral("Java 16 代表；已由工单 33 在 Linux AMD64 实跑；检查 ARM64 官方运行时缺口。"), false},
-        {QStringLiteral("1.21.11"), QStringLiteral("正式版（Java 21）"),
-         QStringLiteral("Java 21 代表；已由工单 33 在 Linux AMD64 实跑。"), false},
-        {QStringLiteral("13w41a"), QStringLiteral("旧快照"),
-         QStringLiteral("旧格式快照；virtual 资源布局与 Java 8 代表。"), false},
-        {QStringLiteral("24w14potato"), QStringLiteral("新快照（特殊标识）"),
-         QStringLiteral("现代快照；Java 17 代表。"), false},
-        {QStringLiteral("3D Shareware v1.34"), QStringLiteral("特殊标识（含空格）"),
-         QStringLiteral("保留原始标识中的空格与标点（版本描述路径为 %20 编码）。"), false},
-        {QStringLiteral("1.14 Pre-Release 1"), QStringLiteral("特殊标识（含空格）"),
-         QStringLiteral("预发布快照标识含空格，保留原 id。"), false},
+        {QStringLiteral("a1.2.6"), i18n::text("compat.check.sample.alpha.category"),
+         i18n::text("compat.check.sample.alpha.reason"), false},
+        {QStringLiteral("b1.7.3"), i18n::text("compat.check.sample.beta.category"),
+         i18n::text("compat.check.sample.beta.reason"), false},
+        {QStringLiteral("1.12.2"), i18n::text("compat.check.sample.legacy_release.category"),
+         i18n::text("compat.check.sample.legacy_release.reason"), false},
+        {QStringLiteral("1.6.4"), i18n::text("compat.check.sample.legacy_no_java.category"),
+         i18n::text("compat.check.sample.legacy_no_java.reason"), false},
+        {QStringLiteral("1.20.1"), i18n::text("compat.check.sample.modern_release.category"),
+         i18n::text("compat.check.sample.modern_release.reason"), false},
+        {QStringLiteral("26.4.1"), i18n::text("compat.check.sample.latest_release.category"),
+         i18n::text("compat.check.sample.latest_release.reason"), false},
+        {QStringLiteral("1.17.1"), i18n::text("compat.check.sample.java16_release.category"),
+         i18n::text("compat.check.sample.java16_release.reason"), false},
+        {QStringLiteral("1.21.11"), i18n::text("compat.check.sample.java21_release.category"),
+         i18n::text("compat.check.sample.java21_release.reason"), false},
+        {QStringLiteral("13w41a"), i18n::text("compat.check.sample.legacy_snapshot.category"),
+         i18n::text("compat.check.sample.legacy_snapshot.reason"), false},
+        {QStringLiteral("24w14potato"), i18n::text("compat.check.sample.modern_snapshot.category"),
+         i18n::text("compat.check.sample.modern_snapshot.reason"), false},
+        {QStringLiteral("3D Shareware v1.34"), i18n::text("compat.check.sample.special_space.category"),
+         i18n::text("compat.check.sample.special_space.reason"), false},
+        {QStringLiteral("1.14 Pre-Release 1"), i18n::text("compat.check.sample.special_space.category"),
+         i18n::text("compat.check.sample.prerelease_space.reason"), false},
         {QStringLiteral("1.19_deep_dark_experimental_snapshot-1"),
-         QStringLiteral("本地实验版（清单外）"),
-         QStringLiteral("官方实验版 ZIP 导入代表；单独记录，不改变官方清单 936 条计数。"), true},
+         i18n::text("compat.check.sample.local_experimental.category"),
+         i18n::text("compat.check.sample.local_experimental.reason"), true},
     };
 }
 
@@ -1199,47 +1182,47 @@ bool CompatEvidenceRecord::fromJson(const QJsonObject &object, CompatEvidenceRec
     *record = CompatEvidenceRecord{};
     const auto kind = object.value(QStringLiteral("kind")).toString();
     if (kind != kKindVanilla && kind != kKindComponent && kind != kKindExternal)
-        return fail(QStringLiteral("kind 必须是 vanilla、component 或 catalog-external，实际为 %1")
-                        .arg(kind.isEmpty() ? QStringLiteral("<空>") : kind));
+        return fail(i18n::text("compat.record.kind_invalid")
+                        .arg(kind.isEmpty() ? i18n::text("compat.check.empty_value") : kind));
     record->kind = kind;
     record->version = object.value(QStringLiteral("version")).toString();
-    if (record->version.isEmpty()) return fail(QStringLiteral("缺少 version"));
+    if (record->version.isEmpty()) return fail(i18n::text("compat.record.missing_version"));
     const auto targetId = object.value(QStringLiteral("target")).toString();
     const auto target = findTarget(targetId);
     if (!target)
-        return fail(QStringLiteral("未知 target：%1（应为六个目标组合之一）")
-                        .arg(targetId.isEmpty() ? QStringLiteral("<空>") : targetId));
+        return fail(i18n::text("compat.record.unknown_target")
+                        .arg(targetId.isEmpty() ? i18n::text("compat.check.empty_value") : targetId));
     record->target = targetId;
     record->platform = normalizedPlatformName(object.value(QStringLiteral("platform")).toString());
     if (record->platform != target->platform)
-        return fail(QStringLiteral("platform=%1 与 target=%2 不一致（应为 %3）")
-                        .arg(record->platform.isEmpty() ? QStringLiteral("<空>") : record->platform,
+        return fail(i18n::text("compat.record.platform_mismatch")
+                        .arg(record->platform.isEmpty() ? i18n::text("compat.check.empty_value") : record->platform,
                              targetId, target->platform));
     record->architecture = object.value(QStringLiteral("architecture")).toString().trimmed().toLower();
     if (record->architecture != target->architecture)
-        return fail(QStringLiteral("architecture=%1 与 target=%2 不一致（应为 %3）")
-                        .arg(record->architecture.isEmpty() ? QStringLiteral("<空>")
+        return fail(i18n::text("compat.record.architecture_mismatch")
+                        .arg(record->architecture.isEmpty() ? i18n::text("compat.check.empty_value")
                                                             : record->architecture,
                              targetId, target->architecture));
     record->gameArchitecture = mcmeta::architecture(
         object.value(QStringLiteral("gameArchitecture")).toString());
     if (record->gameArchitecture.isEmpty())
-        return fail(QStringLiteral("缺少有效的 gameArchitecture（x86_64 或 arm64）"));
+        return fail(i18n::text("compat.record.invalid_game_architecture"));
     record->runtimeMode = object.value(QStringLiteral("runtimeMode")).toString();
     if (record->runtimeMode != kRuntimeNative && record->runtimeMode != kRuntimeCompatible
         && record->runtimeMode != kRuntimeTranslated)
-        return fail(QStringLiteral("runtimeMode 必须是 native、compatible-native 或 translated，实际为 %1")
-                        .arg(record->runtimeMode.isEmpty() ? QStringLiteral("<空>")
+        return fail(i18n::text("compat.record.runtime_mode_invalid")
+                        .arg(record->runtimeMode.isEmpty() ? i18n::text("compat.check.empty_value")
                                                            : record->runtimeMode));
     if (record->runtimeMode == kRuntimeTranslated) {
         if (target->architecture != QStringLiteral("arm64"))
-            return fail(QStringLiteral("target=%1 不是 ARM64，不能记录 translated（整套 x64 转译）")
+            return fail(i18n::text("compat.record.translated_requires_arm64_target")
                             .arg(targetId));
         if (record->gameArchitecture != QStringLiteral("x86_64"))
-            return fail(QStringLiteral("translated 组合的 gameArchitecture 必须是 x86_64，实际为 %1")
+            return fail(i18n::text("compat.record.translated_requires_x86_64")
                             .arg(record->gameArchitecture));
     } else if (record->gameArchitecture != target->hostArchitecture) {
-        return fail(QStringLiteral("runtimeMode=%1 时 gameArchitecture 必须等于目标原生架构 %2，实际为 %3")
+        return fail(i18n::text("compat.record.runtime_architecture_mismatch")
                         .arg(record->runtimeMode, target->hostArchitecture,
                              record->gameArchitecture));
     }
@@ -1248,9 +1231,9 @@ bool CompatEvidenceRecord::fromJson(const QJsonObject &object, CompatEvidenceRec
     record->javaMajor = java.value(QStringLiteral("major")).toInt(-1);
     record->javaComponent = java.value(QStringLiteral("component")).toString();
     if (record->javaMajor <= 0)
-        return fail(QStringLiteral("java.major 必须是正整数（区分 Java 版本）"));
+        return fail(i18n::text("compat.record.invalid_java_major"));
     if (record->javaComponent.isEmpty())
-        return fail(QStringLiteral("java.component 不能为空（区分运行时组件）"));
+        return fail(i18n::text("compat.record.missing_java_component"));
 
     if (kind == kKindComponent) {
         const auto component = object.value(QStringLiteral("component")).toObject();
@@ -1259,14 +1242,14 @@ bool CompatEvidenceRecord::fromJson(const QJsonObject &object, CompatEvidenceRec
         record->componentVersion = component.value(QStringLiteral("version")).toString();
         if (record->componentFamily.isEmpty() || record->componentName.isEmpty()
             || record->componentVersion.isEmpty())
-            return fail(QStringLiteral("component 记录需要 component.family/name/version"));
+            return fail(i18n::text("compat.record.missing_component_fields"));
     }
 
     record->status = object.value(QStringLiteral("status")).toString();
     if (record->status != kStatusVerified && record->status != kStatusLimitation
         && record->status != kStatusPending)
-        return fail(QStringLiteral("status 必须是 verified、known-limitation 或 pending-verification，实际为 %1")
-                        .arg(record->status.isEmpty() ? QStringLiteral("<空>") : record->status));
+        return fail(i18n::text("compat.record.status_invalid")
+                        .arg(record->status.isEmpty() ? i18n::text("compat.check.empty_value") : record->status));
     record->updatedAt = object.value(QStringLiteral("updatedAt")).toString();
     record->note = object.value(QStringLiteral("note")).toString();
 
@@ -1288,27 +1271,27 @@ bool CompatEvidenceRecord::fromJson(const QJsonObject &object, CompatEvidenceRec
 
     if (record->status == kStatusVerified) {
         if (!evidenceValue.isObject())
-            return fail(QStringLiteral("verified 记录必须带 evidence 对象"));
+            return fail(i18n::text("compat.record.verified_requires_evidence"));
         if (!record->evidence.interactive)
-            return fail(QStringLiteral("verified 记录要求已在目标环境进入可交互界面（evidence.interactive=true）"));
+            return fail(i18n::text("compat.record.verified_requires_interactive"));
         if (record->evidence.report.isEmpty())
-            return fail(QStringLiteral("verified 记录需要 evidence.report（工单/证据报告出处）"));
+            return fail(i18n::text("compat.record.verified_requires_report"));
         if (record->evidence.sourceMode.isEmpty())
-            return fail(QStringLiteral("verified 记录需要 evidence.sourceMode（实际下载来源方式）"));
+            return fail(i18n::text("compat.record.verified_requires_source_mode"));
         if (record->evidence.javaVersion.isEmpty())
-            return fail(QStringLiteral("verified 记录需要 evidence.javaVersion（实际 Java 版本）"));
+            return fail(i18n::text("compat.record.verified_requires_java_version"));
         if (record->evidence.observation.isEmpty())
-            return fail(QStringLiteral("verified 记录需要 evidence.observation（实际观察与组件核实）"));
+            return fail(i18n::text("compat.record.verified_requires_observation"));
         if ((kind == kKindComponent || kind == kKindExternal) && record->evidence.build.isEmpty())
-            return fail(QStringLiteral("component/catalog-external 的 verified 记录需要 evidence.build（实际核实的构建）"));
+            return fail(i18n::text("compat.record.verified_requires_build"));
     } else if (record->status == kStatusLimitation) {
         if (!evidenceValue.isObject() || record->evidence.limitation.isEmpty()
             || record->evidence.alternative.isEmpty())
-            return fail(QStringLiteral("known-limitation 记录需要 evidence.limitation 与 evidence.alternative"));
+            return fail(i18n::text("compat.record.limitation_requires_details"));
     }
 
     if (record->key().isEmpty())
-        return fail(QStringLiteral("组合字段不完整，无法生成精确组合键"));
+        return fail(i18n::text("compat.record.incomplete_key"));
     return true;
 }
 
@@ -1317,7 +1300,7 @@ CompatRecordResult recordCompatResult(const QString &ledgerPath, const QJsonObje
 {
     CompatRecordResult result;
     if (ledgerPath.isEmpty()) {
-        result.error = QStringLiteral("--ledger 不能为空");
+        result.error = i18n::text("compat.record.ledger_path_empty");
         return result;
     }
     Ledger ledger = loadLedger(ledgerPath, 8 * 1024 * 1024);
@@ -1328,7 +1311,7 @@ CompatRecordResult recordCompatResult(const QString &ledgerPath, const QJsonObje
     CompatEvidenceRecord incoming;
     QString parseError;
     if (!CompatEvidenceRecord::fromJson(record, &incoming, &parseError)) {
-        result.error = QStringLiteral("待记录的结果无效：%1").arg(parseError);
+        result.error = i18n::text("compat.record.invalid_record").arg(parseError);
         return result;
     }
     const auto key = incoming.key();
@@ -1352,8 +1335,7 @@ CompatRecordResult recordCompatResult(const QString &ledgerPath, const QJsonObje
             return result;
         }
         if (!options.replace) {
-            result.error = QStringLiteral("同一组合已有不同的结果记录（%1）；如确认覆盖请显式使用 --replace，"
-                                          "其他组合不会被改动")
+            result.error = i18n::text("compat.record.conflict_replace_required")
                                .arg(key);
             return result;
         }
@@ -1426,7 +1408,7 @@ struct VersionFacts {
 // 规则匹配的公共实现，供依赖库之外的本模块使用（与 launch.cpp / gameruntime 一致）。
 QString javaPlatformErrorText(const QString &platform, const QString &architecture)
 {
-    return QStringLiteral("官方未提供 %1 / %2 的 Java 运行时").arg(platform, architecture);
+    return i18n::text("compat.check.java.official_unavailable").arg(platform, architecture);
 }
 
 void appendJsonArray(QJsonArray *target, const QJsonArray &source)
@@ -1687,23 +1669,21 @@ TargetEvaluation evaluateTarget(const VersionFacts &facts, const CompatTarget &t
     evaluation.gameArchitecture =
         runtimePlan.usable() ? runtimePlan.gameArchitecture : target.hostArchitecture;
 
-    for (const auto &note : runtimePlan.notes) {
-        if (runtimePlan.choice == GameRuntimeChoice::CompatibleNative
-            && note.contains(QStringLiteral("原生兼容库")))
-            continue;
-        if (!evaluation.notes.contains(note)) evaluation.notes << note;
-    }
+    // gameruntime 在 CompatibleNative 下只返回一条兼容库说明，其库族顺序来自 QHash 遍历；
+    // 这里不复制该说明，改用排序后的族重建，且不按说明文字筛选，避免本地化译文影响判定。
     if (runtimePlan.choice == GameRuntimeChoice::CompatibleNative) {
-        evaluation.notes << QStringLiteral(
-                                 "游戏运行架构：本机 %1（官方缺少原生库，使用已核实的原生兼容库：%2；"
-                                 "来源与 SHA1 已核对，实机启动待验证）")
+        evaluation.notes << i18n::text("compat.check.runtime.compatible_native_note")
                                  .arg(target.hostArchitecture,
-                                      compatibleFamilies.join(QStringLiteral("、")));
+                                      compatibleFamilies.join(i18n::text("compat.check.list.separator_ideographic_comma")));
+    } else {
+        for (const auto &note : runtimePlan.notes) {
+            if (!evaluation.notes.contains(note)) evaluation.notes << note;
+        }
     }
     for (const auto &problem : selection.problems)
         evaluation.targetGaps = appendReason(
             evaluation.targetGaps, QStringLiteral("library-declaration-invalid"),
-            QStringLiteral("依赖库/原生库声明问题：%1").arg(problem));
+            i18n::text("compat.check.library.declaration_problem").arg(problem));
 
     if (!runtimePlan.usable()) {
         const bool arm64 = target.architecture == QStringLiteral("arm64");
@@ -1714,20 +1694,16 @@ TargetEvaluation evaluateTarget(const VersionFacts &facts, const CompatTarget &t
         if (evaluation.ambiguousMissing) {
             QStringList parts;
             if (!coverage.unknown.isEmpty())
-                parts << QStringLiteral("无法识别架构的原生库分类器：%1")
-                             .arg(coverage.unknown.join(QStringLiteral("、")));
+                parts << i18n::text("compat.check.library.unknown_arch_classifier")
+                             .arg(coverage.unknown.join(i18n::text("compat.check.list.separator_ideographic_comma")));
             if (!coverage.undeclared.isEmpty())
-                parts << QStringLiteral("仅对其它平台声明 natives 的库族：%1")
-                             .arg(coverage.undeclared.join(QStringLiteral("、")));
+                parts << i18n::text("compat.check.library.other_platform_natives")
+                             .arg(coverage.undeclared.join(i18n::text("compat.check.list.separator_ideographic_comma")));
             evaluation.pendingReasons = appendReason(
                 evaluation.pendingReasons, QStringLiteral("native-coverage-ambiguous"),
-                QStringLiteral("目标 %1 的统一库选择规则把以下库族按必需原生库处理，但版本描述"
-                               "没有给出可判断的目标平台原生库（%2）；需核对官方启动器行为或"
-                               "实机确认：若目标平台不需要该原生库，应降低统一规则的必需判定；"
-                               "若需要，补充该平台原生库/兼容库或改用其它目标")
-                    .arg(target.id, parts.join(QStringLiteral("；"))),
-                QStringLiteral("在目标平台实机确认该库族是否实际需要；或在统一库选择规则中"
-                               "只把目标平台声明/规则允许的原生库视为必需"));
+                i18n::text("compat.check.library.required_but_undeclared")
+                    .arg(target.id, parts.join(i18n::text("compat.check.list.separator_semicolon"))),
+                i18n::text("compat.check.library.required_but_undeclared_alternative"));
         }
         const bool translationUnknown =
             arm64 && caps.translation == TranslationSupport::Unknown && evaluation.concreteMissing;
@@ -1735,40 +1711,35 @@ TargetEvaluation evaluateTarget(const VersionFacts &facts, const CompatTarget &t
         if (translationUnknown) {
             evaluation.pendingReasons = appendReason(
                 evaluation.pendingReasons, QStringLiteral("translation-unconfirmed"),
-                QStringLiteral("本机 %1 已确认缺少的原生库：%2；需在目标设备确认系统提供 x64 "
-                               "转译（Windows 11 ARM64 内置模拟 / 已安装 Rosetta 2）后整套使用 "
-                               "x86_64，或改用 x86_64 设备")
+                i18n::text("compat.check.runtime.missing_natives_translation_hint")
                     .arg(target.hostArchitecture,
-                         coverage.concrete.join(QStringLiteral("、"))));
+                         coverage.concrete.join(i18n::text("compat.check.list.separator_ideographic_comma"))));
         }
         if (evaluation.concreteMissing && !translationUnknown) {
             const auto alternative =
                 arm64
-                    ? QStringLiteral("改用 x86_64 设备/主机；或提供适配 %1/arm64 的已核实原生库"
-                                     "或兼容库后再试")
+                    ? i18n::text("compat.check.runtime.missing_natives_alternative")
                           .arg(target.metadataPlatform)
-                    : QStringLiteral("改用提供该原生库的目标组合，或补充适配 %1/%2 的已核实"
-                                     "原生库/兼容库后再试")
+                    : i18n::text("compat.check.runtime.missing_declared_natives_alternative")
                           .arg(target.metadataPlatform, target.hostArchitecture);
             evaluation.limitations = appendReason(
                 evaluation.limitations, QStringLiteral("native-libraries-missing"),
-                QStringLiteral("目标 %1/%2 缺少版本描述已声明平台支持、但没有该架构产物的原生库：%3")
+                i18n::text("compat.check.runtime.declared_but_no_artifact")
                     .arg(target.metadataPlatform, target.hostArchitecture,
-                         coverage.concrete.join(QStringLiteral("、"))),
+                         coverage.concrete.join(i18n::text("compat.check.list.separator_ideographic_comma"))),
                 alternative);
             if (arm64 && caps.translation == TranslationSupport::Unsupported) {
                 evaluation.limitations = appendReason(
                     evaluation.limitations, QStringLiteral("translation-unsupported"),
                     caps.translationDetail,
-                    QStringLiteral("Linux ARM64 没有系统级 x64 转译；改用 x86_64 设备/主机，"
-                                   "或等待上游/兼容库提供该架构原生库"));
+                    i18n::text("compat.check.runtime.linux_arm64_no_translation_alternative"));
             }
         } else if (!evaluation.ambiguousMissing && !translationUnknown) {
             // 理论兜底：原生库族没有缺失但仍无可用运行架构。
             evaluation.limitations = appendReason(
                 evaluation.limitations, QStringLiteral("native-libraries-missing"),
-                runtimePlan.missing.join(QStringLiteral("；")),
-                QStringLiteral("改用其它目标组合或提供可用运行时/原生库后再试"));
+                runtimePlan.missing.join(i18n::text("compat.check.list.separator_semicolon")),
+                i18n::text("compat.check.runtime.unavailable_alternative"));
         }
     }
 
@@ -1827,7 +1798,7 @@ TargetEvaluation evaluateTarget(const VersionFacts &facts, const CompatTarget &t
         if (gameValues == 0) {
             evaluation.targetGaps = appendReason(
                 evaluation.targetGaps, QStringLiteral("launch-arguments-no-platform-values"),
-                QStringLiteral("现代 arguments.game 在目标 %1/%2 下没有可用的游戏参数")
+                i18n::text("compat.check.arguments.no_modern_values")
                     .arg(target.metadataPlatform, evaluation.gameArchitecture));
         }
     } else if (facts.argumentStyle == QStringLiteral("minecraftArguments")) {
@@ -1849,7 +1820,7 @@ TargetEvaluation evaluateTarget(const VersionFacts &facts, const CompatTarget &t
         if (parts.isEmpty()) {
             evaluation.targetGaps = appendReason(
                 evaluation.targetGaps, QStringLiteral("launch-arguments-invalid"),
-                QStringLiteral("旧版 minecraftArguments 在目标 %1 下拆分后没有参数")
+                i18n::text("compat.check.arguments.no_legacy_values")
                     .arg(target.id));
         }
     } else {
@@ -1918,15 +1889,12 @@ QString alternativeForMissingRuntime(const CompatTarget &target, const QString &
 {
     const auto runtime = component.isEmpty()
         ? QStringLiteral("Java %1").arg(major)
-        : QStringLiteral("Java %1（%2）").arg(QString::number(major), component);
+        : i18n::text("compat.check.java.runtime_with_component").arg(QString::number(major), component);
     if (target.architecture == QStringLiteral("arm64")) {
-        return QStringLiteral("可使用玩家/系统提供的 %1 架构 %2 本机运行时；官方不提供该 ARM64 "
-                              "组合的自动下载。也可在确认支持整套 x64 转译（Windows 11 ARM64 "
-                              "内置模拟 / 已安装 Rosetta 2）的目标上改用 x86_64 运行时与原生库，"
-                              "或改用 x86_64 设备")
+        return i18n::text("compat.check.java.official_missing_translation_hint")
             .arg(javaArchitecture, runtime);
     }
-    return QStringLiteral("可使用玩家/系统提供的 %1 架构 %2 本机运行时").arg(javaArchitecture,
+    return i18n::text("compat.check.java.official_missing_user_runtime").arg(javaArchitecture,
                                                                             runtime);
 }
 
@@ -1939,7 +1907,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
         result.ok = false;
         result.error = message;
         result.report = QJsonObject{};
-        result.summary = QStringLiteral("六平台兼容方案检查失败：%1").arg(message);
+        result.summary = i18n::text("compat.check.failed").arg(message);
         return result;
     };
 
@@ -1959,9 +1927,9 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
     }
     SideInput catalogIndex = loadSideInput(indexPath, options.maxManifestBytes);
     if (indexPathExplicit && !catalogIndex.present)
-        return fatal(QStringLiteral("无法读取指定的 catalog-index.json：%1").arg(catalogIndex.error));
+        return fatal(i18n::text("compat.check.catalog_index.read_failed").arg(catalogIndex.error));
     if (catalogIndex.present && !catalogIndex.ok && indexPathExplicit)
-        return fatal(QStringLiteral("catalog-index.json 无效：%1").arg(catalogIndex.error));
+        return fatal(i18n::text("compat.check.catalog_index.invalid").arg(catalogIndex.error));
 
     auto snapshotPath = options.catalogSnapshotPath;
     auto snapshotPathExplicit = !snapshotPath.isEmpty();
@@ -1972,10 +1940,10 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
     }
     SideInput catalogSnapshot = loadSideInput(snapshotPath, options.maxManifestBytes);
     if (snapshotPathExplicit && !catalogSnapshot.present)
-        return fatal(QStringLiteral("无法读取指定的 catalog-snapshot.json：%1")
+        return fatal(i18n::text("compat.check.catalog_snapshot.read_failed")
                          .arg(catalogSnapshot.error));
     if (catalogSnapshot.present && !catalogSnapshot.ok && snapshotPathExplicit)
-        return fatal(QStringLiteral("catalog-snapshot.json 无效：%1").arg(catalogSnapshot.error));
+        return fatal(i18n::text("compat.check.catalog_snapshot.invalid").arg(catalogSnapshot.error));
 
     const bool indexUsable = catalogIndex.present && catalogIndex.ok;
     const bool snapshotUsable = catalogSnapshot.present && catalogSnapshot.ok;
@@ -1987,21 +1955,21 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
         if (!expectedSha1.isEmpty()
             && expectedSha1.compare(manifest.sha1, Qt::CaseInsensitive) != 0) {
             result.ok = false;
-            result.error = QStringLiteral("%1 记录的冻结清单 SHA1 为 %2，实际清单为 %3")
+            result.error = i18n::text("compat.check.catalog.manifest_sha1_mismatch")
                                .arg(label, expectedSha1, manifest.sha1);
             return false;
         }
         if (!expectedSha256.isEmpty()
             && expectedSha256.compare(manifest.sha256, Qt::CaseInsensitive) != 0) {
             result.ok = false;
-            result.error = QStringLiteral("%1 记录的冻结清单 SHA256 为 %2，实际清单为 %3")
+            result.error = i18n::text("compat.check.catalog.manifest_sha256_mismatch")
                                .arg(label, expectedSha256, manifest.sha256);
             return false;
         }
         const auto count = frozen.value(QStringLiteral("version_count")).toInt(-1);
         if (count >= 0 && count != manifest.versions.size()) {
             result.ok = false;
-            result.error = QStringLiteral("%1 记录的版本数为 %2，实际清单有 %3 个版本")
+            result.error = i18n::text("compat.check.catalog.manifest_version_count_mismatch")
                                .arg(label)
                                .arg(count)
                                .arg(manifest.versions.size());
@@ -2053,7 +2021,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
 
     // 证据台账：指定路径但不存在/损坏时整体失败，避免静默丢失已有证据。
     if (!options.evidencePath.isEmpty() && !QFileInfo::exists(options.evidencePath))
-        return fatal(QStringLiteral("证据台账不存在：%1").arg(options.evidencePath));
+        return fatal(i18n::text("compat.check.evidence.missing").arg(options.evidencePath));
     Ledger ledger = loadLedger(options.evidencePath, options.maxEvidenceBytes);
     if (!ledger.ok) return fatal(ledger.error);
 
@@ -2097,7 +2065,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
         if (entry.sha1.isEmpty()) {
             facts.metadataGaps = appendReason(
                 facts.metadataGaps, QStringLiteral("metadata-sha1-missing"),
-                QStringLiteral("版本 %1 在冻结清单中没有声明 SHA1，无法定位并校验版本描述")
+                i18n::text("compat.check.version.no_sha1")
                     .arg(entry.id));
             facts.metadataPath = QDir(cacheDirectory).filePath(QStringLiteral("versions/"));
         } else {
@@ -2109,13 +2077,13 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 metadataStats[QStringLiteral("missing")] += 1;
                 facts.metadataGaps = appendReason(
                     facts.metadataGaps, QStringLiteral("metadata-missing"),
-                    QStringLiteral("版本 %1 的描述缓存缺失：%2（清单 SHA1 %3）")
+                    i18n::text("compat.check.version.description_missing")
                         .arg(entry.id, facts.metadataPath, entry.sha1));
             } else if (!read.ok) {
                 metadataStats[QStringLiteral("missing")] += 1;
                 facts.metadataGaps = appendReason(
                     facts.metadataGaps, QStringLiteral("metadata-unreadable"),
-                    QStringLiteral("版本 %1 的描述缓存无法读取：%2").arg(entry.id, read.error));
+                    i18n::text("compat.check.version.description_unreadable").arg(entry.id, read.error));
             } else {
                 facts.metadataBytes = read.bytes.size();
                 metadataStats[QStringLiteral("bytes")] += read.bytes.size();
@@ -2124,7 +2092,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                     metadataStats[QStringLiteral("sha1Mismatch")] += 1;
                     facts.metadataGaps = appendReason(
                         facts.metadataGaps, QStringLiteral("metadata-sha1-mismatch"),
-                        QStringLiteral("版本 %1 描述内容 SHA1 为 %2，与清单声明 %3 不一致（文件 %4）")
+                        i18n::text("compat.check.version.description_sha1_mismatch")
                             .arg(entry.id, facts.metadataSha1Actual, entry.sha1,
                                  facts.metadataPath));
                 } else {
@@ -2133,7 +2101,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                         metadataStats[QStringLiteral("jsonInvalid")] += 1;
                         facts.metadataGaps = appendReason(
                             facts.metadataGaps, QStringLiteral("metadata-invalid-json"),
-                            QStringLiteral("版本 %1 描述不是有效的 JSON 对象（文件 %2）")
+                            i18n::text("compat.check.version.description_not_object")
                                 .arg(entry.id, facts.metadataPath));
                     } else {
                         facts.metadata = document.object();
@@ -2146,7 +2114,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                             facts.metadataIdMatch = false;
                             facts.metadataGaps = appendReason(
                                 facts.metadataGaps, QStringLiteral("metadata-id-mismatch"),
-                                QStringLiteral("版本 %1 描述中的 id 为 %2，与冻结清单声明不一致")
+                                i18n::text("compat.check.version.id_mismatch")
                                     .arg(entry.id, idInFile));
                         }
                     }
@@ -2161,7 +2129,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
             if (facts.mainClass.trimmed().isEmpty()) {
                 facts.versionGaps = appendReason(
                     facts.versionGaps, QStringLiteral("main-class-missing"),
-                    QStringLiteral("版本 %1 描述缺少 mainClass").arg(entry.id));
+                    i18n::text("compat.check.version.missing_main_class").arg(entry.id));
             }
 
             const auto client = data.value(QStringLiteral("downloads")).toObject()
@@ -2169,7 +2137,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
             if (client.isEmpty()) {
                 facts.versionGaps = appendReason(
                     facts.versionGaps, QStringLiteral("client-download-missing"),
-                    QStringLiteral("版本 %1 描述未声明 downloads.client").arg(entry.id));
+                    i18n::text("compat.check.version.missing_client_download").arg(entry.id));
             } else {
                 const auto clientSha1 = client.value(QStringLiteral("sha1")).toString();
                 const auto clientSize = client.value(QStringLiteral("size")).toInteger(-1);
@@ -2177,11 +2145,10 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 if (!validSha1(clientSha1) || clientSize < 0 || clientUrl.isEmpty()) {
                     facts.versionGaps = appendReason(
                         facts.versionGaps, QStringLiteral("client-download-invalid"),
-                        QStringLiteral("版本 %1 的 downloads.client 缺少有效的 sha1/size/url"
-                                       "（sha1=%2，size=%3，url=%4）")
+                        i18n::text("compat.check.version.invalid_client_download")
                             .arg(entry.id, clientSha1)
                             .arg(clientSize)
-                            .arg(clientUrl.isEmpty() ? QStringLiteral("<空>") : clientUrl));
+                            .arg(clientUrl.isEmpty() ? i18n::text("compat.check.empty_value") : clientUrl));
                 }
             }
 
@@ -2200,12 +2167,12 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 if (!validSha1(sha1) || size < 0 || !mcmeta::safeRelative(path)
                     || url.isEmpty()) {
                     downloadProblems
-                        << QStringLiteral("%1 的下载项无效（sha1=%2，size=%3，path=%4，url=%5）")
+                        << i18n::text("compat.check.version.invalid_download_item")
                                .arg(label,
-                                    sha1.isEmpty() ? QStringLiteral("<空>") : sha1)
+                                    sha1.isEmpty() ? i18n::text("compat.check.empty_value") : sha1)
                                .arg(size)
-                               .arg(path.isEmpty() ? QStringLiteral("<空>") : path,
-                                    url.isEmpty() ? QStringLiteral("<空>") : url);
+                               .arg(path.isEmpty() ? i18n::text("compat.check.empty_value") : path,
+                                    url.isEmpty() ? i18n::text("compat.check.empty_value") : url);
                 }
             };
             for (const auto &libraryValue : data.value(QStringLiteral("libraries")).toArray()) {
@@ -2216,14 +2183,14 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 if (!artifact.isEmpty()) {
                     ++libraryFiles;
                     checkDownloadEntry(artifact,
-                                       name.isEmpty() ? QStringLiteral("<未命名依赖库>") : name);
+                                       name.isEmpty() ? i18n::text("compat.check.unnamed_library") : name);
                 }
                 const auto classifiers = downloads.value(QStringLiteral("classifiers")).toObject();
                 for (auto it = classifiers.constBegin(); it != classifiers.constEnd(); ++it) {
                     ++classifierFiles;
                     checkDownloadEntry(it.value().toObject(),
                                        QStringLiteral("%1:%2")
-                                           .arg(name.isEmpty() ? QStringLiteral("<未命名依赖库>")
+                                           .arg(name.isEmpty() ? i18n::text("compat.check.unnamed_library")
                                                                : name,
                                                 it.key()));
                 }
@@ -2240,11 +2207,11 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 if (id.isEmpty() || !mcmeta::safeRelative(id) || id.contains(QLatin1Char('/'))
                     || !validSha1(logSha1) || logSize < 0 || logUrl.isEmpty()) {
                     downloadProblems
-                        << QStringLiteral("日志配置下载项无效（id=%1，sha1=%2，size=%3，url=%4）")
-                               .arg(id.isEmpty() ? QStringLiteral("<空>") : id,
-                                    logSha1.isEmpty() ? QStringLiteral("<空>") : logSha1)
+                        << i18n::text("compat.check.version.invalid_logging_download")
+                               .arg(id.isEmpty() ? i18n::text("compat.check.empty_value") : id,
+                                    logSha1.isEmpty() ? i18n::text("compat.check.empty_value") : logSha1)
                                .arg(logSize)
-                               .arg(logUrl.isEmpty() ? QStringLiteral("<空>") : logUrl);
+                               .arg(logUrl.isEmpty() ? i18n::text("compat.check.empty_value") : logUrl);
                 }
             }
             downloadStats[QStringLiteral("libraryFiles")] += libraryFiles;
@@ -2254,7 +2221,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
             for (const auto &problem : downloadProblems) {
                 facts.versionGaps = appendReason(
                     facts.versionGaps, QStringLiteral("download-item-invalid"),
-                    QStringLiteral("版本 %1 的下载项声明无效：%2").arg(entry.id, problem));
+                    i18n::text("compat.check.version.download_declaration_invalid").arg(entry.id, problem));
             }
             facts.downloadItemsFacet.insert(QStringLiteral("checked"), true);
             facts.downloadItemsFacet.insert(QStringLiteral("libraryFiles"), libraryFiles);
@@ -2276,7 +2243,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 if (legacy::splitArguments(facts.legacyArgumentsString).isEmpty()) {
                     facts.versionGaps = appendReason(
                         facts.versionGaps, QStringLiteral("launch-arguments-invalid"),
-                        QStringLiteral("版本 %1 的旧版 minecraftArguments 为空或无法拆分")
+                        i18n::text("compat.check.version.legacy_arguments_empty")
                             .arg(entry.id));
                 }
             } else if (modern) {
@@ -2289,7 +2256,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 if (facts.modernGameArguments.isEmpty()) {
                     facts.versionGaps = appendReason(
                         facts.versionGaps, QStringLiteral("launch-arguments-missing"),
-                        QStringLiteral("版本 %1 的 arguments.game 为空数组").arg(entry.id));
+                        i18n::text("compat.check.version.game_arguments_empty").arg(entry.id));
                 }
             } else {
                 facts.argumentStyle = QStringLiteral("missing");
@@ -2298,8 +2265,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 const bool hasArgumentsField = data.contains(QStringLiteral("arguments"));
                 facts.versionGaps = appendReason(
                     facts.versionGaps, QStringLiteral("launch-arguments-missing"),
-                    QStringLiteral("版本 %1 缺少启动参数（minecraftArguments 或 arguments.game；"
-                                   "现有字段：%2%3）")
+                    i18n::text("compat.check.version.missing_launch_arguments")
                         .arg(entry.id,
                              hasLegacyField ? QStringLiteral("minecraftArguments ") : QString(),
                              hasArgumentsField ? QStringLiteral("arguments") : QString()));
@@ -2332,7 +2298,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 facts.indexDeclared = false;
                 facts.versionGaps = appendReason(
                     facts.versionGaps, QStringLiteral("asset-index-missing"),
-                    QStringLiteral("版本 %1 描述未声明 assetIndex").arg(entry.id));
+                    i18n::text("compat.check.version.missing_asset_index").arg(entry.id));
             } else {
                 facts.indexDeclared = true;
                 facts.indexChecked = true;
@@ -2434,8 +2400,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
             if (requirementUnknown) {
                 pendingReasons = appendReason(
                     pendingReasons, QStringLiteral("java-requirement-unknown"),
-                    QStringLiteral("版本 %1 未声明 javaVersion，且不满足旧版兼容兜底规则；"
-                                   "需要手动指定运行时")
+                    i18n::text("compat.check.java.legacy_fallback_unavailable")
                         .arg(facts.entry.id));
             } else {
                 platformKey = javaPlatformKey(target.metadataPlatform, javaArchitecture,
@@ -2453,19 +2418,19 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                         if (!aux.javaError.isEmpty())
                             catalogError = aux.javaError;
                         else
-                            catalogError = QStringLiteral("Java 运行时清单不可用");
+                            catalogError = i18n::text("compat.check.java.catalog_unavailable");
                         inputGaps = appendReason(
                             inputGaps,
                             aux.javaPresent ? QStringLiteral("java-catalog-invalid")
                                             : QStringLiteral("java-catalog-missing"),
-                            QStringLiteral("无法核对 Java %1（%2）的官方覆盖：%3")
+                            i18n::text("compat.check.java.official_coverage_check_failed")
                                 .arg(QString::number(facts.javaMajor), facts.javaComponent,
                                      catalogError));
                     } else {
                         keyPresent = aux.javaRoot.contains(platformKey)
                             && aux.javaRoot.value(platformKey).isObject();
                         if (!keyPresent) {
-                            officialDetail = QStringLiteral("java/all.json 没有 %1 平台键")
+                            officialDetail = i18n::text("compat.check.java.platform_missing_in_catalog")
                                                  .arg(platformKey);
                         } else {
                             if (!aux.javaEntries.contains(platformKey)) {
@@ -2488,9 +2453,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                                     && !facts.javaComponent.isEmpty()
                                     && chosen.component != facts.javaComponent;
                                 if (fallbackFromComponent) {
-                                    notes << QStringLiteral(
-                                                 "官方 ARM64/all.json 没有声明的运行时组件 %1，"
-                                                 "按主版本 %2 回退选用 %3 %4")
+                                    notes << i18n::text("compat.check.java.arm64_component_fallback")
                                                  .arg(facts.javaComponent)
                                                  .arg(facts.javaMajor)
                                                  .arg(chosen.component, chosen.version);
@@ -2501,7 +2464,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                                     : chooseError;
                                 if (officialDetail.isEmpty())
                                     officialDetail =
-                                        QStringLiteral("java/all.json 在 %1 平台没有 Java %2 可用条目")
+                                        i18n::text("compat.check.java.no_entry_for_major")
                                             .arg(platformKey)
                                             .arg(facts.javaMajor);
                             }
@@ -2509,22 +2472,22 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                     }
                 }
                 if (!officialAvailable) {
-                    const auto targetContext = QStringLiteral("版本 %1 在 %2/%3 需要 Java %4%5")
+                    const auto targetContext = i18n::text("compat.check.java.requirement")
                                                    .arg(facts.entry.id, target.metadataPlatform,
                                                         javaArchitecture)
                                                    .arg(facts.javaMajor)
                                                    .arg(facts.javaComponent.isEmpty()
                                                             ? QString()
-                                                            : QStringLiteral("（%1）")
+                                                            : i18n::text("compat.check.java.component_suffix")
                                                                   .arg(facts.javaComponent));
                     const auto alternative = alternativeForMissingRuntime(
                         target, javaArchitecture, facts.javaMajor, facts.javaComponent);
                     limitations = appendReason(
                         limitations, QStringLiteral("official-runtime-missing"),
-                        QStringLiteral("%1；官方运行时不可用：%2")
+                        i18n::text("compat.check.java.requirement_official_unavailable")
                             .arg(targetContext,
                                  officialDetail.isEmpty()
-                                     ? QStringLiteral("平台未提供")
+                                     ? i18n::text("compat.check.java.platform_not_provided")
                                      : officialDetail),
                         alternative);
                 }
@@ -2553,19 +2516,15 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 : QJsonObject{{QStringLiteral("checked"), false}};
             if (facts.indexChecked && facts.index.ok) {
                 if (facts.index.virtualLayout) {
-                    const auto note = QStringLiteral("旧版资源布局 virtual：启动时建立 "
-                                                     "assets/virtual/%1/。")
+                    const auto note = i18n::text("compat.check.asset_layout.virtual_note")
                                           .arg(facts.index.id);
                     if (!notes.contains(note)) notes << note;
                 } else if (facts.index.mapToResources) {
-                    const auto note = QStringLiteral(
-                        "旧版资源布局 map_to_resources：启动时建立实例的 resources/。");
+                    const auto note = i18n::text("compat.check.asset_layout.map_to_resources_note");
                     if (!notes.contains(note)) notes << note;
                 }
                 if (facts.legacyPre16) {
-                    const auto note = QStringLiteral(
-                        "pre-1.6 版本使用 pre-1.6 资源索引并隔离旧版 home（候选 f63b6e8 "
-                        "已实现，待最终工单 15 基线合入）。");
+                    const auto note = i18n::text("compat.check.asset_layout.legacy_home_note");
                     if (!notes.contains(note)) notes << note;
                 }
             }
@@ -2613,7 +2572,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
             if (attached && attached->status == kStatusPending) {
                 addUniqueReason(&pendingReasons, QStringLiteral("recorded-pending"),
                                 attached->evidence.observation.isEmpty()
-                                    ? QStringLiteral("证据台账记录为待验证")
+                                    ? i18n::text("compat.check.pending_ledger_note")
                                     : attached->evidence.observation);
             }
 
@@ -2800,26 +2759,22 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 } else if (baseStatus == kStatusLimitation) {
                     planAvailable = false;
                     addUniqueReason(&pendingReasons, QStringLiteral("component-base-limitation"),
-                                    QStringLiteral("基础版本 Minecraft %1 在目标 %2 已知不兼容；"
-                                                   "该组件组合同样没有可行方案")
+                                    i18n::text("compat.check.component.base_incompatible")
                                         .arg(definition.gameVersion, target.id));
                 } else {
                     planAvailable = false;
                     addUniqueReason(&pendingReasons,
                                     QStringLiteral("component-evidence-missing"),
-                                    QStringLiteral("该组件组合尚无目标 %1 的实机证据；离线官方"
-                                                   "原版清单不包含加载器/OptiFine 的依赖、安装器"
-                                                   "与启动行为，需在目标设备按组件官方来源核对")
+                                    i18n::text("compat.check.component.no_evidence_pending")
                                         .arg(target.id));
                 }
             } else {
                 inputGaps = appendReason(
                     inputGaps, QStringLiteral("base-version-not-in-catalog"),
-                    QStringLiteral("基础游戏版本 %1 不在当前检查批次中，无法核对组件组合")
+                    i18n::text("compat.check.component.base_version_not_in_batch")
                         .arg(definition.gameVersion));
                 addUniqueReason(&pendingReasons, QStringLiteral("component-evidence-missing"),
-                                QStringLiteral("该组件组合尚无目标 %1 的实机证据，且基础版本不在"
-                                               "当前批次")
+                                i18n::text("compat.check.component.no_evidence_base_not_in_batch")
                                     .arg(target.id));
             }
 
@@ -2837,7 +2792,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
             if (attached && attached->status == kStatusPending) {
                 addUniqueReason(&pendingReasons, QStringLiteral("recorded-pending"),
                                 attached->evidence.observation.isEmpty()
-                                    ? QStringLiteral("证据台账记录为待验证")
+                                    ? i18n::text("compat.check.pending_ledger_note")
                                     : attached->evidence.observation);
             }
 
@@ -2896,8 +2851,8 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                                            return def.version == record.version;
                                        });
         if (!known) {
-            externals.append({record.version, QStringLiteral("清单外实验版（证据台账登记）"),
-                              QStringLiteral("由证据台账登记的清单外版本；未列入官方 936 条清单。")});
+            externals.append({record.version, i18n::text("compat.check.external.category_ledger"),
+                              i18n::text("compat.check.external.ledger_note")});
         }
     }
     QVector<QJsonObject> externalRecords;
@@ -2950,9 +2905,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 record.insert(QStringLiteral("pendingReasons"),
                               QJsonArray{reason(
                                   QStringLiteral("catalog-external-no-evidence"),
-                                  QStringLiteral("清单外实验版不在官方 936 条清单内，离线检查不覆盖"
-                                                 "其依赖；该目标尚无实机证据，需按导入包内描述在"
-                                                 "目标设备核对"))});
+                                  i18n::text("compat.check.external.pending_note"))});
                 record.insert(QStringLiteral("notes"), stringsToJson({definition.note}));
                 record.insert(QStringLiteral("evidence"), QJsonValue::Null);
                 externalStatusCounts[kStatusPending] += 1;
@@ -3014,7 +2967,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                     pendingReasons = appendReason(
                         pendingReasons, QStringLiteral("recorded-pending"),
                         evidenceRecord.evidence.observation.isEmpty()
-                            ? QStringLiteral("证据台账记录为待验证")
+                            ? i18n::text("compat.check.pending_ledger_note")
                             : evidenceRecord.evidence.observation);
                 }
                 record.insert(QStringLiteral("limitations"), limitations);
@@ -3264,7 +3217,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 if (plannedMajor != record.javaMajor
                     || plannedComponent != record.javaComponent) {
                     code = QStringLiteral("java-mismatch");
-                    detail = QStringLiteral("证据 Java %1/%2 与当前方案 Java %3/%4 不一致")
+                    detail = i18n::text("compat.check.evidence.java_mismatch")
                                  .arg(record.javaMajor)
                                  .arg(record.javaComponent)
                                  .arg(plannedMajor)
@@ -3272,22 +3225,22 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                 } else if (plannedMode != record.runtimeMode
                            || plannedArch != record.gameArchitecture) {
                     code = QStringLiteral("architecture-or-runtime-mismatch");
-                    detail = QStringLiteral("证据运行方式 %1/%2 与当前方案 %3/%4 不一致")
+                    detail = i18n::text("compat.check.evidence.runtime_mode_mismatch")
                                  .arg(record.runtimeMode, record.gameArchitecture,
                                       plannedMode, plannedArch);
                 } else {
                     code = QStringLiteral("not-attached");
-                    detail = QStringLiteral("证据组合键未在本次检查中消费");
+                    detail = i18n::text("compat.check.evidence.key_unconsumed");
                 }
             } else {
                 if (record.kind == kKindComponent) {
                     code = QStringLiteral("no-matching-component");
-                    detail = QStringLiteral("当前组件检查没有组合 %1 %2 + Minecraft %3 / %4")
+                    detail = i18n::text("compat.check.evidence.component_combo_missing")
                                  .arg(record.componentName, record.componentVersion,
                                       record.version, record.target);
                 } else {
                     code = QStringLiteral("no-matching-version-or-target");
-                    detail = QStringLiteral("当前清单/批次没有版本 %1 在目标 %2 的组合")
+                    detail = i18n::text("compat.check.evidence.version_target_missing")
                                  .arg(record.version, record.target);
                 }
             }
@@ -3325,9 +3278,7 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                                downloadStats.value(QStringLiteral("loggingConfigs")));
     inputsDownloadItems.insert(QStringLiteral("invalidFiles"),
                                downloadStats.value(QStringLiteral("invalidFiles")));
-    inputsDownloadItems.insert(QStringLiteral("note"), QStringLiteral(
-        "只核对版本描述声明的下载项（sha1/size/path/url）与资源索引对象表；未下载客户端、"
-        "依赖库、资源对象或日志配置本体。"));
+    inputsDownloadItems.insert(QStringLiteral("note"), i18n::text("compat.check.report.download_items_note"));
     QJsonObject inputsAsset;
     inputsAsset.insert(QStringLiteral("declaredReferences"),
                        assetStats.value(QStringLiteral("declaredReferences")));
@@ -3403,19 +3354,13 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
     report.insert(QStringLiteral("schema"), kReportSchema);
     report.insert(QStringLiteral("generatedAt"), generatedAt);
     report.insert(QStringLiteral("readOnly"), true);
-    report.insert(QStringLiteral("scope"), QStringLiteral(
-        "官方冻结清单全部版本 × 六目标平台的只读安装/启动方案核对；不含下载、安装、"
-        "启动或游戏文件写入。"));
+    report.insert(QStringLiteral("scope"), i18n::text("compat.check.report.scope"));
     report.insert(QStringLiteral("notes"), stringsToJson({
-        QStringLiteral("版本标识按冻结清单原样保留（含空格与标点）；官方清单计数不因清单外"
-                       "实验版或组件组合改变。"),
-        QStringLiteral("状态按精确组合给出：verified 只来自证据台账中已在目标环境进入可交互"
-                       "界面并核实组件的记录；weak/unknown 原因按待验证处理。"),
-        QStringLiteral("官方 Java 运行时缺失与原生库缺失分开记录：前者可由玩家提供本机运行时"
-                       "或改用其它目标；Linux ARM64 无系统级 x64 转译属已知限制。"),
-        QStringLiteral("加载器与 OptiFine 仅列出工单 20–25/27 已核对的兼容游戏版本；其它游戏"
-                       "版本的组件兼容性由各自官方发行信息与工单 26/28 另行判断。"),
-        QStringLiteral("清单外实验版（官方 ZIP）单独记录，不计入官方 936 条版本与 5616 个组合。")}));
+        i18n::text("compat.check.report.note.version_ids"),
+        i18n::text("compat.check.report.note.status_source"),
+        i18n::text("compat.check.report.note.java_and_native"),
+        i18n::text("compat.check.report.note.component_scope"),
+        i18n::text("compat.check.report.note.external")}));
 
     QJsonObject manifestObject;
     manifestObject.insert(QStringLiteral("path"), manifestPath);
@@ -3542,40 +3487,37 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
 
     // 简明准确摘要：总数、各目标状态、已知限制/缺件与已实测组合。
     QStringList lines;
-    lines << QStringLiteral("六平台兼容方案检查（只读离线；不下载、不安装、不写游戏目录）");
+    lines << i18n::text("compat.check.summary.title");
     QStringList typeParts;
     for (auto it = manifest.typeCounts.constBegin(); it != manifest.typeCounts.constEnd(); ++it)
         typeParts << QStringLiteral("%1 %2").arg(it.key()).arg(it.value());
-    lines << QStringLiteral("官方清单：%1 个版本（%2）；获取时间 %3；SHA1 %4")
+    lines << i18n::text("compat.check.summary.manifest")
                  .arg(QString::number(manifest.versions.size()),
                       typeParts.join(QStringLiteral(" / ")),
-                      fetchedAt.isEmpty() ? QStringLiteral("未知") : fetchedAt, manifest.sha1);
-    lines << QStringLiteral("输入：版本描述 %1/%2 已校验；资源索引 %3/%4 唯一索引已校验；"
-                            "Java 清单 %5；证据台账 %6 条")
+                      fetchedAt.isEmpty() ? i18n::text("compat.check.word.unknown") : fetchedAt, manifest.sha1);
+    lines << i18n::text("compat.check.summary.inputs")
                  .arg(QString::number(metadataStats.value(QStringLiteral("verified"))),
                       QString::number(manifest.versions.size()),
                       QString::number(assetStats.value(QStringLiteral("verified"))),
                       QString::number(assetStats.value(QStringLiteral("uniqueDeclared"))),
-                      aux.javaOk ? QStringLiteral("已读取") : QStringLiteral("缺失/无效"),
+                      aux.javaOk ? i18n::text("compat.check.word.loaded") : i18n::text("compat.check.word.missing_or_invalid"),
                       QString::number(ledger.records.size()));
-    lines << QStringLiteral("组合：%1 个目标 × %2 个版本 = %3 条记录；唯一键 %4；"
-                            "缺失 %5、重复 %6；完整性 %7")
+    lines << i18n::text("compat.check.summary.combinations")
                  .arg(QString::number(targets.size()), QString::number(manifest.versions.size()),
                       QString::number(matrix.size()), QString::number(recordKeys.size()),
                       QString::number(missingPairs.size()),
                       QString::number(duplicateKeys.size() + duplicatePairs.size()),
-                      completenessOk ? QStringLiteral("通过") : QStringLiteral("未通过"));
+                      completenessOk ? i18n::text("compat.check.word.passed") : i18n::text("compat.check.word.failed"));
     QStringList statusLine;
     for (const auto &status : {kStatusPending, kStatusLimitation, kStatusInputMissing,
                                kStatusVerified})
         statusLine << QStringLiteral("%1 %2")
                           .arg(statusZh(status))
                           .arg(matrixStatusCounts.value(status));
-    lines << QStringLiteral("状态：%1").arg(statusLine.join(QStringLiteral("；")));
+    lines << i18n::text("compat.check.summary.status").arg(statusLine.join(i18n::text("compat.check.list.separator_semicolon")));
     for (const auto &target : targets) {
         const auto &counts = byTargetStatus.value(target.id);
-        lines << QStringLiteral("  %1：待验证 %2，已知限制 %3，输入缺失 %4，已实测 %5；"
-                                "方案可用 %6，需本机 Java %7，官方 Java 可用 %8")
+        lines << i18n::text("compat.check.summary.target_line")
                      .arg(target.displayName, QString::number(counts.value(kStatusPending)),
                           QString::number(counts.value(kStatusLimitation)),
                           QString::number(counts.value(kStatusInputMissing)),
@@ -3588,44 +3530,44 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
         QStringList parts;
         for (auto it = limitationCodes.constBegin(); it != limitationCodes.constEnd(); ++it)
             parts << QStringLiteral("%1=%2").arg(it.key()).arg(it.value());
-        lines << QStringLiteral("已知限制代码计数（仅原版矩阵）：%1")
-                     .arg(parts.join(QStringLiteral("，")));
+        lines << i18n::text("compat.check.summary.limitation_code_counts")
+                     .arg(parts.join(i18n::text("compat.check.list.separator_comma")));
     }
     if (!pendingReasonCodes.isEmpty()) {
         QStringList parts;
         for (auto it = pendingReasonCodes.constBegin(); it != pendingReasonCodes.constEnd(); ++it)
             parts << QStringLiteral("%1=%2").arg(it.key()).arg(it.value());
-        lines << QStringLiteral("待验证原因代码计数（仅原版矩阵）：%1")
-                     .arg(parts.join(QStringLiteral("，")));
+        lines << i18n::text("compat.check.summary.pending_code_counts")
+                     .arg(parts.join(i18n::text("compat.check.list.separator_comma")));
     }
     if (!inputGapCodes.isEmpty()) {
         QStringList parts;
         for (auto it = inputGapCodes.constBegin(); it != inputGapCodes.constEnd(); ++it)
             parts << QStringLiteral("%1=%2").arg(it.key()).arg(it.value());
-        lines << QStringLiteral("输入缺失代码计数（仅原版矩阵）：%1")
-                     .arg(parts.join(QStringLiteral("，")));
+        lines << i18n::text("compat.check.summary.input_gap_code_counts")
+                     .arg(parts.join(i18n::text("compat.check.list.separator_comma")));
     }
     auto describeVerified = [](const QJsonArray &array) {
         QStringList values;
         for (const auto &value : array) {
             const auto object = value.toObject();
-            values << QStringLiteral("%1@%2（Java %3/%4，%5）")
+            values << i18n::text("compat.check.summary.verified_item")
                           .arg(object.value(QStringLiteral("version")).toString(),
                                object.value(QStringLiteral("target")).toString())
                           .arg(QString::number(object.value(QStringLiteral("javaMajor")).toInt()))
                           .arg(object.value(QStringLiteral("javaComponent")).toString(),
                                object.value(QStringLiteral("runtimeMode")).toString());
         }
-        return values.join(QStringLiteral("；"));
+        return values.join(i18n::text("compat.check.list.separator_semicolon"));
     };
-    lines << QStringLiteral("已实测官方原版（%1）：%2")
+    lines << i18n::text("compat.check.summary.verified_vanilla")
                  .arg(QString::number(verifiedMatrix.size()),
-                      verifiedMatrix.isEmpty() ? QStringLiteral("无")
+                      verifiedMatrix.isEmpty() ? i18n::text("compat.check.word.none")
                                                : describeVerified(verifiedMatrix));
     QStringList componentSummary;
     for (const auto &value : componentVerified) {
         const auto object = value.toObject();
-        componentSummary << QStringLiteral("%1 %2 + MC %3 @%4（Java %5/%6）")
+        componentSummary << i18n::text("compat.check.summary.component_item")
                                 .arg(object.value(QStringLiteral("component")).toString(),
                                      object.value(QStringLiteral("componentVersion")).toString(),
                                      object.value(QStringLiteral("version")).toString(),
@@ -3634,33 +3576,31 @@ CompatCheckResult runCompatCheck(const CompatCheckOptions &options)
                                     object.value(QStringLiteral("javaMajor")).toInt()))
                                 .arg(object.value(QStringLiteral("javaComponent")).toString());
     }
-    lines << QStringLiteral("组件组合：%1 条（%2 个兼容定义 × 6 目标）；已实测 %3：%4")
+    lines << i18n::text("compat.check.summary.components")
                  .arg(QString::number(components.size()),
                       QString::number(componentDefs().size()),
                       QString::number(componentVerified.size()),
-                      componentSummary.isEmpty() ? QStringLiteral("无")
-                                                 : componentSummary.join(QStringLiteral("；")));
+                      componentSummary.isEmpty() ? i18n::text("compat.check.word.none")
+                                                 : componentSummary.join(i18n::text("compat.check.list.separator_semicolon")));
     QStringList externalSummary;
     for (const auto &value : externalVerified) {
         const auto object = value.toObject();
-        externalSummary << QStringLiteral("%1@%2（Java %3/%4）")
+        externalSummary << i18n::text("compat.check.summary.external_item")
                                .arg(object.value(QStringLiteral("version")).toString(),
                                     object.value(QStringLiteral("target")).toString())
                                .arg(QString::number(
                                    object.value(QStringLiteral("javaMajor")).toInt()))
                                .arg(object.value(QStringLiteral("javaComponent")).toString());
     }
-    lines << QStringLiteral("清单外实验版：%1 个版本单独记录（%2 条目标组合），已实测：%3；"
-                            "官方清单计数保持 %4")
+    lines << i18n::text("compat.check.summary.external")
                  .arg(QString::number(externals.size()),
                       QString::number(externalRecords.size()),
-                      externalSummary.isEmpty() ? QStringLiteral("无")
-                                                : externalSummary.join(QStringLiteral("；")),
+                      externalSummary.isEmpty() ? i18n::text("compat.check.word.none")
+                                                : externalSummary.join(i18n::text("compat.check.list.separator_semicolon")),
                       QString::number(manifest.versions.size()));
-    lines << QStringLiteral("代表样例：%1 个（Alpha/Beta、新旧正式版、快照、特殊标识、本地实验版、"
-                            "Java 8/16/17/21/25）；各目标状态见报告 samples")
+    lines << i18n::text("compat.check.summary.samples")
                  .arg(QString::number(samples.size()));
-    lines << QStringLiteral("证据台账：%1 条记录，精确匹配 %2 条，未匹配 %3 条")
+    lines << i18n::text("compat.check.summary.evidence")
                  .arg(QString::number(ledger.records.size()),
                       QString::number(attachedCount), QString::number(unmatchedCount));
 

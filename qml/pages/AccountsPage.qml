@@ -10,7 +10,7 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: root
     objectName: "page-accounts"
-    title: "账号"
+    title: qsTrId("home.nav.accounts")
 
     // 上下文属性 accounts（AccountsController）；独立测试可注入假对象。
     property var ctrl: (typeof accounts !== "undefined" ? accounts : null)
@@ -24,14 +24,14 @@ Kirigami.ScrollablePage {
     property string pendingSignOutName: ""
 
     function kindLabel(kind) {
-        if (kind === "microsoft") return "微软账号"
-        if (kind === "offline") return "离线账号"
-        return "未选择账号"
+        if (kind === "microsoft") return qsTrId("home.accounts.kind.microsoft")
+        if (kind === "offline") return qsTrId("home.accounts.kind.offline")
+        return qsTrId("home.accounts.kind.none")
     }
 
     function signInButtonText() {
-        if (!root.ctrl) return "登录微软账号"
-        return root.ctrl.signInPending ? "正在登录…" : "浏览器登录"
+        if (!root.ctrl) return qsTrId("home.common.signInMicrosoft")
+        return root.ctrl.signInPending ? qsTrId("home.accounts.signIn.pending") : qsTrId("home.common.browserSignIn")
     }
 
     // 行内操作统一走页面函数：按钮只做委托，确认对话框与控制器调用集中在这里。
@@ -79,7 +79,7 @@ Kirigami.ScrollablePage {
                     }
                     Kirigami.Heading {
                         level: 2
-                        text: "当前玩家身份"
+                        text: qsTrId("home.accounts.currentIdentity.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
@@ -92,7 +92,7 @@ Kirigami.ScrollablePage {
                             id: kindText
                             objectName: "accountKindLabel"
                             anchors.centerIn: parent
-                            text: root.ctrl ? root.kindLabel(root.ctrl.currentAccountKind) : "未连接控制器"
+                            text: root.ctrl ? root.kindLabel(root.ctrl.currentAccountKind) : qsTrId("home.accounts.disconnected")
                             color: Kirigami.Theme.highlightedTextColor
                             font.bold: true
                         }
@@ -107,9 +107,9 @@ Kirigami.ScrollablePage {
                     font.bold: true
                     color: Kirigami.Theme.textColor
                     text: {
-                        if (!root.ctrl) return "未连接账号控制器"
+                        if (!root.ctrl) return qsTrId("home.accounts.disconnectedController")
                         if (root.ctrl.currentAccountName !== "") return root.ctrl.currentAccountName
-                        return "尚未选择账号"
+                        return qsTrId("home.accounts.noAccount")
                     }
                 }
 
@@ -128,12 +128,12 @@ Kirigami.ScrollablePage {
                         if (!root.ctrl) return ""
                         if (root.ctrl.currentAccountKind === "microsoft") {
                             return root.ctrl.signedInMicrosoft
-                                ? "微软在线身份有效（已由 Minecraft 官方服务确认）。"
-                                : "该微软账号需要重新登录后才能启动游戏；登录失败或过期不会自动改用离线身份。"
+                                ? qsTrId("home.accounts.identity.microsoft.valid")
+                                : qsTrId("home.accounts.identity.microsoft.relogin")
                         }
                         if (root.ctrl.currentAccountKind === "offline")
-                            return "离线身份只在本机使用；启动时以该玩家名进入游戏。"
-                        return "还没有选择账号：新建离线账号或登录微软账号后即可启动。"
+                            return qsTrId("home.accounts.identity.offline")
+                        return qsTrId("home.accounts.identity.none")
                     }
                 }
 
@@ -152,8 +152,7 @@ Kirigami.ScrollablePage {
                         wrapMode: Text.WordWrap
                         color: Kirigami.Theme.neutralTextColor
                         text: root.ctrl
-                              ? "凭据保护：" + root.ctrl.credentialProtectionText
-                                + "。启动器不读取也不保存 Microsoft 账号密码；令牌只用于启动游戏，不显示、不复制、不写入日志。"
+                              ? qsTrId("home.accounts.credentialNote").arg(root.ctrl.credentialProtectionText)
                               : ""
                     }
                 }
@@ -199,7 +198,7 @@ Kirigami.ScrollablePage {
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
                     text: root.ctrl && root.ctrl.failureSuggestion !== ""
-                          ? "恢复建议：" + root.ctrl.failureSuggestion : ""
+                          ? qsTrId("home.common.recoverySuggestion").arg(root.ctrl.failureSuggestion) : ""
                 }
             }
         }
@@ -213,14 +212,14 @@ Kirigami.ScrollablePage {
 
                 Kirigami.Heading {
                     level: 2
-                    text: "离线账号"
+                    text: qsTrId("home.accounts.kind.offline")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "离线账号只保存在本机、不联网；玩家名 1–16 个字符，不能包含空白。同名账号始终是同一名本地玩家。"
+                    text: qsTrId("home.accounts.offline.intro")
                 }
 
                 QQC2.Label {
@@ -229,7 +228,7 @@ Kirigami.ScrollablePage {
                     wrapMode: Text.WordWrap
                     visible: !root.ctrl || root.ctrl.offlineAccountList.length === 0
                     color: Kirigami.Theme.neutralTextColor
-                    text: "还没有离线账号 · 在下方输入玩家名新建一个。"
+                    text: qsTrId("home.accounts.offline.empty")
                 }
 
                 ColumnLayout {
@@ -272,20 +271,20 @@ Kirigami.ScrollablePage {
                                 QQC2.Label {
                                     id: selectedOfflineText
                                     anchors.centerIn: parent
-                                    text: "当前使用"
+                                    text: qsTrId("home.common.currentInUse")
                                     color: Kirigami.Theme.highlightedTextColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                 }
                             }
                             QQC2.Button {
                                 objectName: "selectOfflineButton"
-                                text: modelData.selected ? "已选择" : "选择"
+                                text: modelData.selected ? qsTrId("home.common.selected") : qsTrId("home.accounts.select")
                                 enabled: !modelData.selected
                                 onClicked: root.selectOffline(modelData.key)
                             }
                             QQC2.Button {
                                 objectName: "deleteOfflineButton"
-                                text: "删除"
+                                text: qsTrId("home.common.delete")
                                 onClicked: root.requestDeleteOffline(modelData.key, modelData.name)
                             }
                         }
@@ -299,7 +298,7 @@ Kirigami.ScrollablePage {
                         id: offlineNameField
                         objectName: "offlineNameField"
                         Layout.fillWidth: true
-                        placeholderText: "输入玩家名（1–16 个字符）"
+                        placeholderText: qsTrId("home.accounts.offline.namePlaceholder")
                         text: root.newOfflineName
                         onTextChanged: root.newOfflineName = text
                         onAccepted: {
@@ -309,7 +308,7 @@ Kirigami.ScrollablePage {
                     QQC2.Button {
                         id: createOfflineButton
                         objectName: "createOfflineButton"
-                        text: "新建并选中"
+                        text: qsTrId("home.accounts.offline.create")
                         enabled: root.ctrl && root.newOfflineName.trim() !== ""
                         onClicked: {
                             if (!root.ctrl) return
@@ -324,20 +323,20 @@ Kirigami.ScrollablePage {
                     spacing: Kirigami.Units.smallSpacing
                     visible: root.ctrl && root.ctrl.currentAccountKind === "offline"
                     QQC2.Label {
-                        text: "重命名所选离线账号："
+                        text: qsTrId("home.accounts.offline.renameLabel")
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.TextField {
                         id: renameOfflineField
                         objectName: "renameOfflineField"
                         Layout.fillWidth: true
-                        placeholderText: "新的玩家名（1–16 个字符）"
+                        placeholderText: qsTrId("home.accounts.offline.renamePlaceholder")
                         text: root.renameOfflineName
                         onTextChanged: root.renameOfflineName = text
                     }
                     QQC2.Button {
                         objectName: "renameOfflineButton"
-                        text: "重命名"
+                        text: qsTrId("home.accounts.offline.rename")
                         enabled: root.ctrl
                                  && root.renameOfflineName.trim() !== ""
                                  && root.renameOfflineName.trim() !== root.ctrl.currentAccountName
@@ -361,15 +360,14 @@ Kirigami.ScrollablePage {
 
                 Kirigami.Heading {
                     level: 2
-                    text: "微软账号"
+                    text: qsTrId("home.accounts.kind.microsoft")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "在微软官方页面完成登录以确认 Minecraft 游戏资格；浏览器登录使用授权码 + PKCE 经本机回环回调，"
-                          + "设备码登录在微软官方页面输入一次性代码。启动器不读取、不保存 Microsoft 账号密码。"
+                    text: qsTrId("home.accounts.microsoft.intro")
                 }
 
                 RowLayout {
@@ -386,7 +384,7 @@ Kirigami.ScrollablePage {
                     }
                     QQC2.Button {
                         objectName: "signInDeviceButton"
-                        text: "设备码登录"
+                        text: qsTrId("home.common.deviceCodeSignIn")
                         enabled: root.ctrl && !root.ctrl.signInPending && !root.ctrl.refreshPending
                         onClicked: {
                             if (root.ctrl) root.ctrl.signInWithDeviceCode()
@@ -394,7 +392,7 @@ Kirigami.ScrollablePage {
                     }
                     QQC2.Button {
                         objectName: "cancelSignInButton"
-                        text: "取消登录"
+                        text: qsTrId("home.common.cancelSignIn")
                         visible: root.ctrl && root.ctrl.signInPending
                         onClicked: {
                             if (root.ctrl) root.ctrl.cancelSignIn()
@@ -421,9 +419,9 @@ Kirigami.ScrollablePage {
                         color: Kirigami.Theme.neutralTextColor
                         text: {
                             if (!root.ctrl) return ""
-                            if (root.ctrl.deviceCodeMode) return "等待在浏览器中输入设备码…"
-                            if (root.ctrl.signInPending) return "正在完成微软登录，请稍候…"
-                            return "正在刷新微软账号登录状态…"
+                            if (root.ctrl.deviceCodeMode) return qsTrId("home.accounts.progress.waitingDeviceCode")
+                            if (root.ctrl.signInPending) return qsTrId("home.accounts.progress.signingIn")
+                            return qsTrId("home.accounts.progress.refreshing")
                         }
                     }
                 }
@@ -439,7 +437,7 @@ Kirigami.ScrollablePage {
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                             color: Kirigami.Theme.textColor
-                            text: "请在系统浏览器打开验证页面，并输入下方一次性代码："
+                            text: qsTrId("home.accounts.deviceCode.prompt")
                         }
                         QQC2.Label {
                             objectName: "deviceCodeLabel"
@@ -464,7 +462,7 @@ Kirigami.ScrollablePage {
                             spacing: Kirigami.Units.smallSpacing
                             QQC2.Button {
                                 objectName: "copyDeviceCodeButton"
-                                text: "复制代码"
+                                text: qsTrId("home.common.copyCode")
                                 enabled: root.ctrl && root.ctrl.deviceCode !== ""
                                 onClicked: {
                                     if (root.ctrl) root.ctrl.copyDeviceCode()
@@ -472,7 +470,7 @@ Kirigami.ScrollablePage {
                             }
                             QQC2.Button {
                                 objectName: "openDeviceUriButton"
-                                text: "打开验证页面"
+                                text: qsTrId("home.common.openVerificationPage")
                                 enabled: root.ctrl && root.ctrl.deviceVerificationUri !== ""
                                 onClicked: {
                                     if (root.ctrl) root.ctrl.openDeviceVerificationUri()
@@ -481,7 +479,7 @@ Kirigami.ScrollablePage {
                             Item { Layout.fillWidth: true }
                             QQC2.Label {
                                 objectName: "deviceCodeCountdownLabel"
-                                text: root.ctrl ? "剩余 " + root.ctrl.deviceCodeExpiresIn + " 秒" : ""
+                                text: root.ctrl ? qsTrId("home.common.remainingSeconds").arg(root.ctrl.deviceCodeExpiresIn) : ""
                                 color: root.ctrl && root.ctrl.deviceCodeExpiresIn <= 30
                                        ? Kirigami.Theme.negativeTextColor
                                        : Kirigami.Theme.textColor
@@ -491,7 +489,7 @@ Kirigami.ScrollablePage {
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                             color: Kirigami.Theme.neutralTextColor
-                            text: "倒计时结束或点击取消后本次登录自动作废，不会切换身份。"
+                            text: qsTrId("home.accounts.deviceCode.note")
                         }
                     }
                 }
@@ -502,7 +500,7 @@ Kirigami.ScrollablePage {
                     wrapMode: Text.WordWrap
                     visible: !root.ctrl || root.ctrl.microsoftAccountList.length === 0
                     color: Kirigami.Theme.neutralTextColor
-                    text: "还没有微软账号 · 使用上方按钮登录；登录后可在多个微软账号之间切换。"
+                    text: qsTrId("home.accounts.microsoft.empty")
                 }
 
                 ColumnLayout {
@@ -543,7 +541,7 @@ Kirigami.ScrollablePage {
                                 QQC2.Label {
                                     id: selectedMicrosoftText
                                     anchors.centerIn: parent
-                                    text: "当前使用"
+                                    text: qsTrId("home.common.currentInUse")
                                     color: Kirigami.Theme.highlightedTextColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                 }
@@ -557,7 +555,7 @@ Kirigami.ScrollablePage {
                                 QQC2.Label {
                                     id: onlineText
                                     anchors.centerIn: parent
-                                    text: modelData.sessionOnly ? "仅本次会话" : "在线"
+                                    text: modelData.sessionOnly ? qsTrId("home.accounts.badge.sessionOnly") : qsTrId("home.accounts.badge.online")
                                     color: Kirigami.Theme.backgroundColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                 }
@@ -571,26 +569,26 @@ Kirigami.ScrollablePage {
                                 QQC2.Label {
                                     id: reloginText
                                     anchors.centerIn: parent
-                                    text: "需重新登录"
+                                    text: qsTrId("home.accounts.badge.relogin")
                                     color: Kirigami.Theme.negativeTextColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                 }
                             }
                             QQC2.Button {
                                 objectName: "selectMicrosoftButton"
-                                text: modelData.selected && modelData.online ? "已选择" : "切换"
+                                text: modelData.selected && modelData.online ? qsTrId("home.common.selected") : qsTrId("home.accounts.switch")
                                 enabled: !(modelData.selected && modelData.online)
                                 onClicked: root.selectMicrosoft(modelData.key)
                             }
                             QQC2.Button {
                                 objectName: "refreshMicrosoftAccountButton"
-                                text: "刷新"
+                                text: qsTrId("home.accounts.refresh")
                                 enabled: root.ctrl && !root.ctrl.signInPending && !root.ctrl.refreshPending
                                 onClicked: root.refreshMicrosoft(modelData.key)
                             }
                             QQC2.Button {
                                 objectName: "signOutMicrosoftButton"
-                                text: "登出"
+                                text: qsTrId("home.accounts.signOut")
                                 enabled: root.ctrl && !root.ctrl.signInPending
                                 onClicked: root.requestSignOutMicrosoft(modelData.key, modelData.name)
                             }
@@ -602,7 +600,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "刷新会重新向微软换取登录状态；刷新失败时保留所选账号并标为「需重新登录」，不会自动改用离线账号。"
+                    text: qsTrId("home.accounts.refreshNote")
                 }
             }
         }
@@ -612,7 +610,7 @@ Kirigami.ScrollablePage {
             id: deleteOfflineDialog
             objectName: "deleteOfflineDialog"
             parent: root
-            title: "删除离线账号"
+            title: qsTrId("home.accounts.delete.title")
             modal: true
             closePolicy: QQC2.Popup.CloseOnEscape
             width: Math.min(Kirigami.Units.gridUnit * 28,
@@ -627,13 +625,13 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: "确定删除离线账号「" + root.pendingDeleteName + "」吗？"
+                    text: qsTrId("home.accounts.delete.message").arg(root.pendingDeleteName)
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "删除只影响本机保存的离线账号，不会删除游戏实例、存档或模组。"
+                    text: qsTrId("home.accounts.delete.note")
                 }
             }
             footer: RowLayout {
@@ -641,12 +639,12 @@ Kirigami.ScrollablePage {
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     objectName: "cancelDeleteOfflineButton"
-                    text: "取消"
+                    text: qsTrId("home.common.cancel")
                     onClicked: deleteOfflineDialog.close()
                 }
                 QQC2.Button {
                     objectName: "confirmDeleteOfflineButton"
-                    text: "删除"
+                    text: qsTrId("home.common.delete")
                     highlighted: true
                     onClicked: {
                         if (root.ctrl) root.ctrl.removeOfflineAccount(root.pendingDeleteKey)
@@ -661,7 +659,7 @@ Kirigami.ScrollablePage {
             id: signOutDialog
             objectName: "signOutMicrosoftDialog"
             parent: root
-            title: "退出微软账号"
+            title: qsTrId("home.accounts.signOut.title")
             modal: true
             closePolicy: QQC2.Popup.CloseOnEscape
             width: Math.min(Kirigami.Units.gridUnit * 28,
@@ -675,13 +673,13 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: "确定退出微软账号「" + root.pendingSignOutName + "」吗？"
+                    text: qsTrId("home.accounts.signOut.message").arg(root.pendingSignOutName)
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "将删除本机保存的该账号登录凭据；已下载的游戏、实例与存档不受影响。"
+                    text: qsTrId("home.accounts.signOut.note")
                 }
             }
             footer: RowLayout {
@@ -689,12 +687,12 @@ Kirigami.ScrollablePage {
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     objectName: "cancelSignOutButton"
-                    text: "取消"
+                    text: qsTrId("home.common.cancel")
                     onClicked: signOutDialog.close()
                 }
                 QQC2.Button {
                     objectName: "confirmSignOutButton"
-                    text: "退出账号"
+                    text: qsTrId("home.accounts.signOut.confirm")
                     highlighted: true
                     onClicked: {
                         if (root.ctrl) root.ctrl.signOutMicrosoftAccount(root.pendingSignOutKey)

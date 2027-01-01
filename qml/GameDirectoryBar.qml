@@ -11,7 +11,7 @@ RowLayout {
     spacing: Kirigami.Units.smallSpacing
 
     QQC2.Label {
-        text: "游戏目录"
+        text: qsTrId("home.gameDir.label")
         font.bold: true
         color: Kirigami.Theme.textColor
     }
@@ -31,7 +31,7 @@ RowLayout {
     QQC2.Button {
         objectName: "changeGameDirectory"
         icon.name: "folder-open"
-        text: bar.directory && bar.directory.needsMigration ? "归并旧实例…" : "更改目录…"
+        text: bar.directory && bar.directory.needsMigration ? qsTrId("home.gameDir.mergeLegacy") : qsTrId("home.gameDir.change")
         enabled: bar.directory !== null && !bar.directory.busy
         onClicked: bar.directory.requestChange()
     }

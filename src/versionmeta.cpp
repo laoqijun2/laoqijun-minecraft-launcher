@@ -1,5 +1,7 @@
 #include "versionmeta.h"
 
+#include "i18n.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -211,16 +213,16 @@ bool readObject(const QString &path, QJsonObject *object, QString *error)
 {
     QFile file(path);
     if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly)) {
-        *error = QStringLiteral("找不到或无法读取 %1").arg(path);
+        *error = i18n::text("install.version.error.readFailed").arg(path);
         return false;
     }
     if (file.size() > 32 * 1024 * 1024) {
-        *error = QStringLiteral("描述文件过大 %1").arg(path);
+        *error = i18n::text("install.version.error.descriptionTooLarge").arg(path);
         return false;
     }
     const auto doc = QJsonDocument::fromJson(file.readAll());
     if (!doc.isObject()) {
-        *error = QStringLiteral("无法解析 %1").arg(path);
+        *error = i18n::text("install.version.error.parseFailed").arg(path);
         return false;
     }
     *object = doc.object();
@@ -427,7 +429,7 @@ bool resolveVersion(const QString &versionDirectory, LayeredVersion *version, QS
     if (version) *version = LayeredVersion{};
     const QFileInfo target(QDir::fromNativeSeparators(versionDirectory));
     if (versionDirectory.isEmpty() || !target.isDir())
-        return fail(QStringLiteral("找不到版本文件夹 %1").arg(versionDirectory));
+        return fail(i18n::text("install.version.error.versionDirMissing").arg(versionDirectory));
     const auto profileDirectory = target.absoluteFilePath();
     const auto profileId = target.fileName();
     QJsonObject current;
@@ -443,7 +445,7 @@ bool resolveVersion(const QString &versionDirectory, LayeredVersion *version, QS
     QSet<QString> visited;
     for (int depth = 0; depth < 8; ++depth) {
         if (visited.contains(id))
-            return fail(QStringLiteral("版本继承出现循环：%1").arg(chain.join(QStringLiteral(" → "))));
+            return fail(i18n::text("install.version.error.inheritanceCycle").arg(chain.join(QStringLiteral(" → "))));
         visited.insert(id);
         chain << id;
         directories << directory;
@@ -452,28 +454,28 @@ bool resolveVersion(const QString &versionDirectory, LayeredVersion *version, QS
         // 但空标识或越界标识会让就绪检查与启动无法判断这是哪个版本。
         const auto declared = current.value(QStringLiteral("id")).toString();
         if (declared.isEmpty() || !safeRelative(declared) || declared.contains('/'))
-            return fail(QStringLiteral("%1 的版本标识无效：%2").arg(id, declared));
+            return fail(i18n::text("install.version.error.invalidDeclaredId").arg(id, declared));
         if (!current.contains(QStringLiteral("inheritsFrom"))) {
             // 最外层在前，原版在最后。
             break;
         }
         const auto parent = current.value(QStringLiteral("inheritsFrom")).toString();
         if (parent.isEmpty() || !safeRelative(parent) || parent.contains('/'))
-            return fail(QStringLiteral("%1 声明的继承版本标识无效：%2").arg(id, parent));
+            return fail(i18n::text("install.version.error.invalidParentId").arg(id, parent));
         const auto gameRoot = gameRootFor(directory);
         if (gameRoot.isEmpty())
-            return fail(QStringLiteral("无法确定游戏根目录，不能读取继承版本 %1").arg(parent));
+            return fail(i18n::text("install.version.error.gameRootUnknown").arg(parent));
         directory = gameRoot + QStringLiteral("/versions/") + parent;
         id = parent;
         QJsonObject parentObject;
         QString parentError;
         if (!readObject(directory + '/' + id + ".json", &parentObject, &parentError)) {
-            return fail(QStringLiteral("找不到继承的原版版本 %1：%2").arg(id, parentError));
+            return fail(i18n::text("install.version.error.parentNotFound").arg(id, parentError));
         }
         current = parentObject;
     }
     if (layers.last().contains(QStringLiteral("inheritsFrom")))
-        return fail(QStringLiteral("版本继承层数过多，无法安全合并"));
+        return fail(i18n::text("install.version.error.tooManyLayers"));
 
     // 从原版开始逐层合并，最终 id 与主类来自最外层。
     QJsonObject merged = layers.last();

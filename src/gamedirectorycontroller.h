@@ -1,5 +1,7 @@
 #pragma once
 
+#include "i18n.h"
+
 #include <QFutureWatcher>
 #include <QObject>
 #include <QUrl>
@@ -23,7 +25,7 @@ public:
     QString installationError() const;
     bool needsMigration() const { return m_legacy; }
     bool busy() const { return m_busy; }
-    QString error() const { return m_error; }
+    QString error() const { return m_error.render(); }
     void setBusyCheck(std::function<bool()> check) { m_blocked = std::move(check); }
 
     Q_INVOKABLE void requestChange();
@@ -37,10 +39,10 @@ signals:
     void errorChanged();
 
 private:
-    void setError(const QString &message);
+    void setError(const i18n::Message &message);
     QString m_index;
     QString m_path;
-    QString m_error;
+    i18n::Message m_error;
     bool m_legacy = false;
     bool m_busy = false;
     std::function<bool()> m_blocked;

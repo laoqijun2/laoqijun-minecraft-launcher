@@ -1,5 +1,7 @@
 #include "installgroups.h"
 
+#include "i18n.h"
+
 #include <QFileInfo>
 
 namespace {
@@ -21,55 +23,57 @@ struct CategoryTarget {
 // 加载器描述、Fabric API 等），Java 运行时与 OptiFine 安装包。
 CategoryTarget targetFor(const QString &name)
 {
-    if (name == QStringLiteral("客户端")) return {kGameKey, QStringLiteral("client")};
-    if (name == QStringLiteral("依赖库")) return {kGameKey, QStringLiteral("libraries")};
-    if (name == QStringLiteral("资源索引")) return {kAssetsKey, QStringLiteral("asset-index")};
-    if (name == QStringLiteral("资源对象")) return {kAssetsKey, QStringLiteral("assets")};
-    if (name == QStringLiteral("Java 运行时")) return {kRuntimeKey, QStringLiteral("java")};
-    if (name == QStringLiteral("日志配置")) return {kRuntimeKey, QStringLiteral("logging")};
+    // PreviewCategory.name 是固定简中原值（i18n::source），分组只按原值判断，
+    // 不随界面语言变化；显示文字在 groupTitle()/itemName() 里用 i18n::text。
+    if (name == i18n::source("install.category.client")) return {kGameKey, QStringLiteral("client")};
+    if (name == i18n::source("install.category.libraries")) return {kGameKey, QStringLiteral("libraries")};
+    if (name == i18n::source("install.category.assetIndex")) return {kAssetsKey, QStringLiteral("asset-index")};
+    if (name == i18n::source("install.category.assets")) return {kAssetsKey, QStringLiteral("assets")};
+    if (name == i18n::source("install.category.javaRuntime")) return {kRuntimeKey, QStringLiteral("java")};
+    if (name == i18n::source("install.category.logging")) return {kRuntimeKey, QStringLiteral("logging")};
     const bool optiFine = name.contains(QStringLiteral("OptiFine"), Qt::CaseInsensitive);
     if (optiFine) return {kAddonsKey, QStringLiteral("optifine")};
-    if (name == QStringLiteral("加载器描述")) return {kAddonsKey, QStringLiteral("loader-meta")};
+    if (name == i18n::source("install.category.loaderDescription")) return {kAddonsKey, QStringLiteral("loader-meta")};
     // 加载器依赖库先于加载器判断：例如「NeoForge 安装器依赖库」同时含「安装器」与「依赖库」。
-    if (name.contains(QStringLiteral("依赖库")) || name == QStringLiteral("Fabric API"))
+    if (name.contains(i18n::source("install.category.libraries")) || name == i18n::source("install.category.fabricApi"))
         return {kAddonsKey, QStringLiteral("loader-libs")};
-    if (name.contains(QStringLiteral("加载器")) || name.contains(QStringLiteral("Loader"), Qt::CaseInsensitive)
-        || name.contains(QStringLiteral("安装器")))
+    if (name.contains(i18n::source("install.category.loaderKeyword")) || name.contains(QStringLiteral("Loader"), Qt::CaseInsensitive)
+        || name.contains(i18n::source("install.category.installerKeyword")))
         return {kAddonsKey, QStringLiteral("loader")};
     return {kAddonsKey, QStringLiteral("other")};
 }
 
 QString groupTitle(const QString &key)
 {
-    if (key == kGameKey) return QStringLiteral("必需项·游戏本体");
-    if (key == kAssetsKey) return QStringLiteral("必需项·游戏资源");
-    if (key == kRuntimeKey) return QStringLiteral("必需项·运行环境");
-    if (key == kAddonsKey) return QStringLiteral("附加组件（可选）");
-    return QStringLiteral("已可复用");
+    if (key == kGameKey) return i18n::text("install.group.title.game");
+    if (key == kAssetsKey) return i18n::text("install.group.title.assets");
+    if (key == kRuntimeKey) return i18n::text("install.group.title.runtime");
+    if (key == kAddonsKey) return i18n::text("install.group.title.addons");
+    return i18n::text("install.group.title.reusable");
 }
 
 QString groupDescription(const QString &key)
 {
-    if (key == kGameKey) return QStringLiteral("运行游戏必需的主程序与依赖库");
-    if (key == kAssetsKey) return QStringLiteral("游戏音效、语言与材质等资源");
-    if (key == kRuntimeKey) return QStringLiteral("运行游戏所需的 Java 与日志配置");
-    if (key == kAddonsKey) return QStringLiteral("你选择的模组加载器、依赖库与 OptiFine 安装包");
-    return QStringLiteral("现有游戏目录或任务缓存中已存在、校验通过后可复用的内容");
+    if (key == kGameKey) return i18n::text("install.group.description.game");
+    if (key == kAssetsKey) return i18n::text("install.group.description.assets");
+    if (key == kRuntimeKey) return i18n::text("install.group.description.runtime");
+    if (key == kAddonsKey) return i18n::text("install.group.description.addons");
+    return i18n::text("install.group.description.reusable");
 }
 
 QString itemName(const QString &item, const QString &rawName)
 {
-    if (item == QStringLiteral("client")) return QStringLiteral("客户端");
-    if (item == QStringLiteral("libraries")) return QStringLiteral("依赖库");
-    if (item == QStringLiteral("asset-index")) return QStringLiteral("资源索引");
-    if (item == QStringLiteral("assets")) return QStringLiteral("资源对象");
-    if (item == QStringLiteral("java")) return QStringLiteral("Java 运行时");
-    if (item == QStringLiteral("logging")) return QStringLiteral("日志配置");
-    if (item == QStringLiteral("loader")) return QStringLiteral("模组加载器");
-    if (item == QStringLiteral("loader-libs")) return QStringLiteral("加载器依赖库");
-    if (item == QStringLiteral("loader-meta")) return QStringLiteral("加载器版本配置");
-    if (item == QStringLiteral("optifine")) return QStringLiteral("OptiFine 安装包");
-    if (item == QStringLiteral("other")) return QStringLiteral("其他附加内容");
+    if (item == QStringLiteral("client")) return i18n::text("install.item.client");
+    if (item == QStringLiteral("libraries")) return i18n::text("install.item.libraries");
+    if (item == QStringLiteral("asset-index")) return i18n::text("install.item.assetIndex");
+    if (item == QStringLiteral("assets")) return i18n::text("install.item.assets");
+    if (item == QStringLiteral("java")) return i18n::text("install.item.java");
+    if (item == QStringLiteral("logging")) return i18n::text("install.item.logging");
+    if (item == QStringLiteral("loader")) return i18n::text("install.item.loader");
+    if (item == QStringLiteral("loader-libs")) return i18n::text("install.item.loaderLibs");
+    if (item == QStringLiteral("loader-meta")) return i18n::text("install.item.loaderMeta");
+    if (item == QStringLiteral("optifine")) return i18n::text("install.item.optifine");
+    if (item == QStringLiteral("other")) return i18n::text("install.item.other");
     return rawName.isEmpty() ? item : rawName;
 }
 
@@ -77,57 +81,55 @@ QString itemDescription(const QString &item, const VersionPreview &preview, cons
 {
     if (item == QStringLiteral("client")) {
         const auto fileName = QFileInfo(preview.clientPath).fileName();
-        return fileName.isEmpty() ? QStringLiteral("游戏主程序文件")
-                                  : QStringLiteral("游戏主程序文件（%1）").arg(fileName);
+        return fileName.isEmpty() ? i18n::text("install.item.description.client")
+                                  : i18n::text("install.item.description.clientWithFile").arg(fileName);
     }
-    if (item == QStringLiteral("libraries")) return QStringLiteral("游戏运行所需的依赖库与原生库");
+    if (item == QStringLiteral("libraries")) return i18n::text("install.item.description.libraries");
     if (item == QStringLiteral("asset-index")) {
         return preview.assetIndexId.isEmpty()
-            ? QStringLiteral("资源对象的清单")
-            : QStringLiteral("资源对象的清单（#%1）").arg(preview.assetIndexId);
+            ? i18n::text("install.item.description.assetIndex")
+            : i18n::text("install.item.description.assetIndexWithId").arg(preview.assetIndexId);
     }
-    if (item == QStringLiteral("assets")) return QStringLiteral("游戏音效、语言与材质等资源文件");
+    if (item == QStringLiteral("assets")) return i18n::text("install.item.description.assets");
     if (item == QStringLiteral("logging")) {
         const auto fileName = QFileInfo(preview.loggingPath).fileName();
-        return fileName.isEmpty() ? QStringLiteral("游戏日志输出配置")
-                                  : QStringLiteral("游戏日志输出配置（%1）").arg(fileName);
+        return fileName.isEmpty() ? i18n::text("install.item.description.logging")
+                                  : i18n::text("install.item.description.loggingWithFile").arg(fileName);
     }
     if (item == QStringLiteral("java")) {
         if (input.javaReusable) {
             const auto text = input.javaReuseText.isEmpty() ? QString()
-                                                            : QStringLiteral("（%1）").arg(input.javaReuseText);
-            return QStringLiteral("复用本机 Java%1，不额外下载").arg(text);
+                                                            : i18n::text("install.item.javaReuseSuffix").arg(input.javaReuseText);
+            return i18n::text("install.item.description.javaReusable").arg(text);
         }
         const auto component = input.javaComponent.isEmpty()
-            ? QStringLiteral("未声明组件")
+            ? i18n::text("install.item.javaComponentUnknown")
             : input.javaComponent;
-        return QStringLiteral("需要 Java %1（%2）；本机没有可用运行时时下载到启动器管理的目录")
+        return i18n::text("install.item.description.javaRequired")
             .arg(input.javaMajor)
             .arg(component);
     }
     if (item == QStringLiteral("loader")) {
-        if (input.loaderFamily.isEmpty()) return QStringLiteral("模组加载器与安装器所需文件");
+        if (input.loaderFamily.isEmpty()) return i18n::text("install.item.description.loader");
         return input.loaderBuild.isEmpty()
-            ? QStringLiteral("模组加载器 %1 与安装器所需文件").arg(input.loaderFamily)
-            : QStringLiteral("模组加载器 %1 %2 与安装器所需文件").arg(input.loaderFamily, input.loaderBuild);
+            ? i18n::text("install.item.description.loaderWithFamily").arg(input.loaderFamily)
+            : i18n::text("install.item.description.loaderWithBuild").arg(input.loaderFamily, input.loaderBuild);
     }
     if (item == QStringLiteral("loader-libs"))
-        return QStringLiteral("模组加载器运行所需的依赖库（含 Fabric API 等前置库）");
+        return i18n::text("install.item.description.loaderLibs");
     if (item == QStringLiteral("loader-meta"))
-        return QStringLiteral("加载器写入的版本描述层（不需要下载，安装时生成）");
+        return i18n::text("install.item.description.loaderMeta");
     if (item == QStringLiteral("optifine")) {
         if (input.optiFineEnabled) {
             QString tail;
-            if (!input.optiFineFileName.isEmpty()) tail = QStringLiteral("（%1）").arg(input.optiFineFileName);
+            if (!input.optiFineFileName.isEmpty()) tail = i18n::text("install.item.optifineNameSuffix").arg(input.optiFineFileName);
             if (input.optiFinePackageLocal)
-                return QStringLiteral("使用你选择的本地安装包%1；安装前核对版本与 SHA1，安装由启动器在隔离目录运行")
-                    .arg(tail);
-            return QStringLiteral("OptiFine 安装包%1；安装前核对版本与 SHA1，安装由启动器在隔离目录运行")
-                .arg(tail);
+                return i18n::text("install.item.description.optifineLocal").arg(tail);
+            return i18n::text("install.item.description.optifine").arg(tail);
         }
-        return QStringLiteral("OptiFine 安装包与安装产物");
+        return i18n::text("install.item.description.optifineGeneric");
     }
-    return QStringLiteral("其他附加内容");
+    return i18n::text("install.item.description.other");
 }
 
 InstallGroup *findGroup(QVector<InstallGroup> *groups, const QString &key)
@@ -196,7 +198,7 @@ void aggregateGroup(InstallGroup *group)
 
 QString formatInstallSize(qint64 bytes)
 {
-    if (bytes < 0) return QStringLiteral("未知");
+    if (bytes < 0) return i18n::text("install.size.unknown");
     if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
     static const char *units[] = {"KB", "MB", "GB", "TB"};
     double value = bytes;
@@ -218,11 +220,11 @@ QString InstallGroupItem::summaryText() const
 {
     if (count == 0 && bytes <= 0 && reusable == 0 && unknown == 0) return {};
     QStringList parts;
-    parts << (count > 0 ? QStringLiteral("%1 项").arg(count) : QStringLiteral("数量未知"));
-    parts << (bytes < 0 ? QStringLiteral("大小未知") : formatInstallSize(bytes));
+    parts << (count > 0 ? i18n::text("install.item.count").arg(count) : i18n::text("install.item.countUnknown"));
+    parts << (bytes < 0 ? i18n::text("install.item.sizeUnknown") : formatInstallSize(bytes));
     if (reusable > 0)
-        parts << QStringLiteral("可复用 %1 项（%2）").arg(reusable).arg(formatInstallSize(reusableBytes));
-    if (unknown > 0) parts << QStringLiteral("%1 项未确定").arg(unknown);
+        parts << i18n::text("install.item.reusable").arg(reusable).arg(formatInstallSize(reusableBytes));
+    if (unknown > 0) parts << i18n::text("install.item.pending").arg(unknown);
     return parts.join(QStringLiteral(" · "));
 }
 
@@ -248,10 +250,10 @@ QVariantMap InstallGroupItem::toVariantMap() const
 
 QString InstallGroup::summaryText() const
 {
-    QString text = QStringLiteral("%1：%2 项 · %3").arg(title).arg(count).arg(formatInstallSize(bytes));
+    QString text = i18n::text("install.group.summary").arg(title).arg(count).arg(formatInstallSize(bytes));
     if (reusable > 0)
-        text += QStringLiteral("（可复用 %1 项，%2）").arg(reusable).arg(formatInstallSize(reusableBytes));
-    if (unknown > 0) text += QStringLiteral(" · %1 项大小未知").arg(unknown);
+        text += i18n::text("install.group.summaryReusableSuffix").arg(reusable).arg(formatInstallSize(reusableBytes));
+    if (unknown > 0) text += i18n::text("install.group.summaryUnknownSuffix").arg(unknown);
     return text;
 }
 
@@ -297,9 +299,9 @@ const InstallGroupItem *InstallGroups::item(const QString &key) const
 
 QString InstallGroups::summaryText() const
 {
-    QString text = QStringLiteral("预计下载 %1 · 已可复用 %2")
+    QString text = i18n::text("install.groups.summary")
                        .arg(formatInstallSize(expectedDownloadBytes), formatInstallSize(reusableBytes));
-    if (unknownItems > 0) text += QStringLiteral(" · %1 项大小未知").arg(unknownItems);
+    if (unknownItems > 0) text += i18n::text("install.groups.summaryUnknownSuffix").arg(unknownItems);
     return text;
 }
 
@@ -378,7 +380,7 @@ InstallGroups buildInstallGroups(const InstallGroupInput &input)
         mapped.insert(QStringLiteral("groupTitle"), groupTitle(kRuntimeKey));
         mapped.insert(QStringLiteral("item"), item.key);
         mapped.insert(QStringLiteral("itemName"), item.name);
-        result.categoryMap.insert(QStringLiteral("Java 运行时"), mapped);
+        result.categoryMap.insert(i18n::source("install.category.javaRuntime"), mapped);
     }
 
     // OptiFine：预览不包含 OptiFine 类别时按选择合成一个安装包条目。
@@ -405,7 +407,7 @@ InstallGroups buildInstallGroups(const InstallGroupInput &input)
         mapped.insert(QStringLiteral("groupTitle"), groupTitle(kAddonsKey));
         mapped.insert(QStringLiteral("item"), item.key);
         mapped.insert(QStringLiteral("itemName"), item.name);
-        result.categoryMap.insert(QStringLiteral("OptiFine 安装包"), mapped);
+        result.categoryMap.insert(i18n::source("install.category.optifinePackage"), mapped);
     }
 
     // 条目顺序固定为玩家阅读顺序；未知的附加项排在最后。
@@ -455,7 +457,7 @@ InstallGroups buildInstallGroups(const InstallGroupInput &input)
             InstallGroupItem entry;
             entry.key = item.key;
             entry.name = item.name;
-            entry.description = QStringLiteral("已存在且校验通过，可直接复用");
+            entry.description = i18n::text("install.group.reusableEntryDescription");
             entry.categories = item.categories;
             entry.count = item.reusable;
             entry.bytes = item.reusableBytes;

@@ -1111,8 +1111,8 @@ private slots:
         const auto pausedFile = downloads.pausedFiles().at(0).toMap();
         QCOMPARE(pausedFile.value("relativePath").toString(),
                  QString("libraries/a/b/1/b-1.jar"));
-        QVERIFY2(pausedFile.value("label").toString().contains("b-1.jar"),
-                 qPrintable(pausedFile.value("label").toString()));
+        // label 是依赖坐标（展示名称），relativePath 是落盘路径，两者分属不同字段。
+        QCOMPARE(pausedFile.value("label").toString(), QString("a:b:1"));
         const auto recoveryOptions = pausedFile.value("recoveryOptions").toStringList();
         QVERIFY(recoveryOptions.contains("other-source"));
         QVERIFY(recoveryOptions.contains("local-file"));

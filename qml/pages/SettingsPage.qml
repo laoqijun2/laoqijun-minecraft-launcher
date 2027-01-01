@@ -5,13 +5,13 @@ import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 
-// 设置页（工单 06）：外观、下载源、代理、下载档位与限速、窗口行为、关闭时确认、
+// 设置页（工单 06）：界面语言、外观、下载源、代理、下载档位与限速、窗口行为、关闭时确认、
 // Java 路径、低占用模式与重新运行首次运行引导。每项改动立即由 SettingsController
 // 写入各自的持久化文件；页面只绑定属性与调用 Q_INVOKABLE，不保存业务状态。
 Kirigami.ScrollablePage {
     id: root
     objectName: "page-settings"
-    title: "设置"
+    title: qsTrId("prefs.page.title")
 
     // 上下文属性 settings（SettingsController）；独立测试可注入假对象。
     property var ctrl: (typeof settings !== "undefined" ? settings : null)
@@ -32,6 +32,93 @@ Kirigami.ScrollablePage {
     function intOrZero(text) {
         var value = parseInt(String(text), 10)
         return isNaN(value) ? 0 : value
+    }
+
+    // 语言：优先使用注入的 i18n 上下文（即时切换、系统语言默认与内置 en_US）；
+    // 旧 QML 测试没有 i18n 上下文时安全回退到 settings 控制器与内置简中；
+    // 两者都缺失时仍保留内置简中默认项，不因上下文缺失抛错。
+    function i18nContext() {
+        return (typeof i18n !== "undefined" && i18n !== null) ? i18n : null
+    }
+
+    function languageCodes() {
+        var codes = []
+        var list = null
+        var ctx = root.i18nContext()
+        if (ctx && ctx.availableLanguages !== undefined && ctx.availableLanguages !== null)
+            list = ctx.availableLanguages
+        else if (root.ctrl && root.ctrl.availableLanguages !== undefined && root.ctrl.availableLanguages !== null)
+            list = root.ctrl.availableLanguages
+        if (list !== null) {
+            for (var i = 0; i < list.length; ++i) {
+                var code = String(list[i])
+                if (code !== "" && codes.indexOf(code) < 0)
+                    codes.push(code)
+            }
+        }
+        if (codes.indexOf("zh_CN") < 0)
+            codes.unshift("zh_CN")
+        return codes
+    }
+
+    function currentLanguage() {
+        if (root.ctrl && typeof root.ctrl.currentLanguage === "string" && root.ctrl.currentLanguage !== "")
+            return root.ctrl.currentLanguage
+        if (root.ctrl && typeof root.ctrl.selectedLanguage === "string" && root.ctrl.selectedLanguage !== "")
+            return root.ctrl.selectedLanguage
+        var ctx = root.i18nContext()
+        if (ctx && typeof ctx.currentLanguage === "string" && ctx.currentLanguage !== "")
+            return ctx.currentLanguage
+        return "zh_CN"
+    }
+
+    function languageLabel(code) {
+        var ctx = root.i18nContext()
+        if (ctx && typeof ctx.languageName === "function") {
+            // 读取当前语言，让显示名绑定在切换语言后重新求值。
+            if (typeof ctx.language === "string")
+                return ctx.languageName(code)
+        }
+        if (code === "zh_CN")
+            return qsTrId("prefs.language.name.zh_CN")
+        if (code === "en_US")
+            return qsTrId("prefs.language.name.en_US")
+        return String(code)
+    }
+
+    function languageDirectoryPath() {
+        var ctx = root.i18nContext()
+        if (ctx && typeof ctx.languageDirectory === "string" && ctx.languageDirectory !== "")
+            return ctx.languageDirectory
+        if (root.ctrl && typeof root.ctrl.languageDirectory === "string")
+            return root.ctrl.languageDirectory
+        return ""
+    }
+
+    function chooseLanguage(code) {
+        // 控制器在应用内会保存并热切换（并记录已保存反馈）；没有控制器时直接用 i18n 热切换。
+        if (root.ctrl && typeof root.ctrl.selectLanguage === "function") {
+            root.ctrl.selectLanguage(code)
+            return
+        }
+        var ctx = root.i18nContext()
+        if (ctx && typeof ctx.setLanguage === "function")
+            ctx.setLanguage(code)
+    }
+
+    function rescanLanguages() {
+        if (root.ctrl && typeof root.ctrl.rescanLanguages === "function") {
+            root.ctrl.rescanLanguages()
+            return
+        }
+        var ctx = root.i18nContext()
+        if (ctx && typeof ctx.rescanLanguages === "function")
+            ctx.rescanLanguages()
+    }
+
+    function openLanguageDirectory() {
+        if (root.ctrl && typeof root.ctrl.openLanguageDirectory === "function")
+            root.ctrl.openLanguageDirectory()
     }
 
     ColumnLayout {
@@ -64,14 +151,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "外观"
+                        text: qsTrId("prefs.appearance.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "appearanceSavedLabel"
                         visible: root.savedFor("appearance")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
@@ -79,26 +166,26 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "选择后立即生效并写入 setup.json；跟随系统时使用 KDE 桌面当前配色。"
+                    text: qsTrId("prefs.appearance.intro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.largeSpacing
                     QQC2.RadioButton {
                         objectName: "appearanceSystemRadio"
-                        text: "跟随系统"
+                        text: qsTrId("prefs.appearance.system")
                         checked: root.ctrl ? root.ctrl.appearance === "system" : false
                         onClicked: if (root.ctrl) root.ctrl.appearance = "system"
                     }
                     QQC2.RadioButton {
                         objectName: "appearanceDarkRadio"
-                        text: "深色"
+                        text: qsTrId("prefs.appearance.dark")
                         checked: root.ctrl ? root.ctrl.appearance === "dark" : false
                         onClicked: if (root.ctrl) root.ctrl.appearance = "dark"
                     }
                     QQC2.RadioButton {
                         objectName: "appearanceLightRadio"
-                        text: "浅色"
+                        text: qsTrId("prefs.appearance.light")
                         checked: root.ctrl ? root.ctrl.appearance === "light" : false
                         onClicked: if (root.ctrl) root.ctrl.appearance = "light"
                     }
@@ -110,9 +197,93 @@ Kirigami.ScrollablePage {
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
                     text: root.ctrl
-                          ? "当前 KDE 配色：" + root.ctrl.colorSchemeName
-                            + (root.ctrl.darkScheme ? "（深色）" : "（浅色）")
-                          : "当前 KDE 配色：未知"
+                          ? (root.ctrl.darkScheme
+                             ? qsTrId("prefs.appearance.kdeScheme.dark").arg(root.ctrl.colorSchemeName)
+                             : qsTrId("prefs.appearance.kdeScheme.light").arg(root.ctrl.colorSchemeName))
+                          : qsTrId("prefs.appearance.kdeScheme.unknown")
+                }
+            }
+        }
+
+        // ---- 语言 ----
+        Kirigami.AbstractCard {
+            objectName: "languageCard"
+            Layout.fillWidth: true
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Heading {
+                        level: 2
+                        text: qsTrId("prefs.language.title")
+                        color: Kirigami.Theme.textColor
+                    }
+                    Item { Layout.fillWidth: true }
+                    QQC2.Label {
+                        objectName: "languageSavedLabel"
+                        visible: root.savedFor("language")
+                        text: qsTrId("prefs.common.saved")
+                        color: Kirigami.Theme.positiveTextColor
+                    }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Kirigami.Theme.neutralTextColor
+                    text: qsTrId("prefs.language.intro")
+                }
+                QQC2.Label {
+                    objectName: "languageCurrentLabel"
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Kirigami.Theme.textColor
+                    text: qsTrId("prefs.language.current").arg(root.languageLabel(root.currentLanguage()))
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    Repeater {
+                        model: root.languageCodes()
+                        delegate: QQC2.RadioButton {
+                            required property var modelData
+                            objectName: "languageRadio-" + modelData
+                            text: root.languageLabel(modelData)
+                            checked: root.currentLanguage() === modelData
+                            enabled: root.ctrl !== null && typeof root.ctrl.selectLanguage === "function"
+                            onClicked: root.chooseLanguage(modelData)
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Button {
+                        objectName: "rescanLanguagesButton"
+                        text: qsTrId("prefs.language.rescan")
+                        enabled: root.ctrl !== null && typeof root.ctrl.rescanLanguages === "function"
+                        onClicked: root.rescanLanguages()
+                    }
+                    QQC2.Button {
+                        objectName: "openLanguageDirectoryButton"
+                        text: qsTrId("prefs.language.open")
+                        enabled: root.ctrl !== null && typeof root.ctrl.openLanguageDirectory === "function"
+                        onClicked: root.openLanguageDirectory()
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                QQC2.Label {
+                    objectName: "languageDirectoryLabel"
+                    visible: root.ctrl !== null && root.languageDirectoryPath() !== ""
+                    Layout.fillWidth: true
+                    wrapMode: Text.WrapAnywhere
+                    color: Kirigami.Theme.textColor
+                    text: qsTrId("prefs.language.directory").arg(root.languageDirectoryPath())
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Kirigami.Theme.neutralTextColor
+                    text: qsTrId("prefs.language.hint")
                 }
             }
         }
@@ -127,14 +298,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "下载源"
+                        text: qsTrId("prefs.source.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "sourceSavedLabel"
                         visible: root.savedFor("source")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
@@ -142,26 +313,26 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "下载源选择写入 source.json，并立即用于版本下载、游戏文件与模组前置库查询。"
+                    text: qsTrId("prefs.source.intro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.largeSpacing
                     QQC2.RadioButton {
                         objectName: "sourceAutoRadio"
-                        text: "自动"
+                        text: qsTrId("prefs.source.mode.auto")
                         checked: root.ctrl ? root.ctrl.downloadSourceMode === 0 : false
                         onClicked: if (root.ctrl) root.ctrl.downloadSourceMode = 0
                     }
                     QQC2.RadioButton {
                         objectName: "sourceOfficialRadio"
-                        text: "仅官方源"
+                        text: qsTrId("prefs.source.mode.official")
                         checked: root.ctrl ? root.ctrl.downloadSourceMode === 1 : false
                         onClicked: if (root.ctrl) root.ctrl.downloadSourceMode = 1
                     }
                     QQC2.RadioButton {
                         objectName: "sourceBmclRadio"
-                        text: "仅 BMCLAPI"
+                        text: qsTrId("prefs.source.mode.bmcl")
                         checked: root.ctrl ? root.ctrl.downloadSourceMode === 2 : false
                         onClicked: if (root.ctrl) root.ctrl.downloadSourceMode = 2
                     }
@@ -172,14 +343,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: root.ctrl ? "当前：" + root.ctrl.sourceModeName : ""
+                    text: root.ctrl ? qsTrId("prefs.source.current").arg(root.ctrl.sourceModeName) : ""
                 }
                 QQC2.Label {
                     objectName: "sourcePreferredLabel"
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: root.ctrl ? "当前首选来源：" + root.ctrl.sourcePreferredName : ""
+                    text: root.ctrl ? qsTrId("prefs.source.preferred").arg(root.ctrl.sourcePreferredName) : ""
                 }
                 QQC2.Label {
                     objectName: "sourceDescriptionLabel"
@@ -201,14 +372,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "代理"
+                        text: qsTrId("prefs.proxy.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "proxySavedLabel"
                         visible: root.savedFor("proxy")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
@@ -216,33 +387,32 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "选择「跟随系统」时读取 KDE 系统代理；也可以直连或指定 HTTP / SOCKS5 代理。"
-                          + "密码只保存在本机 proxy.json，不回显、不写入日志或诊断；留空表示保持已保存的密码。"
+                    text: qsTrId("prefs.proxy.intro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.largeSpacing
                     QQC2.RadioButton {
                         objectName: "proxySystemRadio"
-                        text: "跟随系统"
+                        text: qsTrId("prefs.proxy.mode.system")
                         checked: root.ctrl ? root.ctrl.proxyMode === 0 : false
                         onClicked: if (root.ctrl) root.ctrl.proxyMode = 0
                     }
                     QQC2.RadioButton {
                         objectName: "proxyDirectRadio"
-                        text: "直连"
+                        text: qsTrId("prefs.proxy.mode.direct")
                         checked: root.ctrl ? root.ctrl.proxyMode === 1 : false
                         onClicked: if (root.ctrl) root.ctrl.proxyMode = 1
                     }
                     QQC2.RadioButton {
                         objectName: "proxyHttpRadio"
-                        text: "HTTP 代理"
+                        text: qsTrId("prefs.proxy.mode.http")
                         checked: root.ctrl ? root.ctrl.proxyMode === 2 : false
                         onClicked: if (root.ctrl) root.ctrl.proxyMode = 2
                     }
                     QQC2.RadioButton {
                         objectName: "proxySocksRadio"
-                        text: "SOCKS5 代理"
+                        text: qsTrId("prefs.proxy.mode.socks5")
                         checked: root.ctrl ? root.ctrl.proxyMode === 3 : false
                         onClicked: if (root.ctrl) root.ctrl.proxyMode = 3
                     }
@@ -253,7 +423,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: root.ctrl ? "当前：" + root.ctrl.proxyDescription : ""
+                    text: root.ctrl ? qsTrId("prefs.proxy.current").arg(root.ctrl.proxyDescription) : ""
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -262,18 +432,18 @@ Kirigami.ScrollablePage {
                     rowSpacing: Kirigami.Units.smallSpacing
 
                     QQC2.Label {
-                        text: "主机"
+                        text: qsTrId("prefs.proxy.host")
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.TextField {
                         id: proxyHostField
                         objectName: "proxyHostField"
                         Layout.fillWidth: true
-                        placeholderText: "例如 127.0.0.1"
+                        placeholderText: qsTrId("prefs.proxy.host.placeholder")
                         text: root.ctrl ? root.ctrl.proxyHost : ""
                     }
                     QQC2.Label {
-                        text: "端口"
+                        text: qsTrId("prefs.proxy.port")
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.TextField {
@@ -286,18 +456,18 @@ Kirigami.ScrollablePage {
                         text: root.ctrl && root.ctrl.proxyPort > 0 ? String(root.ctrl.proxyPort) : ""
                     }
                     QQC2.Label {
-                        text: "用户名"
+                        text: qsTrId("prefs.proxy.user")
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.TextField {
                         id: proxyUserField
                         objectName: "proxyUserField"
                         Layout.fillWidth: true
-                        placeholderText: "可选（需要认证时填写）"
+                        placeholderText: qsTrId("prefs.proxy.credential.placeholder")
                         text: root.ctrl ? root.ctrl.proxyUser : ""
                     }
                     QQC2.Label {
-                        text: "密码"
+                        text: qsTrId("prefs.proxy.secret")
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.TextField {
@@ -306,7 +476,8 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         echoMode: TextInput.Password
                         placeholderText: root.ctrl && root.ctrl.hasSavedProxyCredentials
-                                         ? "已保存密码（留空保持不变）" : "可选（需要认证时填写）"
+                                         ? qsTrId("prefs.proxy.secret.placeholder.saved")
+                                         : qsTrId("prefs.proxy.credential.placeholder")
                         text: ""
                     }
                 }
@@ -317,12 +488,12 @@ Kirigami.ScrollablePage {
                         id: clearPasswordCheck
                         objectName: "clearProxyPasswordCheck"
                         visible: root.ctrl !== null && root.ctrl.hasSavedProxyCredentials
-                        text: "清除已保存的密码"
+                        text: qsTrId("prefs.proxy.clearPassword")
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Button {
                         objectName: "saveProxyButton"
-                        text: "保存代理设置"
+                        text: qsTrId("prefs.proxy.save")
                         highlighted: true
                         enabled: root.ctrl !== null
                         onClicked: {
@@ -342,7 +513,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "HTTP / SOCKS5 代理需要填写主机与 1–65535 的端口；切换模式会立即保存，地址与认证在点击「保存代理设置」后生效。"
+                    text: qsTrId("prefs.proxy.hint")
                 }
             }
         }
@@ -357,14 +528,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "下载档位与限速"
+                        text: qsTrId("prefs.download.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "downloadSavedLabel"
                         visible: root.savedFor("download")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
@@ -372,26 +543,26 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "档位与限速保存在 download.json，在下次安装/下载时生效；默认平衡档、不限速。"
+                    text: qsTrId("prefs.download.intro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.largeSpacing
                     QQC2.RadioButton {
                         objectName: "profileBalancedRadio"
-                        text: "平衡"
+                        text: qsTrId("prefs.download.profile.balanced")
                         checked: root.ctrl ? root.ctrl.downloadProfile === "balanced" : false
                         onClicked: if (root.ctrl) root.ctrl.downloadProfile = "balanced"
                     }
                     QQC2.RadioButton {
                         objectName: "profileLowFootprintRadio"
-                        text: "低占用"
+                        text: qsTrId("prefs.download.profile.lowFootprint")
                         checked: root.ctrl ? root.ctrl.downloadProfile === "low-footprint" : false
                         onClicked: if (root.ctrl) root.ctrl.downloadProfile = "low-footprint"
                     }
                     QQC2.RadioButton {
                         objectName: "profileFastRadio"
-                        text: "高速"
+                        text: qsTrId("prefs.download.profile.fast")
                         checked: root.ctrl ? root.ctrl.downloadProfile === "fast" : false
                         onClicked: if (root.ctrl) root.ctrl.downloadProfile = "fast"
                     }
@@ -402,38 +573,38 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: root.ctrl ? "当前档位：" + root.ctrl.downloadProfileName : ""
+                    text: root.ctrl ? qsTrId("prefs.download.profile.current").arg(root.ctrl.downloadProfileName) : ""
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "平衡：文件 10 路并发、分块 4 路（默认）；低占用：文件 4 路并发、分块 2 路；高速：文件 16 路并发、分块 8 路。"
+                    text: qsTrId("prefs.download.profileDetails")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Label {
-                        text: "限速"
+                        text: qsTrId("prefs.download.rateLimit")
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.TextField {
                         id: rateLimitField
                         objectName: "rateLimitField"
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 8
-                        placeholderText: "0 = 不限速"
+                        placeholderText: qsTrId("prefs.download.rateLimit.placeholder")
                         inputMethodHints: Qt.ImhDigitsOnly
                         validator: IntValidator { bottom: 0; top: 1048576 }
                         text: root.ctrl ? String(root.ctrl.rateLimitKBps) : "0"
                     }
                     QQC2.Label {
-                        text: "KB/s（0 表示不限速；按单连接限速）"
+                        text: qsTrId("prefs.download.rateLimit.unit")
                         color: Kirigami.Theme.neutralTextColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Button {
                         objectName: "saveRateLimitButton"
-                        text: "保存限速"
+                        text: qsTrId("prefs.download.rateLimit.save")
                         enabled: root.ctrl !== null
                         onClicked: {
                             if (root.ctrl) root.ctrl.rateLimitKBps = root.intOrZero(rateLimitField.text)
@@ -453,14 +624,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "窗口行为与关闭确认"
+                        text: qsTrId("prefs.window.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "windowSavedLabel"
                         visible: root.savedFor("window")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
@@ -468,26 +639,26 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "窗口行为保存在 window.json：启动成功且游戏开始运行后才生效；启动失败时窗口保持可用。"
+                    text: qsTrId("prefs.window.intro")
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.RadioButton {
                         objectName: "windowKeepRadio"
-                        text: "保持原样（默认）"
+                        text: qsTrId("prefs.window.preference.keepDefault")
                         checked: root.ctrl ? root.ctrl.windowPreference === 0 : false
                         onClicked: if (root.ctrl) root.ctrl.windowPreference = 0
                     }
                     QQC2.RadioButton {
                         objectName: "windowHideRadio"
-                        text: "隐藏后恢复"
+                        text: qsTrId("prefs.window.preference.hide")
                         checked: root.ctrl ? root.ctrl.windowPreference === 1 : false
                         onClicked: if (root.ctrl) root.ctrl.windowPreference = 1
                     }
                     QQC2.RadioButton {
                         objectName: "windowQuitRadio"
-                        text: "完全退出"
+                        text: qsTrId("prefs.window.preference.quit")
                         checked: root.ctrl ? root.ctrl.windowPreference === 2 : false
                         onClicked: if (root.ctrl) root.ctrl.windowPreference = 2
                     }
@@ -497,14 +668,13 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: root.ctrl ? "当前：" + root.ctrl.windowPreferenceName : ""
+                    text: root.ctrl ? qsTrId("prefs.window.current").arg(root.ctrl.windowPreferenceName) : ""
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "保持原样：游戏运行期间启动器窗口保持显示；隐藏后恢复：游戏开始运行后隐藏窗口，游戏结束或崩溃后恢复；"
-                          + "完全退出：游戏开始运行后启动器退出，游戏继续运行（不结束游戏进程）。"
+                    text: qsTrId("prefs.window.preferenceDetails")
                 }
                 Rectangle {
                     Layout.fillWidth: true
@@ -517,7 +687,7 @@ Kirigami.ScrollablePage {
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.CheckBox {
                         objectName: "confirmOnCloseCheck"
-                        text: "关闭时先弹出确认"
+                        text: qsTrId("prefs.window.confirmOnClose")
                         checked: root.ctrl ? root.ctrl.confirmOnClose : true
                         onClicked: if (root.ctrl) root.ctrl.confirmOnClose = checked
                     }
@@ -525,7 +695,7 @@ Kirigami.ScrollablePage {
                     QQC2.Label {
                         objectName: "confirmSavedLabel"
                         visible: root.savedFor("confirm")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
@@ -533,7 +703,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "每次点关闭都弹确认（默认开启）；有在途下载、登录或启动准备时，确认退出会取消它们并保留可续传的断点。"
+                    text: qsTrId("prefs.window.confirmIntro")
                 }
             }
         }
@@ -548,14 +718,14 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "Java 路径"
+                        text: qsTrId("prefs.java.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "javaSavedLabel"
                         visible: root.savedFor("java")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
@@ -563,7 +733,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "保存到 setup.json；从下次启动或重新检查起生效（不会改动正在运行的游戏），留空时自动检测系统 Java。"
+                    text: qsTrId("prefs.java.intro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -572,18 +742,18 @@ Kirigami.ScrollablePage {
                         id: javaPathField
                         objectName: "javaPathField"
                         Layout.fillWidth: true
-                        placeholderText: "留空则自动检测系统 Java"
+                        placeholderText: qsTrId("prefs.java.path.placeholder")
                         text: root.ctrl ? root.ctrl.javaPath : ""
                         onAccepted: if (root.ctrl) root.ctrl.saveJavaPath(text)
                     }
                     QQC2.Button {
                         objectName: "chooseJavaButton"
-                        text: "选择文件…"
+                        text: qsTrId("prefs.java.chooseFile")
                         onClicked: javaFileDialog.open()
                     }
                     QQC2.Button {
                         objectName: "saveJavaButton"
-                        text: "保存 Java 路径"
+                        text: qsTrId("prefs.java.save")
                         highlighted: true
                         enabled: root.ctrl !== null
                         onClicked: if (root.ctrl) root.ctrl.saveJavaPath(javaPathField.text)
@@ -594,13 +764,13 @@ Kirigami.ScrollablePage {
                     spacing: Kirigami.Units.largeSpacing
                     QQC2.CheckBox {
                         objectName: "autoDetectJavaCheck"
-                        text: "自动检测 Java"
+                        text: qsTrId("prefs.java.autoDetect")
                         checked: root.ctrl ? root.ctrl.autoDetectJava : true
                         onClicked: if (root.ctrl) root.ctrl.autoDetectJava = checked
                     }
                     QQC2.CheckBox {
                         objectName: "autoDownloadJavaCheck"
-                        text: "自动下载 Java 运行时"
+                        text: qsTrId("prefs.java.autoDownload")
                         checked: root.ctrl ? root.ctrl.autoDownloadJava : true
                         onClicked: if (root.ctrl) root.ctrl.autoDownloadJava = checked
                     }
@@ -619,20 +789,20 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "低占用模式"
+                        text: qsTrId("prefs.render.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "renderSavedLabel"
                         visible: root.savedFor("render")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
                 QQC2.CheckBox {
                     objectName: "lowFootprintCheck"
-                    text: "低占用模式（软件渲染）"
+                    text: qsTrId("prefs.render.checkbox")
                     checked: root.ctrl ? root.ctrl.lowFootprintRender : true
                     onClicked: if (root.ctrl) root.ctrl.lowFootprintRender = checked
                 }
@@ -643,15 +813,15 @@ Kirigami.ScrollablePage {
                     color: Kirigami.Theme.textColor
                     text: root.ctrl
                           ? (root.ctrl.lowFootprintRender
-                             ? "当前状态：已开启（默认，软件渲染，重启后生效）"
-                             : "当前状态：已关闭（硬件渲染，重启后生效）")
+                             ? qsTrId("prefs.render.state.on")
+                             : qsTrId("prefs.render.state.off"))
                           : ""
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "默认使用软件渲染以减少内存占用。如果滚动不够流畅，可以关闭此项使用硬件渲染。更改后请重启启动器。"
+                    text: qsTrId("prefs.render.intro")
                 }
             }
         }
@@ -666,26 +836,26 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     Kirigami.Heading {
                         level: 2
-                        text: "启动前检查"
+                        text: qsTrId("prefs.checks.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "checksSavedLabel"
                         visible: root.savedFor("checks")
-                        text: "已保存"
+                        text: qsTrId("prefs.common.saved")
                         color: Kirigami.Theme.positiveTextColor
                     }
                 }
                 QQC2.CheckBox {
                     objectName: "verifyGameCheck"
-                    text: "验证游戏文件完整性（有校验信息时校验）"
+                    text: qsTrId("prefs.checks.verifyGame")
                     checked: root.ctrl ? root.ctrl.verifyGame : true
                     onClicked: if (root.ctrl) root.ctrl.verifyGame = checked
                 }
                 QQC2.CheckBox {
                     objectName: "verifyJavaCheck"
-                    text: "验证 Java 版本兼容性"
+                    text: qsTrId("prefs.checks.verifyJava")
                     checked: root.ctrl ? root.ctrl.verifyJava : true
                     onClicked: if (root.ctrl) root.ctrl.verifyJava = checked
                 }
@@ -693,11 +863,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "两项默认开启，切换后立即生效（写入 checks.json）。关闭后对应验证会被真实跳过，"
-                          + "但仍保留最低启动条件：版本描述完整、文件存在可读、路径安全与 Java 可执行/架构核对。"
-                          + "每个实例的「使用全局设置」是自己的总开关：跟随这里或使用实例记住的本地选择，"
-                          + "切换时本地值保留。"
-                          + "自动检测/自动下载 Java 是独立设置，不受这里影响。"
+                    text: qsTrId("prefs.checks.intro")
                 }
             }
         }
@@ -710,18 +876,18 @@ Kirigami.ScrollablePage {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
                     level: 2
-                    text: "首次运行引导"
+                    text: qsTrId("prefs.onboarding.title")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "重新打开首次运行向导（Java → 外观 → 下载源与代理 → 微软登录 → 完成）；已有设置、实例与账号不会被删除。"
+                    text: qsTrId("prefs.onboarding.intro")
                 }
                 QQC2.Button {
                     objectName: "reopenOnboardingButton"
-                    text: "重新运行首次运行引导"
+                    text: qsTrId("prefs.onboarding.reopen")
                     enabled: root.ctrl !== null
                     onClicked: if (root.ctrl) root.ctrl.reopenOnboarding()
                 }
@@ -736,20 +902,20 @@ Kirigami.ScrollablePage {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
                     level: 2
-                    text: "关于"
+                    text: qsTrId("prefs.about.title")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.textColor
-                    text: "laoqijun-minecraft-launcher · 本地 Minecraft Java 版启动器（QML / Kirigami 界面）"
+                    text: qsTrId("prefs.about.product")
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "设置保存在应用数据目录；离线账号、凭据、下载源、代理、窗口行为与下载档位各自独立保存，互不覆盖。"
+                    text: qsTrId("prefs.about.storage")
                 }
             }
         }
@@ -758,9 +924,11 @@ Kirigami.ScrollablePage {
     FileDialog {
         id: javaFileDialog
         objectName: "javaFileDialog"
-        title: "选择 Java 可执行文件"
+        title: qsTrId("prefs.java.dialog.title")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Java 可执行文件 (java java.exe)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("prefs.java.dialog.javaFilter"), qsTrId("prefs.java.dialog.allFiles")]
         onAccepted: {
             javaPathField.text = root.localPath(selectedFile)
         }

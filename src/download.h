@@ -1,5 +1,7 @@
 #pragma once
 
+#include "i18n.h"
+
 #include <QByteArray>
 #include <QHash>
 #include <QString>
@@ -17,6 +19,11 @@ enum class DownloadSource { Official, BmclApi };
 QString downloadSourceName(DownloadSource source);
 QString downloadSourceKey(DownloadSource source);
 bool parseDownloadSource(const QString &value, DownloadSource *source);
+
+// 安装类别的显示名：机器值为跨模块使用的内置简中原值（含动态生成的 Forge/NeoForge
+// 安装器与 OptiFine 模组类别）；展示时按当前界面语言映射，未登记的外部名称原样返回。
+// 机器值本身不随界面语言变化，分组/来源判断始终按机器值进行。
+QString installCategoryDisplayName(const QString &category);
 
 // 协作式取消令牌：下载、安装与元数据取数共用的取消接缝。置位后各层尽快中止在途
 // 请求，保留已验证文件与 .part/.part.meta 断点，再次安装可续传。
@@ -165,8 +172,14 @@ struct DownloadMetadata {
     QString category;
     DownloadSource preferred = DownloadSource::Official;  // 锁定/首选来源
     QString attemptedUrl;
+    // error/recovery 为当前语言的可展示文本；errorMessage/recoveryMessages 保存稳定键与
+    // 原始参数，供已保存的状态在语言切换后重译。cancelled 是取消的机器状态，
+    // 错误分类与取消流程只看它（及取消令牌/结构化失败类型），不依赖译文。
     QString error;
     QStringList recovery;  // 可直接展示的恢复动作
+    bool cancelled = false;
+    i18n::Message errorMessage;
+    QVector<i18n::Message> recoveryMessages;
 };
 DownloadMetadata downloadMetadata(const QUrl &official, const QString &category,
                                   const DownloadSourcePolicy &policy,
@@ -379,6 +392,10 @@ struct DownloadFileOutcome {
     // 暂停项的恢复选择：按当前状态实际可用，不包含无法验证或未授权的动作。
     QVector<DownloadRecovery> recoveryOptions;
     QString recoveryHint;  // 可直接展示给玩家的恢复说明
+    // 稳定键消息：failure/recoveryHint 在创建时按当时语言渲染；已保存的结果在语言切换后
+    // 用这两个消息重译，外部错误用 Message::raw 原样直通。
+    i18n::Message failureMessage;
+    i18n::Message recoveryHintMessage;
 };
 
 // 实际来源摘要：例如「官方源 7 个，BMCLAPI 1 个，复用 2 个，1 个文件已换源」。

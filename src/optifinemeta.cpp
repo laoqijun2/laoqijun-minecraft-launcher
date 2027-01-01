@@ -7,6 +7,8 @@
 #include <QSaveFile>
 #include <QVersionNumber>
 
+#include "i18n.h"
+
 #include "versionmeta.h"
 
 namespace {
@@ -153,8 +155,8 @@ bool parseOptiFineDownloadsHtml(const QByteArray &html, const QString &gameVersi
     };
     if (catalog) *catalog = OptiFineCatalog{};
     const auto mc = gameVersion.trimmed();
-    if (!safeToken(mc)) return fail(QStringLiteral("游戏版本标识无效：%1").arg(gameVersion));
-    if (html.isEmpty()) return fail(QStringLiteral("OptiFine 官方下载页内容为空"));
+    if (!safeToken(mc)) return fail(i18n::text("opti.common.invalid_game_version").arg(gameVersion));
+    if (html.isEmpty()) return fail(i18n::text("opti.meta.error.empty_downloads_page"));
 
     OptiFineCatalog result;
     result.gameVersion = mc;
@@ -215,13 +217,12 @@ bool parseOptiFineDownloadsHtml(const QByteArray &html, const QString &gameVersi
     }
 
     if (result.builds.isEmpty()) {
-        return fail(QStringLiteral("OptiFine 官方下载列表中没有适用于 Minecraft %1 的发行版；"
-                                   "请确认该游戏版本是否有 OptiFine")
+        return fail(i18n::text("opti.meta.error.no_builds_for_game")
                         .arg(mc));
     }
     result.loaded = true;
     if (!result.recommended()) {
-        result.notes << QStringLiteral("Minecraft %1 目前只列出预览版 OptiFine，没有稳定发行版。")
+        result.notes << i18n::text("opti.meta.note.preview_only")
                             .arg(mc);
     }
     if (catalog) *catalog = result;
@@ -239,8 +240,8 @@ bool loadOptiFineCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     };
     if (catalog) *catalog = OptiFineCatalog{};
     const auto mc = gameVersion.trimmed();
-    if (!safeToken(mc)) return fail(QStringLiteral("没有指定有效的游戏版本，无法查找 OptiFine"));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现，无法读取 OptiFine 官方下载列表"));
+    if (!safeToken(mc)) return fail(i18n::text("opti.meta.error.no_game_version"));
+    if (!fetch) return fail(i18n::text("opti.meta.error.fetch_not_configured"));
 
     const auto cacheFile = cacheDirectory.isEmpty()
         ? QString()
@@ -251,7 +252,7 @@ bool loadOptiFineCatalog(const QString &gameVersion, const CatalogFetch &fetch,
     bool fetched = false;
     if (fetch(optiFineDownloadsUrl(), &body, &fetchError)) {
         if (body.size() > kMaxDownloadsPageBytes) {
-            fetchError = QStringLiteral("下载页响应过大");
+            fetchError = i18n::text("opti.meta.error.response_too_large");
         } else {
             fetched = true;
         }
@@ -268,14 +269,13 @@ bool loadOptiFineCatalog(const QString &gameVersion, const CatalogFetch &fetch,
                 QString cacheError;
                 if (parseOptiFineDownloadsHtml(cachedBody, mc, &fromCache, &cacheError)) {
                     fromCache.fromCache = true;
-                    fromCache.notes << QStringLiteral(
-                        "官方下载页内容无法识别，使用上次缓存的 OptiFine 下载列表。");
+                    fromCache.notes << i18n::text("opti.meta.note.unrecognized_page_using_cache");
                     if (catalog) *catalog = fromCache;
                     if (error) error->clear();
                     return true;
                 }
             }
-            return fail(QStringLiteral("无法解析 OptiFine 官方下载列表：%1").arg(parseError));
+            return fail(i18n::text("opti.meta.error.parse_failed").arg(parseError));
         }
         writeCachedPage(cacheFile, body);
         if (catalog) *catalog = parsed;
@@ -289,14 +289,14 @@ bool loadOptiFineCatalog(const QString &gameVersion, const CatalogFetch &fetch,
         QString parseError;
         if (parseOptiFineDownloadsHtml(cachedBody, mc, &parsed, &parseError)) {
             parsed.fromCache = true;
-            parsed.notes << QStringLiteral("网络不可用，使用上次缓存的 OptiFine 下载列表。");
+            parsed.notes << i18n::text("opti.meta.note.network_unavailable_using_cache");
             if (catalog) *catalog = parsed;
             if (error) error->clear();
             return true;
         }
     }
-    return fail(QStringLiteral("无法获取 OptiFine 官方下载列表：%1")
-                    .arg(fetchError.isEmpty() ? QStringLiteral("请求失败") : fetchError));
+    return fail(i18n::text("opti.meta.error.fetch_failed")
+                    .arg(fetchError.isEmpty() ? i18n::text("opti.meta.error.request_failed") : fetchError));
 }
 
 int optiFineJavaMajorHint(const QString &gameVersion)

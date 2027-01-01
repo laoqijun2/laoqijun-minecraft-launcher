@@ -1,4 +1,5 @@
 #include "packcontroller.h"
+#include "i18n.h"
 
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -30,12 +31,17 @@ QVariantList rows(const QList<packs::Selection> &items)
     for (const auto &entry : items) {
         const auto &f = entry.file;
         const auto title = !f.title.isEmpty() ? f.title : !f.path.isEmpty() ? f.path
-            : QStringLiteral("%1 · %2 / %3").arg(f.platform, f.projectId, f.versionId);
-        result.append(QVariantMap{{"index", int(result.size())}, {"path", f.path}, {"title", title},
+            : i18n::text("packio.controller.entry.title.format").arg(f.platform, f.projectId, f.versionId);
+        QVariantMap row{{"index", int(result.size())}, {"path", f.path}, {"title", title},
             {"platform", f.platform}, {"projectId", f.projectId}, {"versionId", f.versionId},
             {"required", f.required}, {"selected", entry.selected}, {"local", !f.source.isEmpty()},
             {"isMod", entry.isMod}, {"missing", !entry.error.isEmpty()}, {"error", entry.error},
-            {"replacement", entry.replacement}, {"size", f.size}});
+            {"replacement", entry.replacement}, {"size", f.size},
+            // 导出树字段（导入预览按缺省值保持扁平兼容）：精确相对路径、层级、目录、半选、模式、补丁行。
+            {"depth", entry.depth}, {"isDir", entry.isDir}, {"partial", entry.partial},
+            {"mode", entry.mode}, {"isPatch", entry.isPatch}, {"componentKind", f.componentKind},
+            {"sha256", f.sha256}};
+        result.append(row);
     }
     return result;
 }
@@ -66,13 +72,47 @@ QVariantList PackController::exportItems() const { return rows(output.entries); 
 QVariantMap PackController::exportInfo() const
 {
     auto info = describe(output.manifest);
-    if (!info.isEmpty()) info.insert("instanceId", exportId);
+    if (!info.isEmpty()) {
+        info.insert("instanceId", exportId);
+        // 组件方案的只读副本（game.txt 的 components= 单行 JSON），供界面展示已有组件。
+        info.insert("componentPlan", output.manifest.componentPlan);
+    }
     return info;
 }
 
-bool PackController::fail(const QString &reason)
+QVariantMap PackController::snapshot(const i18n::Message &value, qint64 token) const
 {
-    failure = reason;
+    if (token == 0 || value.isEmpty()) return {};
+    return {{QStringLiteral("token"), token}, {QStringLiteral("text"), value.render()}};
+}
+
+qint64 PackController::retainMessage(const i18n::Message &value)
+{
+    if (value.isEmpty()) return 0;
+    const qint64 next = nextMessageToken++;
+    retainedMessages.insert(next, value);
+    while (retainedMessages.size() > 128) retainedMessages.erase(retainedMessages.begin());
+    return next;
+}
+
+void PackController::setState(i18n::Message &slot, qint64 &token, const i18n::Message &value)
+{
+    slot = value;
+    token = retainMessage(value);
+}
+
+QVariantMap PackController::statusMessage() const { return snapshot(message, messageToken); }
+QVariantMap PackController::errorMessage() const { return snapshot(failure, failureToken); }
+
+QString PackController::messageText(qint64 token) const
+{
+    const auto found = retainedMessages.constFind(token);
+    return found == retainedMessages.constEnd() ? QString() : found->render();
+}
+
+bool PackController::fail(const i18n::Message &error)
+{
+    setState(failure, failureToken, error);
     emit errorChanged();
     return false;
 }
@@ -81,34 +121,34 @@ bool PackController::canWrite()
 {
     if (working) return false;
     const QString problem = guard ? guard() : QString();
-    return problem.isEmpty() || fail(problem);
+    return problem.isEmpty() || fail(i18n::Message::raw(problem));
 }
 
-void PackController::started(const QString &label)
+void PackController::started(const i18n::Message &label)
 {
     working = true;
     fraction = -1;
-    message = label;
-    failure.clear();
+    setState(message, messageToken, label);
+    setState(failure, failureToken, i18n::Message());
     emit busyChanged();
     emit errorChanged();
     emit progressChanged();
 }
 
-void PackController::finished(const QString &status, const QString &error)
+void PackController::finished(const i18n::Message &status, const i18n::Message &error)
 {
     token.reset();
     working = false;
     creating = false;
-    message = status;
-    failure = error;
+    setState(message, messageToken, status);
+    setState(failure, failureToken, error);
     fraction = error.isEmpty() ? 1 : -1;
     emit errorChanged();
     emit progressChanged();
     emit busyChanged();
 }
 
-void PackController::run(const QString &label, Work work, Done done)
+void PackController::run(const i18n::Message &label, Work work, Done done)
 {
     packs::Context ctx;
     ctx.cancel = token = std::make_shared<DownloadCancel>();
@@ -120,7 +160,7 @@ void PackController::run(const QString &label, Work work, Done done)
         QMetaObject::invokeMethod(this, [this, current, text, n, total] {
             if (current != token || current->isCancelled()) return;
             fraction = total > 0 ? qBound(0., double(n) / double(total), 1.) : -1;
-            message = text;
+            setState(message, messageToken, i18n::Message::raw(text));
             emit progressChanged();
         }, Qt::QueuedConnection);
     };
@@ -130,7 +170,8 @@ void PackController::run(const QString &label, Work work, Done done)
         auto result = watcher->result();
         watcher->deleteLater();
         if (token->isCancelled()) {
-            finished(QStringLiteral("任务已取消"), QStringLiteral("已取消，原始文件未改变。"));
+            finished(i18n::message("packio.controller.cancel.title"),
+                     i18n::message("packio.controller.cancel.detail"));
             return;
         }
         done(result);
@@ -164,7 +205,7 @@ void PackController::cancel()
 {
     if (!working) return;
     if (token) token->cancel();
-    message = QStringLiteral("正在取消…");
+    setState(message, messageToken, i18n::message("packio.controller.cancelling"));
     emit progressChanged();
     if (creating && cancelCreate) cancelCreate();
 }
@@ -174,8 +215,8 @@ void PackController::reset()
     if (working) return;
     source = {};
     emit previewChanged();
-    message.clear();
-    failure.clear();
+    setState(message, messageToken, i18n::Message());
+    setState(failure, failureToken, i18n::Message());
     fraction = -1;
     emit progressChanged();
     emit errorChanged();
@@ -192,20 +233,22 @@ void PackController::setCreator(std::function<bool()> start, std::function<void(
 bool PackController::createInstance(const QString &name, const QString &group, const QString &icon)
 {
     if (!canWrite()) return false;
-    if (name.trimmed().isEmpty() || name.trimmed().size() > 48) return fail(QStringLiteral("请输入 1 至 48 个字符的实例名。"));
+    if (name.trimmed().isEmpty() || name.trimmed().size() > 48)
+        return fail(i18n::message("packio.controller.instance.nameInvalid"));
     pending = {};
     pending.name = name.trimmed();
     pending.group = group.trimmed();
     pending.icon = icon.trimmed();
     creating = true;
-    started(QStringLiteral("正在安装所选版本…"));
+    started(i18n::message("packio.controller.install.starting"));
     if (create && create()) return true;
     if (working) {
         // 安装未能开始（版本/加载器尚未就绪，或目录暂时不可用）：转达下载控制器的具体原因，
         // 不把它替换成笼统提示，玩家才知道该选版本、等预览还是切换目录。
         QString reason = createError ? createError().trimmed() : QString();
-        if (reason.isEmpty()) reason = QStringLiteral("请确认所选版本和加载器已可安装。");
-        finished({}, reason);
+        finished({}, reason.isEmpty()
+                     ? i18n::message("packio.controller.install.notAvailable")
+                     : i18n::Message::raw(reason));
     }
     return false;
 }
@@ -215,11 +258,13 @@ void PackController::finishCreation(const InstallResult &result, const QString &
     if (!creating) return;
     // 取消与在途任务保持同一口径：不创建实例、不报成安装失败，原始文件保留断点。
     if (result.cancelled) {
-        finished(QStringLiteral("任务已取消"), QStringLiteral("已取消，原始文件未改变。"));
+        finished(i18n::message("packio.controller.cancel.title"),
+                 i18n::message("packio.controller.cancel.detail"));
         return;
     }
     if (!result.ok || !error.isEmpty()) {
-        finished({}, error.isEmpty() ? QStringLiteral("本次安装未完成。") : error);
+        finished({}, error.isEmpty() ? i18n::message("packio.controller.install.incomplete")
+                                     : i18n::Message::raw(error));
         return;
     }
     pending.versionDirectory = result.versionDirectory;
@@ -237,11 +282,14 @@ void PackController::finishCreation(const InstallResult &result, const QString &
                                 "mods/" + placement.fileName, {}, &reason)) {
             store.remove(item.id);
             if (!previous.isEmpty()) store.select(previous);
-            if (reason.isEmpty()) reason = QStringLiteral("无法安装组合模组。");
+            if (reason.isEmpty()) reason = i18n::text("packio.controller.install.modPlacementFailed");
             item = {};
         }
     }
-    finished(item.isValid() ? QStringLiteral("已创建 %1").arg(item.name) : QString(), reason);
+    finished(item.isValid()
+                 ? i18n::message("packio.controller.install.created", {item.name})
+                 : i18n::Message(),
+             reason.isEmpty() ? i18n::Message() : i18n::Message::raw(reason));
     if (item.isValid()) emit created(item.id);
 }
 
@@ -249,15 +297,17 @@ bool PackController::inspectSource(const QString &input)
 {
     if (working) return false;
     reset();
-    if (input.trimmed().isEmpty()) return fail(QStringLiteral("请选择整合包文件、文件夹或 HTTPS 直链。"));
-    run(QStringLiteral("读取整合包…"), [input](const packs::Context &ctx) {
+    if (input.trimmed().isEmpty()) return fail(i18n::message("packio.controller.import.sourceRequired"));
+    run(i18n::message("packio.controller.import.reading"), [input](const packs::Context &ctx) {
         Result r;
         r.data = packs::inspectSource(input.trimmed(), ctx, &r.error);
+        if (r.error.isEmpty() && r.data.root.isEmpty())
+            r.keyedError = i18n::message("packio.controller.import.unreadable");
         return r;
     }, [this](Result &r) {
-        if (r.error.isEmpty() && r.data.root.isEmpty()) r.error = QStringLiteral("无法读取整合包。");
         source = std::move(r.data);
-        finished(r.error.isEmpty() ? QStringLiteral("请确认要导入的内容。") : QString(), r.error);
+        const i18n::Message error = !r.error.isEmpty() ? i18n::Message::raw(r.error) : r.keyedError;
+        finished(error.isEmpty() ? i18n::message("packio.controller.import.confirmContent") : i18n::Message(), error);
         emit previewChanged();
     });
     return true;
@@ -281,7 +331,7 @@ void PackController::replaceFile(int index, const QString &url)
     if (!entry.file.source.isEmpty()) return;
     const auto path = localPath(url);
     if (!url.isEmpty() && (!QFileInfo(path).isFile() || QFileInfo(path).isSymLink())) {
-        fail(QStringLiteral("请选择可读取的本地文件。"));
+        fail(i18n::message("packio.controller.import.localFileRequired"));
         return;
     }
     entry.replacement = path;
@@ -293,14 +343,15 @@ void PackController::replaceFile(int index, const QString &url)
 bool PackController::importPack(const QString &name, const QString &group, const QString &icon)
 {
     if (!canWrite()) return false;
-    if (source.root.isEmpty()) return fail(QStringLiteral("请先读取整合包。"));
+    if (source.root.isEmpty()) return fail(i18n::message("packio.controller.import.previewRequired"));
     const QString displayName = name.trimmed().isEmpty() ? source.manifest.name : name.trimmed();
-    if (displayName.size() > 48) return fail(QStringLiteral("实例名不能超过 48 个字符。"));
-    run(QStringLiteral("准备新实例…"), [data = source, env = setup](const packs::Context &ctx) {
+    if (displayName.size() > 48) return fail(i18n::message("packio.controller.import.nameTooLong"));
+    run(i18n::message("packio.controller.import.preparing"), [data = source, env = setup](const packs::Context &ctx) {
         Result r;
         r.data = data;
         r.prepared = packs::prepare(&r.data, env, ctx, &r.error);
-        if (!r.prepared.staging && r.error.isEmpty()) r.error = QStringLiteral("整合包准备失败。");
+        if (!r.prepared.staging && r.error.isEmpty())
+            r.keyedError = i18n::message("packio.controller.import.prepareFailed");
         return r;
     }, [this, displayName, group, icon](Result &r) {
         source = std::move(r.data);
@@ -315,10 +366,16 @@ bool PackController::importPack(const QString &name, const QString &group, const
             request.group = group.trimmed();
             request.icon = icon.trimmed().isEmpty() ? source.manifest.icon : icon.trimmed();
             InstanceStore store;
+            // 导入准备阶段得到的组件方案（补丁/替换/OptiFine/LWJGL）随创建请求写入实例索引。
+            request.components = r.prepared.components;
             item = packs::commit(store, request, r.prepared, &r.error);
         }
         if (item.isValid()) source = {};
-        finished(item.isValid() ? QStringLiteral("已导入 %1").arg(item.name) : QString(), r.error);
+        const i18n::Message error = !r.error.isEmpty() ? i18n::Message::raw(r.error) : r.keyedError;
+        finished(item.isValid()
+                     ? i18n::message("packio.controller.import.imported", {item.name})
+                     : i18n::Message(),
+                 error);
         emit previewChanged();
         if (item.isValid()) emit imported(item.id);
     });
@@ -334,14 +391,14 @@ bool PackController::prepareExport(const QString &id)
     exportId = id;
     output = {};
     emit exportChanged();
-    if (!item.isValid()) return fail(QStringLiteral("找不到选定的实例。"));
-    run(QStringLiteral("读取实例目录…"), [item](const packs::Context &) {
+    if (!item.isValid()) return fail(i18n::message("packio.controller.export.instanceNotFound"));
+    run(i18n::message("packio.controller.export.reading"), [item](const packs::Context &) {
         Result r;
         r.data = packs::forExport(item, &r.error);
         return r;
     }, [this](Result &r) {
         output = std::move(r.data);
-        finished({}, r.error);
+        finished({}, r.error.isEmpty() ? i18n::Message() : i18n::Message::raw(r.error));
         emit exportChanged();
     });
     return true;
@@ -355,14 +412,287 @@ bool PackController::exportValid()
     const auto instance = store.instance(exportId);
     const QFileInfo root(output.root);
     if (!instance.isValid() || !root.isDir() || root.isSymLink()
-        || root.absoluteFilePath() != instance.directory) return fail(QStringLiteral("请重新打开要导出的实例。"));
+        || root.absoluteFilePath() != instance.directory)
+        return fail(i18n::message("packio.controller.export.reopenInstance"));
     return true;
 }
 
+namespace {
+
+// ---- 导出树控制器辅助：目录递归、三态汇总与「模组减法」 ----
+// 约定：selected=true 表示随包；未选中的 mods/ 下启用 .jar（含嵌套）默认 manifest，
+// 其余日录/文件为 exclude；显式排除用 mode=exclude 与 manifest 区分。
+// mods 子树是「减法」区域：整目录随包只包含启用的 .jar，.disabled 与其他文件仍不导出；
+// 目录状态也只由其中的 .jar 决定，这样勾选 mods 目录时显示为「整个目录随包」而不是半选。
+
+bool exportUnderDir(const QString &path, const QString &dir)
+{
+    return path.startsWith(dir + QLatin1Char('/'));
+}
+
+bool exportModsArea(const QString &path)
+{
+    return path == QLatin1String("mods") || path.startsWith(QLatin1String("mods/"));
+}
+
+bool exportDirIsLeaf(const QList<packs::Selection> &entries, int index)
+{
+    return index + 1 >= entries.size()
+        || !exportUnderDir(entries.at(index + 1).file.path, entries.at(index).file.path);
+}
+
+void setExportFileMode(packs::Selection &entry, const QString &mode)
+{
+    if (entry.isPatch) {
+        entry.selected = mode == QLatin1String("bundle");
+        entry.mode = entry.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+        return;
+    }
+    if (mode == QLatin1String("bundle")) {
+        entry.selected = true;
+        entry.mode = QStringLiteral("bundle");
+    } else if (mode == QLatin1String("manifest") && entry.isMod) {
+        entry.selected = false;
+        entry.mode = QStringLiteral("manifest");
+    } else {
+        entry.selected = false;
+        entry.mode = QStringLiteral("exclude");
+    }
+}
+
+void recomputeExportDir(QList<packs::Selection> &entries, int index)
+{
+    auto &dir = entries[index];
+    const QString base = dir.file.path;
+    if (exportDirIsLeaf(entries, index)) {
+        dir.partial = false;
+        dir.mode = dir.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+        return;
+    }
+    if (exportModsArea(base)) {
+        bool any = false, all = true, anyBundle = false, anyManifest = false;
+        for (int i = index + 1; i < entries.size(); ++i) {
+            const auto &e = entries.at(i);
+            if (!exportUnderDir(e.file.path, base)) break;
+            if (e.isDir || e.isPatch || !e.isMod) continue;
+            any = true;
+            const bool bundle = e.selected || e.mode == QLatin1String("bundle");
+            all = all && bundle;
+            anyBundle = anyBundle || bundle;
+            anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+        }
+        dir.selected = any && all;
+        dir.partial = any && anyBundle && !dir.selected;
+        dir.mode = dir.selected ? QStringLiteral("bundle")
+            : ((dir.partial || anyManifest) ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+        return;
+    }
+    bool all = true, any = false, anyManifest = false;
+    for (int i = index + 1; i < entries.size(); ++i) {
+        const auto &e = entries.at(i);
+        if (!exportUnderDir(e.file.path, base)) break;
+        bool bundle = false;
+        if (e.isDir) {
+            // 子目录先于父目录汇总；半选的子目录不算全部随包。
+            bundle = e.selected && !e.partial;
+            if (e.selected || e.partial) any = true;
+            anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+        } else {
+            bundle = e.selected || e.mode == QLatin1String("bundle");
+            any = any || bundle;
+            anyManifest = anyManifest || e.mode == QLatin1String("manifest");
+        }
+        all = all && bundle;
+    }
+    dir.selected = all;
+    dir.partial = any && !dir.selected;
+    dir.mode = dir.selected ? QStringLiteral("bundle")
+        : ((dir.partial || anyManifest) ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+}
+
+// 变更某行后刷新子树内目录（先深后浅）与祖先目录。
+void refreshExportDirs(QList<packs::Selection> &entries, int index)
+{
+    const QString path = entries.at(index).file.path;
+    if (entries.at(index).isDir) {
+        for (int i = int(entries.size()) - 1; i > index; --i)
+            if (entries.at(i).isDir && exportUnderDir(entries.at(i).file.path, path))
+                recomputeExportDir(entries, i);
+        recomputeExportDir(entries, index);
+    }
+    for (int i = index - 1; i >= 0; --i)
+        if (entries.at(i).isDir && exportUnderDir(path, entries.at(i).file.path))
+            recomputeExportDir(entries, i);
+}
+
+// 对目录（或单行）应用 bundle / manifest / exclude。
+void applyExportMode(QList<packs::Selection> &entries, int index, const QString &target)
+{
+    auto &root = entries[index];
+    if (root.isPatch || !root.isDir) {
+        setExportFileMode(root, target);
+        refreshExportDirs(entries, index);
+        return;
+    }
+    const QString base = root.file.path;
+    if (exportDirIsLeaf(entries, index)) {
+        root.selected = target == QLatin1String("bundle");
+        root.partial = false;
+        root.mode = root.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+        refreshExportDirs(entries, index);
+        return;
+    }
+    for (int i = index + 1; i < entries.size(); ++i) {
+        auto &e = entries[i];
+        if (!exportUnderDir(e.file.path, base)) break;
+        if (e.isDir) continue;
+        if (target == QLatin1String("bundle")) {
+            // mods 减法：整目录随包只包含启用的 .jar；.disabled 与其他文件仍不导出。
+            if (exportModsArea(e.file.path) && !e.isMod) {
+                e.selected = false;
+                e.mode = QStringLiteral("exclude");
+            } else {
+                setExportFileMode(e, target);
+            }
+        } else if (target == QLatin1String("manifest")) {
+            setExportFileMode(e, target);
+        } else {
+            setExportFileMode(e, QStringLiteral("exclude"));
+        }
+    }
+    for (int i = index + 1; i < entries.size(); ++i) {
+        auto &e = entries[i];
+        if (!exportUnderDir(e.file.path, base)) break;
+        if (!e.isDir || !exportDirIsLeaf(entries, i)) continue;
+        e.selected = target == QLatin1String("bundle") && !exportModsArea(e.file.path);
+        e.partial = false;
+        e.mode = e.selected ? QStringLiteral("bundle") : QStringLiteral("exclude");
+    }
+    refreshExportDirs(entries, index);
+}
+
+bool exportAncestorsSafe(const QString &root, const QString &relative)
+{
+    QString current = root;
+    const auto parts = relative.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (int i = 0; i + 1 < parts.size(); ++i) {
+        current += QLatin1Char('/') + parts.at(i);
+        const QFileInfo info(current);
+        if (info.isSymLink() || !info.isDir()) return false;
+    }
+    return true;
+}
+
+} // namespace
+
 void PackController::selectExport(int index, bool enabled)
 {
-    if (working || !validIndex(output, index) || output.entries.at(index).selected == enabled) return;
-    output.entries[index].selected = enabled;
+    if (working || !validIndex(output, index)) return;
+    auto &entry = output.entries[index];
+    if (entry.isPatch) {
+        if (entry.selected == enabled) return;
+        setExportFileMode(entry, enabled ? QStringLiteral("bundle") : QStringLiteral("exclude"));
+        scheduleExportChanged();
+        return;
+    }
+    if (entry.isDir) {
+        if (enabled) {
+            if (entry.selected && !entry.partial) return;
+            applyExportMode(output.entries, index, QStringLiteral("bundle"));
+        } else {
+            if (!entry.selected && !entry.partial) return;
+            if (exportDirIsLeaf(output.entries, index)) {
+                entry.selected = false;
+                entry.partial = false;
+                entry.mode = QStringLiteral("exclude");
+            } else {
+                // 解除勾选：已随包的启用 .jar 恢复「仅写清单」，普通文件不导出；显式排除保持排除。
+                const QString base = entry.file.path;
+                for (int i = index + 1; i < output.entries.size(); ++i) {
+                    auto &e = output.entries[i];
+                    if (!exportUnderDir(e.file.path, base)) break;
+                    if (e.isDir || e.isPatch) continue;
+                    if (e.selected || e.mode == QLatin1String("bundle"))
+                        setExportFileMode(e, e.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+                }
+                for (int i = index + 1; i < output.entries.size(); ++i) {
+                    auto &e = output.entries[i];
+                    if (!exportUnderDir(e.file.path, base)) break;
+                    if (e.isDir && exportDirIsLeaf(output.entries, i) && e.selected) {
+                        e.selected = false;
+                        e.partial = false;
+                        e.mode = QStringLiteral("exclude");
+                    }
+                }
+                refreshExportDirs(output.entries, index);
+            }
+        }
+        scheduleExportChanged();
+        return;
+    }
+    if (enabled) {
+        if (entry.selected || entry.mode == QLatin1String("bundle")) return;
+        setExportFileMode(entry, QStringLiteral("bundle"));
+    } else {
+        if (!entry.selected && entry.mode != QLatin1String("bundle")) return;
+        setExportFileMode(entry, entry.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+    }
+    refreshExportDirs(output.entries, index);
+    scheduleExportChanged();
+}
+
+void PackController::setExportMode(int index, const QString &mode)
+{
+    if (working || !validIndex(output, index)) return;
+    const QString target = mode.trimmed().toLower();
+    if (target != QLatin1String("bundle") && target != QLatin1String("manifest")
+        && target != QLatin1String("exclude")) return;
+    const auto before = output.entries[index].selected;
+    const auto beforeMode = output.entries[index].mode;
+    applyExportMode(output.entries, index, target);
+    if (output.entries.at(index).selected != before || output.entries.at(index).mode != beforeMode
+        || output.entries.at(index).isDir)
+        scheduleExportChanged();
+}
+
+void PackController::selectAllExport(bool enabled)
+{
+    if (working) return;
+    for (int i = 0; i < output.entries.size(); ++i) {
+        auto &e = output.entries[i];
+        if (e.isDir) continue;
+        if (e.isPatch) {
+            // 补丁需作者逐项确认可分发，全选不会自动打包；全不选时取消。
+            if (!enabled) {
+                e.selected = false;
+                e.mode = QStringLiteral("exclude");
+            }
+            continue;
+        }
+        const bool underMods = e.file.path.startsWith(QLatin1String("mods/"));
+        if (enabled) {
+            if (underMods && !e.isMod) continue; // 模组减法：.disabled 与其他文件不随全选打包
+            setExportFileMode(e, QStringLiteral("bundle"));
+        } else if (e.selected || e.mode == QLatin1String("bundle")) {
+            setExportFileMode(e, e.isMod ? QStringLiteral("manifest") : QStringLiteral("exclude"));
+        }
+    }
+    for (int i = 0; i < output.entries.size(); ++i) {
+        auto &e = output.entries[i];
+        if (!e.isDir || !exportDirIsLeaf(output.entries, i)) continue;
+        if (enabled) {
+            if (exportModsArea(e.file.path)) continue; // mods 子树中的空目录不随全选打包
+            e.selected = true;
+            e.partial = false;
+            e.mode = QStringLiteral("bundle");
+        } else if (e.selected) {
+            e.selected = false;
+            e.partial = false;
+            e.mode = QStringLiteral("exclude");
+        }
+    }
+    for (int i = int(output.entries.size()) - 1; i >= 0; --i)
+        if (output.entries.at(i).isDir) recomputeExportDir(output.entries, i);
     scheduleExportChanged();
 }
 
@@ -378,36 +708,43 @@ void PackController::setModIds(int index, const QString &platform, const QString
     f.alternateProjectId.clear();
     f.alternatePlatform.clear();
     f.alternateVersionId.clear();
+    output.entries[index].error.clear();
     emit exportChanged();
 }
 
 bool PackController::identifyMods()
 {
     if (!exportValid()) return false;
-    run(QStringLiteral("按文件指纹查找模组…"), [data = output](const packs::Context &ctx) {
+    run(i18n::message("packio.controller.identify.searching"), [data = output](const packs::Context &ctx) {
         Result r;
         r.data = data;
         int matched = 0, unknown = 0;
         for (int i = 0; i < r.data.entries.size() && !ctx.cancelled(); ++i) {
             auto &row = r.data.entries[i];
-            if (!row.isMod || row.selected || (!row.file.projectId.isEmpty() && !row.file.versionId.isEmpty())) continue;
+            // 识别只对「仅写清单」的模组启用：随包、排除、普通文件与补丁都不参与。
+            if (!row.isMod || row.isDir || row.isPatch || row.mode != QLatin1String("manifest")) continue;
+            if (!row.file.projectId.isEmpty() && !row.file.versionId.isEmpty()) continue;
             const auto path = data.root + "/" + row.file.path;
-            if (ctx.progress) ctx.progress(QStringLiteral("识别 %1").arg(row.file.path), i, r.data.entries.size());
+            if (ctx.progress) ctx.progress(i18n::text("packio.controller.identify.item").arg(row.file.path), i, r.data.entries.size());
             packs::File identified = row.file;
-            if (!QFileInfo(data.root + "/mods").isSymLink() && !QFileInfo(path).isSymLink()
+            if (exportAncestorsSafe(data.root, row.file.path) && !QFileInfo(path).isSymLink()
                 && packs::identify(path, &identified, ctx, &row.error)) {
                 identified.path = row.file.path;
+                identified.title = row.file.title;
+                identified.source.clear();
+                identified.componentKind.clear();
                 row.file = identified;
                 ++matched;
             } else {
                 ++unknown;
             }
         }
-        r.status = QStringLiteral("已识别 %1 个，%2 个需手填 ID 或勾选随包保存。").arg(matched).arg(unknown);
+        r.keyedStatus = i18n::message("packio.controller.identify.summary", {matched, unknown});
         return r;
     }, [this](Result &r) {
         output = std::move(r.data);
-        finished(r.status, r.error);
+        finished(r.keyedStatus.isEmpty() ? i18n::Message() : r.keyedStatus,
+                 r.error.isEmpty() ? i18n::Message() : i18n::Message::raw(r.error));
         emit exportChanged();
     });
     return true;
@@ -418,21 +755,24 @@ bool PackController::exportPack(const QString &url, const QString &name, const Q
 {
     if (!exportValid()) return false;
     QString path = localPath(url);
-    if (path.isEmpty()) return fail(QStringLiteral("请先选择本地保存位置。"));
+    if (path.isEmpty()) return fail(i18n::message("packio.controller.export.outputRequired"));
     if (!path.endsWith(".7z", Qt::CaseInsensitive)) path += ".7z";
     auto &m = output.manifest;
     m.name = name.trimmed();
     m.icon = icon.trimmed();
     m.description = description;
     m.version = version.trimmed();
-    run(QStringLiteral("正在压缩整合包…"), [data = output, path](const packs::Context &ctx) {
+    run(i18n::message("packio.controller.export.compressing"), [data = output, path](const packs::Context &ctx) {
         Result r;
         if (!packs::exportSelected(data, path, ctx, &r.error) && r.error.isEmpty())
-            r.error = QStringLiteral("导出失败，请检查保存位置。");
+            r.keyedError = i18n::message("packio.controller.export.failed");
         return r;
     }, [this, path](Result &r) {
-        finished(r.error.isEmpty() ? QStringLiteral("已导出 %1").arg(path) : QString(), r.error);
-        if (r.error.isEmpty()) emit exported(path);
+        const i18n::Message error = !r.error.isEmpty() ? i18n::Message::raw(r.error) : r.keyedError;
+        finished(error.isEmpty() ? i18n::message("packio.controller.export.exported", {path})
+                                 : i18n::Message(),
+                 error);
+        if (error.isEmpty()) emit exported(path);
     });
     return true;
 }

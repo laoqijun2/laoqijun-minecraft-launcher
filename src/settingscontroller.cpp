@@ -1,8 +1,10 @@
 #include "settingscontroller.h"
 
 #include "appcontroller.h"
+#include "i18n.h"
 #include "theme.h"
 
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -10,6 +12,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 
 namespace {
 
@@ -25,28 +28,35 @@ QString appDataBase()
 QString proxyModeDisplayName(LauncherProxyMode mode)
 {
     switch (mode) {
-    case LauncherProxyMode::System: return "跟随系统";
-    case LauncherProxyMode::Direct: return "直连";
-    case LauncherProxyMode::Http: return "HTTP 代理";
-    case LauncherProxyMode::Socks5: return "SOCKS5 代理";
+    case LauncherProxyMode::System: return i18n::text("prefs.proxy.mode.system");
+    case LauncherProxyMode::Direct: return i18n::text("prefs.proxy.mode.direct");
+    case LauncherProxyMode::Http: return i18n::text("prefs.proxy.mode.http");
+    case LauncherProxyMode::Socks5: return i18n::text("prefs.proxy.mode.socks5");
     }
-    return "跟随系统";
+    return i18n::text("prefs.proxy.mode.system");
 }
 
 QString appearanceDisplayName(const QString &appearance)
 {
-    if (appearance == "dark") return "深色";
-    if (appearance == "light") return "浅色";
-    return "跟随系统";
+    if (appearance == "dark") return i18n::text("prefs.appearance.dark");
+    if (appearance == "light") return i18n::text("prefs.appearance.light");
+    return i18n::text("prefs.appearance.system");
 }
 
 QString windowPreferenceDisplayName(int preference)
 {
     switch (preference) {
-    case 1: return "隐藏后恢复";
-    case 2: return "完全退出";
-    default: return "保持原样";
+    case 1: return i18n::text("prefs.window.preference.hide");
+    case 2: return i18n::text("prefs.window.preference.quit");
+    default: return i18n::text("prefs.window.preference.keep");
     }
+}
+
+// 语言显示名：内置 zh_CN/en_US 取当前语言译文，外置语言直接显示 code。
+QString languageDisplayName(const QString &code)
+{
+    if (I18n *context = I18n::instance()) return context->languageName(code);
+    return code;
 }
 
 } // namespace
@@ -70,18 +80,18 @@ bool saveLowFootprintRender(bool enabled, QString *error)
     const QString path = lowFootprintRenderPath();
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        if (error) *error = QString("无法创建设置目录 %1").arg(info.absolutePath());
+        if (error) *error = i18n::text("prefs.render.error.mkdir").arg(info.absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        if (error) *error = QString("无法写入低占用模式设置 %1").arg(path);
+        if (error) *error = i18n::text("prefs.render.error.write").arg(path);
         return false;
     }
     const QJsonObject root{{"schema", kRenderSchema}, {"lowFootprint", enabled}};
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!file.commit()) {
-        if (error) *error = QString("无法保存低占用模式设置 %1").arg(path);
+        if (error) *error = i18n::text("prefs.render.error.commit").arg(path);
         return false;
     }
     return true;
@@ -92,6 +102,9 @@ SettingsController::SettingsController(QObject *parent)
     , m_applier([](const QString &appearance) { kde_theme::applyAppearanceOverride(appearance); })
     , m_preferred(downloadSourceFromEnvironment())
 {
+    // 语言切换（含 QML 直接调用 i18n.setLanguage）：刷新 language 属性与按稳定键保存的状态/错误文案。
+    if (I18n *context = I18n::instance())
+        connect(context, &I18n::languageChanged, this, &SettingsController::onLanguageChanged);
     refresh();
 }
 
@@ -172,12 +185,12 @@ QString SettingsController::sourceDescription() const
 {
     switch (m_sourceMode) {
     case DownloadSourceMode::OfficialOnly:
-        return "仅官方源：只从官方源下载；官方源缺失或失败时不会自动改用 BMCLAPI，缺项会提示恢复。";
+        return i18n::text("prefs.source.desc.official");
     case DownloadSourceMode::BmclApiOnly:
-        return "仅 BMCLAPI：只从 BMCLAPI 下载；BMCLAPI 不提供的内容（例如模组前置库）会提示缺项，不会自动改用官方源。";
+        return i18n::text("prefs.source.desc.bmcl");
     case DownloadSourceMode::Auto:
     default:
-        return QString("自动模式：按测速优先使用较快的来源（当前首选：%1），单个文件失败时按文件自动改用另一来源。")
+        return i18n::text("prefs.source.desc.auto")
             .arg(downloadSourceName(m_preferred));
     }
 }
@@ -194,19 +207,43 @@ QString SettingsController::windowPreferenceName() const
 
 // ---- 反馈 ----
 
-void SettingsController::reportSaved(const QString &section, const QString &message)
+void SettingsController::reportSaved(const QString &section, const char *key, const QStringList &args)
+{
+    const QString stableKey = QString::fromUtf8(key ? key : "");
+    reportSaved(section, [stableKey, args] { return i18n::translate(stableKey, QVariant::fromValue(args)); });
+}
+
+void SettingsController::reportSaved(const QString &section, TextBuilder builder)
 {
     m_lastSection = section;
-    m_errorText.clear();
-    m_statusText = message;
+    m_errorBuilder = nullptr;
+    m_statusBuilder = std::move(builder);
     emit statusChanged();
 }
 
-void SettingsController::reportError(const QString &section, const QString &message)
+void SettingsController::reportError(const QString &section, const char *key, const QStringList &args)
+{
+    const QString stableKey = QString::fromUtf8(key ? key : "");
+    reportError(section, [stableKey, args] { return i18n::translate(stableKey, QVariant::fromValue(args)); });
+}
+
+void SettingsController::reportError(const QString &section, TextBuilder builder)
 {
     m_lastSection = section;
-    m_statusText.clear();
-    m_errorText = message;
+    m_statusBuilder = nullptr;
+    m_errorBuilder = std::move(builder);
+    emit statusChanged();
+}
+
+void SettingsController::onLanguageChanged()
+{
+    // 语言已切换：language 属性、按稳定键/闭包保存的状态文案，以及所有含译文的
+    // 只读设置属性（来源、代理、下载档位、窗口行为）一起刷新。
+    emit languageChanged();
+    emit sourceModeChanged();
+    emit proxyChanged();
+    emit downloadProfileChanged();
+    emit windowPreferenceChanged();
     emit statusChanged();
 }
 
@@ -232,14 +269,14 @@ void SettingsController::setAppearance(const QString &value)
 {
     const QString next = value.trimmed().toLower();
     if (next != "system" && next != "dark" && next != "light") {
-        reportError("appearance", "外观选项无效：仅支持跟随系统、深色、浅色。");
+        reportError("appearance", "prefs.appearance.error.invalid");
         return;
     }
     OnboardingSettings setup = loadOnboardingSettings();
     setup.appearance = next;
     QString error;
     if (!saveOnboardingSettings(setup, &error)) {
-        reportError("appearance", QString("外观设置未能保存：%1").arg(error));
+        reportError("appearance", "prefs.appearance.error.save", {error});
         return;
     }
     m_appearance = next;
@@ -247,7 +284,7 @@ void SettingsController::setAppearance(const QString &value)
     updateColorScheme();
     emit appearanceChanged();
     emit changed();
-    reportSaved("appearance", QString("已保存：外观（%1）。").arg(appearanceDisplayName(next)));
+    reportSaved("appearance", [=] { return i18n::text("prefs.appearance.saved").arg(appearanceDisplayName(next)); });
 }
 
 // ---- 下载源 ----
@@ -255,14 +292,14 @@ void SettingsController::setAppearance(const QString &value)
 void SettingsController::setDownloadSourceMode(int mode)
 {
     if (mode < 0 || mode > 2) {
-        reportError("source", "下载源选项无效：仅支持自动、仅官方源、仅 BMCLAPI。");
+        reportError("source", "prefs.source.error.invalid");
         return;
     }
     const auto next = static_cast<DownloadSourceMode>(mode);
     SourcePreferenceStore store;
     QString error;
     if (!store.save(next, &error)) {
-        reportError("source", QString("下载源设置未能保存：%1").arg(error));
+        reportError("source", "prefs.source.error.save", {error});
         return;
     }
     m_sourceMode = next;
@@ -270,7 +307,7 @@ void SettingsController::setDownloadSourceMode(int mode)
     emit sourceModeChanged();
     emit sourcePolicyChanged(policy);
     emit changed();
-    reportSaved("source", QString("已保存：下载源（%1）。").arg(policy.name()));
+    reportSaved("source", [=] { return i18n::text("prefs.source.saved").arg(policy.name()); });
 }
 
 // ---- 代理 ----
@@ -278,27 +315,27 @@ void SettingsController::setDownloadSourceMode(int mode)
 void SettingsController::setProxyMode(int mode)
 {
     if (mode < 0 || mode > 3) {
-        reportError("proxy", "代理模式无效：仅支持跟随系统、直连、HTTP、SOCKS5。");
+        reportError("proxy", "prefs.proxy.error.invalid");
         return;
     }
     LauncherProxyConfig next = m_proxy;
     next.mode = static_cast<LauncherProxyMode>(mode);
     QString error;
     if (!saveLauncherProxyConfig(next, &error)) {
-        reportError("proxy", QString("代理设置未能保存：%1").arg(error));
+        reportError("proxy", "prefs.proxy.error.save", {error});
         return;
     }
     m_proxy = next;
     emit proxyChanged();
     emit changed();
-    reportSaved("proxy", QString("已保存：代理（%1）。").arg(next.redactedDescription()));
+    reportSaved("proxy", [=] { return i18n::text("prefs.proxy.saved").arg(next.redactedDescription()); });
 }
 
 bool SettingsController::saveProxy(int mode, const QString &host, int port, const QString &user,
                                    const QString &password, bool clearPassword)
 {
     if (mode < 0 || mode > 3) {
-        reportError("proxy", "代理模式无效：仅支持跟随系统、直连、HTTP、SOCKS5。");
+        reportError("proxy", "prefs.proxy.error.invalid");
         return false;
     }
     LauncherProxyConfig next = m_proxy;
@@ -313,19 +350,19 @@ bool SettingsController::saveProxy(int mode, const QString &host, int port, cons
     }
     if (next.mode == LauncherProxyMode::Http || next.mode == LauncherProxyMode::Socks5) {
         if (next.host.isEmpty() || next.port <= 0 || next.port > 65535) {
-            reportError("proxy", "自定义代理需要填写主机和 1–65535 的端口。");
+            reportError("proxy", "prefs.proxy.error.custom");
             return false;
         }
     }
     QString error;
     if (!saveLauncherProxyConfig(next, &error)) {
-        reportError("proxy", QString("代理设置未能保存：%1").arg(error));
+        reportError("proxy", "prefs.proxy.error.save", {error});
         return false;
     }
     m_proxy = next;
     emit proxyChanged();
     emit changed();
-    reportSaved("proxy", QString("已保存：代理（%1）。").arg(next.redactedDescription()));
+    reportSaved("proxy", [=] { return i18n::text("prefs.proxy.saved").arg(next.redactedDescription()); });
     return true;
 }
 
@@ -335,27 +372,27 @@ void SettingsController::setDownloadProfile(const QString &key)
 {
     const QString normalized = key.trimmed().toLower();
     DownloadProfile profile = DownloadProfile::Balanced;
-    if (normalized == "平衡") {
+    if (normalized == i18n::source("prefs.download.profile.balanced")) {
         profile = DownloadProfile::Balanced;
-    } else if (normalized == "低占用") {
+    } else if (normalized == i18n::source("prefs.download.profile.lowFootprint")) {
         profile = DownloadProfile::LowFootprint;
-    } else if (normalized == "高速") {
+    } else if (normalized == i18n::source("prefs.download.profile.fast")) {
         profile = DownloadProfile::Fast;
     } else if (!parseDownloadProfile(normalized, &profile)) {
-        reportError("download", "下载档位无效：仅支持平衡、低占用、高速。");
+        reportError("download", "prefs.download.error.invalid");
         return;
     }
     const DownloadTuning tuning{profile, m_rateLimitKBps};
     QString error;
     if (!persistTuning(tuning, &error)) {
-        reportError("download", QString("下载档位设置未能保存：%1").arg(error));
+        reportError("download", "prefs.download.error.saveProfile", {error});
         return;
     }
     m_profile = profile;
     emit downloadProfileChanged();
     emit downloadTuningChanged(downloadTuning());
     emit changed();
-    reportSaved("download", QString("已保存：下载档位（%1）。").arg(::downloadProfileName(profile)));
+    reportSaved("download", [=] { return i18n::text("prefs.download.savedProfile").arg(::downloadProfileName(profile)); });
 }
 
 void SettingsController::setRateLimitKBps(int kbps)
@@ -364,15 +401,17 @@ void SettingsController::setRateLimitKBps(int kbps)
     const DownloadTuning tuning{m_profile, value};
     QString error;
     if (!persistTuning(tuning, &error)) {
-        reportError("download", QString("限速设置未能保存：%1").arg(error));
+        reportError("download", "prefs.download.error.saveRateLimit", {error});
         return;
     }
     m_rateLimitKBps = value;
     emit rateLimitChanged();
     emit downloadTuningChanged(downloadTuning());
     emit changed();
-    reportSaved("download", value > 0 ? QString("已保存：限速（%1 KB/s）。").arg(value)
-                                       : QString("已保存：限速（不限速）。"));
+    reportSaved("download", [value] {
+        return value > 0 ? i18n::text("prefs.download.savedRateLimit").arg(value)
+                         : i18n::text("prefs.download.savedRateLimitUnlimited");
+    });
 }
 
 // ---- 窗口行为 ----
@@ -380,19 +419,19 @@ void SettingsController::setRateLimitKBps(int kbps)
 void SettingsController::setWindowPreference(int preference)
 {
     if (preference < 0 || preference > 2) {
-        reportError("window", "窗口行为选项无效：仅支持保持原样、隐藏后恢复、完全退出。");
+        reportError("window", "prefs.window.error.invalid");
         return;
     }
     WindowSettings settings;
     QString error;
     if (!settings.save(static_cast<WindowPreference>(preference), &error)) {
-        reportError("window", QString("窗口行为设置未能保存：%1").arg(error));
+        reportError("window", "prefs.window.error.save", {error});
         return;
     }
     m_windowPreference = preference;
     emit windowPreferenceChanged();
     emit changed();
-    reportSaved("window", QString("已保存：窗口行为（%1）。").arg(windowPreferenceName()));
+    reportSaved("window", [=] { return i18n::text("prefs.window.saved").arg(windowPreferenceName()); });
 }
 
 // ---- 关闭时确认 ----
@@ -411,8 +450,10 @@ void SettingsController::setConfirmOnClose(bool enabled)
         emit confirmOnCloseChanged();
     }
     emit changed();
-    reportSaved("confirm", enabled ? QString("已保存：关闭时确认（开启）。")
-                                   : QString("已保存：关闭时确认（关闭）。"));
+    reportSaved("confirm", [enabled] {
+        return enabled ? i18n::text("prefs.window.savedConfirmOn")
+                       : i18n::text("prefs.window.savedConfirmOff");
+    });
 }
 
 // ---- Java 路径 ----
@@ -424,15 +465,16 @@ bool SettingsController::saveJavaPath(const QString &path)
     setup.javaPath = clean;
     QString error;
     if (!saveOnboardingSettings(setup, &error)) {
-        reportError("java", QString("Java 路径未能保存：%1").arg(error));
+        reportError("java", "prefs.java.error.savePath", {error});
         return false;
     }
     m_javaPath = clean;
     emit javaPathChanged();
     emit changed();
-    reportSaved("java", clean.isEmpty()
-                            ? QString("已保存：Java 路径（留空时自动检测）。")
-                            : QString("已保存：Java 路径；从下次启动或检查起生效。"));
+    reportSaved("java", [clean] {
+        return clean.isEmpty() ? i18n::text("prefs.java.savedPathAuto")
+                                           : i18n::text("prefs.java.savedPath");
+    });
     return true;
 }
 
@@ -442,14 +484,16 @@ void SettingsController::setAutoDetectJava(bool enabled)
     setup.autoDetectJava = enabled;
     QString error;
     if (!saveOnboardingSettings(setup, &error)) {
-        reportError("java", QString("自动检测 Java 设置未能保存：%1").arg(error));
+        reportError("java", "prefs.java.error.saveAutoDetect", {error});
         return;
     }
     m_autoDetectJava = enabled;
     emit javaPathChanged();
     emit changed();
-    reportSaved("java", enabled ? QString("已保存：自动检测 Java（开启）。")
-                                : QString("已保存：自动检测 Java（关闭）。"));
+    reportSaved("java", [enabled] {
+        return enabled ? i18n::text("prefs.java.savedAutoDetectOn")
+                       : i18n::text("prefs.java.savedAutoDetectOff");
+    });
 }
 
 void SettingsController::setAutoDownloadJava(bool enabled)
@@ -458,14 +502,16 @@ void SettingsController::setAutoDownloadJava(bool enabled)
     setup.autoDownloadJava = enabled;
     QString error;
     if (!saveOnboardingSettings(setup, &error)) {
-        reportError("java", QString("自动下载 Java 设置未能保存：%1").arg(error));
+        reportError("java", "prefs.java.error.saveAutoDownload", {error});
         return;
     }
     m_autoDownloadJava = enabled;
     emit javaPathChanged();
     emit changed();
-    reportSaved("java", enabled ? QString("已保存：自动下载 Java（开启）。")
-                                : QString("已保存：自动下载 Java（关闭）。"));
+    reportSaved("java", [enabled] {
+        return enabled ? i18n::text("prefs.java.savedAutoDownloadOn")
+                       : i18n::text("prefs.java.savedAutoDownloadOff");
+    });
 }
 
 // ---- 启动前检查全局开关 ----
@@ -476,8 +522,10 @@ void SettingsController::setVerifyGame(bool enabled)
         // 即使内存值相同也重新落盘，避免上次写入失败后界面与文件不一致。
         const auto stored = loadGlobalChecks();
         if (stored.verifyGame == enabled) {
-            reportSaved("checks", enabled ? QStringLiteral("已保存：验证游戏文件完整性（开启）。")
-                                          : QStringLiteral("已保存：验证游戏文件完整性（关闭）。"));
+            reportSaved("checks", [enabled] {
+                return enabled ? i18n::text("prefs.checks.savedVerifyGameOn")
+                               : i18n::text("prefs.checks.savedVerifyGameOff");
+            });
             return;
         }
     }
@@ -485,14 +533,16 @@ void SettingsController::setVerifyGame(bool enabled)
     checks.verifyGame = enabled;
     QString error;
     if (!saveGlobalChecks(checks, &error)) {
-        reportError("checks", QStringLiteral("验证游戏文件完整性设置未能保存：%1").arg(error));
+        reportError("checks", "prefs.checks.error.saveVerifyGame", {error});
         return;
     }
     m_verifyGame = enabled;
     emit checkSettingsChanged();
     emit changed();
-    reportSaved("checks", enabled ? QStringLiteral("已保存：验证游戏文件完整性（开启）。")
-                                  : QStringLiteral("已保存：验证游戏文件完整性（关闭）。"));
+    reportSaved("checks", [enabled] {
+        return enabled ? i18n::text("prefs.checks.savedVerifyGameOn")
+                       : i18n::text("prefs.checks.savedVerifyGameOff");
+    });
 }
 
 void SettingsController::setVerifyJava(bool enabled)
@@ -500,8 +550,10 @@ void SettingsController::setVerifyJava(bool enabled)
     if (m_verifyJava == enabled) {
         const auto stored = loadGlobalChecks();
         if (stored.verifyJava == enabled) {
-            reportSaved("checks", enabled ? QStringLiteral("已保存：验证 Java 版本兼容性（开启）。")
-                                          : QStringLiteral("已保存：验证 Java 版本兼容性（关闭）。"));
+            reportSaved("checks", [enabled] {
+                return enabled ? i18n::text("prefs.checks.savedVerifyJavaOn")
+                               : i18n::text("prefs.checks.savedVerifyJavaOff");
+            });
             return;
         }
     }
@@ -509,14 +561,16 @@ void SettingsController::setVerifyJava(bool enabled)
     checks.verifyJava = enabled;
     QString error;
     if (!saveGlobalChecks(checks, &error)) {
-        reportError("checks", QStringLiteral("验证 Java 版本兼容性设置未能保存：%1").arg(error));
+        reportError("checks", "prefs.checks.error.saveVerifyJava", {error});
         return;
     }
     m_verifyJava = enabled;
     emit checkSettingsChanged();
     emit changed();
-    reportSaved("checks", enabled ? QStringLiteral("已保存：验证 Java 版本兼容性（开启）。")
-                                  : QStringLiteral("已保存：验证 Java 版本兼容性（关闭）。"));
+    reportSaved("checks", [enabled] {
+        return enabled ? i18n::text("prefs.checks.savedVerifyJavaOn")
+                       : i18n::text("prefs.checks.savedVerifyJavaOff");
+    });
 }
 
 // ---- 低占用模式 ----
@@ -525,14 +579,95 @@ void SettingsController::setLowFootprintRender(bool enabled)
 {
     QString error;
     if (!saveLowFootprintRender(enabled, &error)) {
-        reportError("render", QString("低占用模式设置未能保存：%1").arg(error));
+        reportError("render", "prefs.render.error.save", {error});
         return;
     }
     m_lowFootprint = enabled;
     emit lowFootprintChanged();
     emit changed();
-    reportSaved("render", enabled ? QString("已保存：低占用模式（软件渲染）；重启后生效。")
-                                  : QString("已保存：低占用模式已关闭（硬件渲染）；重启后生效。"));
+    reportSaved("render", [enabled] {
+        return enabled ? i18n::text("prefs.render.savedOn")
+                       : i18n::text("prefs.render.savedOff");
+    });
+}
+
+// ---- 界面语言 ----
+
+QString SettingsController::selectedLanguage() const
+{
+    return i18n::selectedLanguage();
+}
+
+QString SettingsController::currentLanguage() const
+{
+    return i18n::language();
+}
+
+QString SettingsController::languageDirectory() const
+{
+    return i18n::languageDirectory();
+}
+
+QStringList SettingsController::availableLanguages() const
+{
+    return i18n::availableLanguages();
+}
+
+QString SettingsController::languageName(const QString &code) const
+{
+    if (I18n *context = I18n::instance()) return context->languageName(code);
+    return code;
+}
+
+bool SettingsController::selectLanguage(const QString &code)
+{
+    const QString clean = code.trimmed();
+    QString error;
+    if (!i18n::selectLanguage(clean, &error)) {
+        // 核心保存了稳定错误键与参数；语言未变，但按闭包保存后仍可随之后切换重取译文。
+        const QString key = i18n::lastErrorKey();
+        const QStringList args = i18n::lastErrorArgs();
+        if (!key.isEmpty()) {
+            reportError("language", [key, args] { return i18n::translate(key, QVariant::fromValue(args)); });
+        } else {
+            reportError("language", [clean] { return i18n::text("prefs.language.error.invalid").arg(clean); });
+        }
+        return false;
+    }
+    // 成功切换由核心广播 I18n::languageChanged -> onLanguageChanged 刷新绑定；
+    // 这里只需按新语言刷新“已保存”状态文案。
+    const QString chosen = i18n::selectedLanguage();
+    reportSaved("language", [chosen] { return i18n::text("prefs.language.saved").arg(languageDisplayName(chosen)); });
+    return true;
+}
+
+void SettingsController::rescanLanguages()
+{
+    // 重新读取当前语言覆盖表（外置文件可能已修改），核心会广播 languageChanged；
+    // 同时刷新 QML 侧 I18n 上下文的 availableLanguages。
+    if (I18n *context = I18n::instance()) {
+        context->rescanLanguages();
+    } else {
+        i18n::notifyLanguageChanged();
+        emit languageChanged();
+    }
+    const QStringList codes = i18n::availableLanguages();
+    reportSaved("languageDirectory", "prefs.language.rescanned", {QString::number(codes.size())});
+}
+
+bool SettingsController::openLanguageDirectory()
+{
+    const QString dir = i18n::languageDirectory();
+    if (!QDir().mkpath(dir)) {
+        reportError("languageDirectory", "prefs.language.error.mkdir", {dir});
+        return false;
+    }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir))) {
+        reportError("languageDirectory", "prefs.language.error.open", {dir});
+        return false;
+    }
+    reportSaved("languageDirectory", "prefs.language.opened");
+    return true;
 }
 
 void SettingsController::reopenOnboarding()
