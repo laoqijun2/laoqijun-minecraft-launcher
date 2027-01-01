@@ -1,5 +1,7 @@
 #include "downloadsupport.h"
 
+#include "i18n.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -148,17 +150,17 @@ bool writeJsonAtomically(const QString &path, const QJsonObject &object, QString
 {
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建设置目录 %1").arg(info.absolutePath());
+        if (error) *error = i18n::text("fetch.download.error.mkdir_failed").arg(info.absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("无法写入 %1：%2").arg(path, file.errorString());
+        if (error) *error = i18n::text("fetch.download.error.write_failed").arg(path, file.errorString());
         return false;
     }
     const auto body = QJsonDocument(object).toJson(QJsonDocument::Compact);
     if (file.write(body) != body.size() || !file.commit()) {
-        if (error) *error = QStringLiteral("保存 %1 失败：%2").arg(path, file.errorString());
+        if (error) *error = i18n::text("fetch.support.save_failed").arg(path, file.errorString());
         return false;
     }
     return true;
@@ -183,21 +185,21 @@ QString LauncherProxyConfig::redactedDescription() const
 {
     switch (mode) {
     case LauncherProxyMode::System:
-        return QStringLiteral("跟随系统代理");
+        return i18n::text("fetch.proxy.system");
     case LauncherProxyMode::Direct:
-        return QStringLiteral("不使用代理");
+        return i18n::text("fetch.proxy.direct");
     case LauncherProxyMode::Http:
     case LauncherProxyMode::Socks5:
-        if (!configured()) return QStringLiteral("代理配置不完整");
+        if (!configured()) return i18n::text("fetch.proxy.incomplete");
         {
             const QString type = mode == LauncherProxyMode::Http
-                ? QStringLiteral("HTTP 代理") : QStringLiteral("SOCKS5 代理");
+                ? i18n::text("fetch.proxy.http") : i18n::text("fetch.proxy.socks5");
             const QString auth = (!user.isEmpty() || !密码.isEmpty())
-                ? QStringLiteral("（需认证）") : QString();
+                ? i18n::text("fetch.proxy.auth_required") : QString();
             return QStringLiteral("%1 %2:%3%4").arg(type, host.trimmed()).arg(port).arg(auth);
         }
     }
-    return QStringLiteral("跟随系统代理");
+    return i18n::text("fetch.proxy.system");
 }
 
 QString launcherProxyConfigPath()

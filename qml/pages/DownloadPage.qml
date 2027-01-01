@@ -5,6 +5,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import ".." as Shared
+import "../Format.js" as Format
 
 // 下载页（HMCL 式）：顶部搜索与下载源状态 → 自动安装 → 手动安装（版本分区列表 + 详情：
 // 加载器/OptiFine/安装清单）→ 其他下载占位。状态全部来自 DownloadController（上下文属性
@@ -144,12 +145,12 @@ QQC2.ScrollView {
             return ""
         var c = page.ctrl
         if (c.autoVersion === "latestSnapshot")
-            return c.latestSnapshot !== "" ? ("最新快照：" + c.latestSnapshot) : "最新快照"
+            return c.latestSnapshot !== "" ? qsTrId("download.auto.latestSnapshotWithVersion").arg(c.latestSnapshot) : qsTrId("download.common.latestSnapshot")
         if (c.autoVersion === "latestRelease")
-            return c.latestRelease !== "" ? ("最新正式版：" + c.latestRelease) : "最新正式版"
+            return c.latestRelease !== "" ? qsTrId("download.auto.latestReleaseWithVersion").arg(c.latestRelease) : qsTrId("download.common.latestRelease")
         if (c.selectedVersionId !== "")
-            return "手动选择：" + c.selectedVersionId
-        return "尚未读取版本清单"
+            return qsTrId("download.auto.manualSelection").arg(c.selectedVersionId)
+        return qsTrId("download.auto.notLoaded")
     }
     function autoSummaryText() {
         if (!page.ctrl)
@@ -158,14 +159,14 @@ QQC2.ScrollView {
         if (c.previewReady && c.installSummary && c.installSummary.summaryText)
             return c.installSummary.summaryText
         if (c.catalogError !== "" && c.catalogError !== undefined)
-            return "无法读取版本清单：" + c.catalogError
+            return qsTrId("download.common.catalogReadFailed").arg(c.catalogError)
         if (c.previewError !== "" && c.previewError !== undefined)
-            return "无法读取版本详情：" + c.previewError
+            return qsTrId("download.common.previewReadFailed").arg(c.previewError)
         if (c.previewGated === true)
-            return "锁定下载源缺少这项元数据，请在右侧恢复。"
+            return qsTrId("download.auto.previewGated")
         if (c.selectedVersionId === "")
-            return "选择版本后显示预计下载量与安装清单。"
-        return "正在准备安装清单…"
+            return qsTrId("download.auto.selectVersionHint")
+        return qsTrId("download.auto.preparingManifest")
     }
     function loaderFamilyIndex() {
         if (!page.ctrl)
@@ -188,7 +189,7 @@ QQC2.ScrollView {
         return entries.length > 0 ? 0 : -1
     }
     function optiFineOptions() {
-        var list = [{ build: "", label: "不安装 OptiFine" }]
+        var list = [{ build: "", label: qsTrId("download.common.optiFineNotInstalled") }]
         if (page.ctrl) {
             var builds = page.ctrl.optiFineBuilds || []
             for (var i = 0; i < builds.length; ++i)
@@ -214,8 +215,8 @@ QQC2.ScrollView {
             return info.javaText
         var p = page.ctrl.preview || {}
         if (p.javaDeclared === true)
-            return "Java " + p.javaMajor + (p.javaComponent ? "（" + p.javaComponent + "）" : "")
-        return "版本描述未声明 Java 要求，安装后需要手动指定运行时"
+            return p.javaComponent ? Format.formatArgs(qsTrId("download.java.requirementWithComponent"), [p.javaMajor, p.javaComponent]) : qsTrId("download.java.requirement").arg(p.javaMajor)
+        return qsTrId("download.java.undeclared")
     }
     function optiFineCompatText() {
         if (!page.ctrl || !page.ctrl.optiFineEnabled)
@@ -225,7 +226,7 @@ QQC2.ScrollView {
         var reason = compat.reason || ""
         if (label === "" && reason === "")
             return ""
-        return reason !== "" ? (label !== "" ? label + "：" + reason : reason) : label
+        return reason !== "" ? (label !== "" ? Format.formatArgs(qsTrId("download.page.optiFine.compatWithReason"), [label, reason]) : reason) : label
     }
     function optiFineCompatOk() {
         if (!page.ctrl)
@@ -300,7 +301,7 @@ QQC2.ScrollView {
             Kirigami.Heading {
                 objectName: "downloadHeading"
                 level: 1
-                text: "下载"
+                text: qsTrId("download.page.title")
                 color: Kirigami.Theme.textColor
             }
             Item { Layout.fillWidth: true }
@@ -311,7 +312,7 @@ QQC2.ScrollView {
                 Layout.fillWidth: true
                 Layout.minimumWidth: Kirigami.Units.gridUnit * 5
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 16
-                placeholderText: "搜索版本号"
+                placeholderText: qsTrId("download.page.search.placeholder")
                 selectByMouse: true
                 onTextChanged: page.applySearch(text)
             }
@@ -327,7 +328,7 @@ QQC2.ScrollView {
                 objectName: "showProgressButton"
                 visible: page.ctrl !== null && (page.installing || page.installState === "cancelled"
                                                || page.installState === "failed" || page.installState === "succeeded")
-                text: page.installing ? "查看安装进度" : "查看安装结果"
+                text: page.installing ? qsTrId("download.page.showProgress") : qsTrId("download.page.showResult")
                 onClicked: page.openProgress()
             }
             Rectangle {
@@ -366,13 +367,13 @@ QQC2.ScrollView {
                     spacing: Kirigami.Units.smallSpacing
                     Kirigami.Heading {
                         level: 2
-                        text: "自动安装"
+                        text: qsTrId("download.auto.title")
                         color: Kirigami.Theme.textColor
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
                         text: page.ctrl && !page.ctrl.autoVersion && page.ctrl.selectedVersionId
-                              ? "安装手动选择的游戏版本" : "一键安装推荐版本"
+                              ? qsTrId("download.auto.selectedHint") : qsTrId("download.auto.recommendedHint")
                         color: Kirigami.Theme.textColor
                         elide: Text.ElideRight
                     }
@@ -382,14 +383,14 @@ QQC2.ScrollView {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Label {
-                        text: "版本"
+                        text: qsTrId("download.common.version")
                         color: Kirigami.Theme.textColor
                     }
                     QQC2.ComboBox {
                         id: autoVersionCombo
                         objectName: "autoVersionCombo"
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 10
-                        model: ["最新正式版", "最新快照"]
+                        model: [qsTrId("download.common.latestRelease"), qsTrId("download.common.latestSnapshot")]
                         currentIndex: page.autoVersionIndex()
                         displayText: currentIndex < 0 ? page.autoVersionInfo() : currentText
                         enabled: page.ctrl !== null
@@ -412,7 +413,7 @@ QQC2.ScrollView {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Label {
-                        text: "加载器"
+                        text: qsTrId("download.auto.loader")
                         color: Kirigami.Theme.textColor
                     }
                     QQC2.ComboBox {
@@ -440,7 +441,7 @@ QQC2.ScrollView {
                     }
                     QQC2.Button {
                         objectName: "autoInstallButton"
-                        text: "安装"
+                        text: qsTrId("download.common.install")
                         highlighted: true
                         enabled: page.ctrl !== null && page.ctrl.installReady === true
                         onClicked: page.openInstallConfirm()
@@ -490,14 +491,14 @@ QQC2.ScrollView {
                     spacing: Kirigami.Units.smallSpacing
                     Kirigami.Heading {
                         level: 2
-                        text: "手动安装"
+                        text: qsTrId("download.page.manual.title")
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
                     QQC2.Label {
                         objectName: "versionCountLabel"
                         text: page.ctrl && page.ctrl.versionModel
-                              ? ("共 " + page.ctrl.versionModel.versionCount + " 个版本") : ""
+                              ? qsTrId("download.page.manual.versionCount").arg(page.ctrl.versionModel.versionCount) : ""
                         color: Kirigami.Theme.textColor
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                     }
@@ -515,11 +516,11 @@ QQC2.ScrollView {
                         wrapMode: Text.Wrap
                         color: Kirigami.Theme.negativeTextColor
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
-                        text: "无法读取版本清单：" + page.catalogError
+                        text: qsTrId("download.common.catalogReadFailed").arg(page.catalogError)
                     }
                     QQC2.Button {
                         objectName: "catalogRetryButton"
-                        text: "重试"
+                        text: qsTrId("download.common.retry")
                         onClicked: if (page.ctrl) page.ctrl.loadCatalog()
                     }
                 }
@@ -548,7 +549,7 @@ QQC2.ScrollView {
                         }
                         QQC2.Label {
                             Layout.alignment: Qt.AlignHCenter
-                            text: "正在读取官方版本清单…"
+                            text: qsTrId("download.common.readingCatalog")
                             color: Kirigami.Theme.textColor
                         }
                     }
@@ -571,7 +572,7 @@ QQC2.ScrollView {
                         QQC2.Label {
                             objectName: "emptyStateLabel"
                             Layout.alignment: Qt.AlignHCenter
-                            text: page.catalogEmpty ? "版本清单为空" : "没有匹配的版本"
+                            text: page.catalogEmpty ? qsTrId("download.common.catalogEmpty") : qsTrId("download.common.noMatchingVersion")
                             font.bold: true
                             color: Kirigami.Theme.textColor
                         }
@@ -580,14 +581,14 @@ QQC2.ScrollView {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
                             visible: !page.catalogEmpty
-                            text: "换个关键词，或清空搜索查看全部版本。"
+                            text: qsTrId("download.page.empty.hint")
                             color: Kirigami.Theme.textColor
                         }
                         QQC2.Button {
                             objectName: "emptyClearSearchButton"
                             Layout.alignment: Qt.AlignHCenter
                             visible: !page.catalogEmpty
-                            text: "清空搜索"
+                            text: qsTrId("download.common.clearSearch")
                             onClicked: page.clearSearch()
                         }
                     }
@@ -670,7 +671,7 @@ QQC2.ScrollView {
                                     }
                                     QQC2.Label {
                                         objectName: "versionHeaderLabel_" + rowDelegate.partition
-                                        text: rowDelegate.label + "（" + rowDelegate.count + "）"
+                                        text: Format.formatArgs(qsTrId("download.common.groupCount"), [rowDelegate.label, rowDelegate.count])
                                         font.bold: true
                                         color: Kirigami.Theme.textColor
                                         elide: Text.ElideRight
@@ -727,7 +728,7 @@ QQC2.ScrollView {
                                         QQC2.Label {
                                             objectName: "versionLatestLabel_" + rowDelegate.versionId
                                             visible: rowDelegate.isLatestRelease || rowDelegate.isLatestSnapshot
-                                            text: rowDelegate.isLatestRelease ? "最新正式版" : "最新快照"
+                                            text: rowDelegate.isLatestRelease ? qsTrId("download.common.latestRelease") : qsTrId("download.common.latestSnapshot")
                                             font.bold: true
                                             font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                             color: rowDelegate.selected ? Kirigami.Theme.highlightedTextColor
@@ -768,7 +769,7 @@ QQC2.ScrollView {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         color: Kirigami.Theme.textColor
-                        text: "未连接下载控制器（downloads 上下文属性）。"
+                        text: qsTrId("download.page.noController")
                     }
 
                     // 未选版本：引导文案
@@ -788,7 +789,7 @@ QQC2.ScrollView {
                         Kirigami.Heading {
                             Layout.alignment: Qt.AlignHCenter
                             level: 2
-                            text: "选择一个版本"
+                            text: qsTrId("download.page.detail.emptyTitle")
                             color: Kirigami.Theme.textColor
                         }
                         QQC2.Label {
@@ -797,7 +798,7 @@ QQC2.ScrollView {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
                             color: Kirigami.Theme.textColor
-                            text: "从左侧版本列表选择版本后，这里会显示 Java 要求、加载器与 OptiFine 选项，以及安装清单。"
+                            text: qsTrId("download.page.detail.emptyHint")
                         }
                     }
 
@@ -830,12 +831,12 @@ QQC2.ScrollView {
                                 TagBadge {
                                     objectName: "detailLatestReleaseBadge"
                                     visible: page.selectedVersion.isLatestRelease === true
-                                    label: "最新正式版"
+                                    label: qsTrId("download.common.latestRelease")
                                 }
                                 TagBadge {
                                     objectName: "detailLatestSnapshotBadge"
                                     visible: page.selectedVersion.isLatestSnapshot === true
-                                    label: "最新快照"
+                                    label: qsTrId("download.common.latestSnapshot")
                                 }
                             }
                             QQC2.Label {
@@ -843,14 +844,13 @@ QQC2.ScrollView {
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                                 color: Kirigami.Theme.textColor
-                                text: "发布日期：" + (page.selectedVersion.releaseDate || "未知")
-                                      + " · 分区：" + (page.selectedVersion.partition || "未知")
+                                text: Format.formatArgs(qsTrId("download.page.detail.meta"), [page.selectedVersion.releaseDate || qsTrId("download.common.unknown"), page.selectedVersion.partition || qsTrId("download.common.unknown")])
                             }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
-                                    text: "Java 要求"
+                                    text: qsTrId("download.common.javaRequirement")
                                     font.bold: true
                                     color: Kirigami.Theme.textColor
                                 }
@@ -879,7 +879,7 @@ QQC2.ScrollView {
                             QQC2.Label {
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
-                                text: "正在读取版本详情与安装清单…"
+                                text: qsTrId("download.page.detail.loading")
                                 color: Kirigami.Theme.textColor
                             }
                         }
@@ -903,7 +903,7 @@ QQC2.ScrollView {
                                     Kirigami.Heading {
                                         Layout.fillWidth: true
                                         level: 3
-                                        text: "锁定下载源缺少这项元数据"
+                                        text: qsTrId("download.page.detail.gatedTitle")
                                         color: Kirigami.Theme.textColor
                                     }
                                 }
@@ -927,13 +927,13 @@ QQC2.ScrollView {
                                     spacing: Kirigami.Units.smallSpacing
                                     QQC2.Button {
                                         objectName: "retryPreviewButton"
-                                        text: "重试"
+                                        text: qsTrId("download.common.retry")
                                         onClicked: if (page.ctrl) page.ctrl.retryPreviewMetadata()
                                     }
                                     QQC2.Button {
                                         objectName: "recoverMetadataButton"
                                         visible: page.ctrl !== null && page.ctrl.previewAllowMetadataSwitch === true
-                                        text: "仅为元数据临时改用其他来源"
+                                        text: qsTrId("download.common.recoverMetadata")
                                         highlighted: true
                                         onClicked: if (page.ctrl) page.ctrl.recoverMetadataSource()
                                     }
@@ -962,12 +962,12 @@ QQC2.ScrollView {
                                         Layout.fillWidth: true
                                         wrapMode: Text.Wrap
                                         color: Kirigami.Theme.negativeTextColor
-                                        text: "无法读取版本详情：" + page.previewError
+                                        text: qsTrId("download.common.previewReadFailed").arg(page.previewError)
                                     }
                                 }
                                 QQC2.Button {
                                     objectName: "retryPreviewErrorButton"
-                                    text: "重试"
+                                    text: qsTrId("download.common.retry")
                                     onClicked: if (page.ctrl) page.ctrl.refreshPreview()
                                 }
                             }
@@ -980,7 +980,7 @@ QQC2.ScrollView {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             color: Kirigami.Theme.textColor
-                            text: "正在准备版本详情…"
+                            text: qsTrId("download.page.detail.preparing")
                         }
 
                         // ---- 加载器族与构建 ----
@@ -994,7 +994,7 @@ QQC2.ScrollView {
                                 spacing: Kirigami.Units.smallSpacing
                                 Kirigami.Heading {
                                     level: 3
-                                    text: "模组加载器"
+                                    text: qsTrId("download.common.modLoader")
                                     color: Kirigami.Theme.textColor
                                 }
                                 Item { Layout.fillWidth: true }
@@ -1015,7 +1015,7 @@ QQC2.ScrollView {
                                 columnSpacing: Kirigami.Units.smallSpacing
                                 rowSpacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
-                                    text: "加载器族"
+                                    text: qsTrId("download.common.loaderFamily")
                                     color: Kirigami.Theme.textColor
                                 }
                                 QQC2.ComboBox {
@@ -1033,7 +1033,7 @@ QQC2.ScrollView {
                                     }
                                 }
                                 QQC2.Label {
-                                    text: "构建"
+                                    text: qsTrId("download.common.build")
                                     color: Kirigami.Theme.textColor
                                 }
                                 QQC2.ComboBox {
@@ -1073,13 +1073,13 @@ QQC2.ScrollView {
                                 spacing: Kirigami.Units.smallSpacing
                                 Kirigami.Heading {
                                     level: 3
-                                    text: "OptiFine（可选）"
+                                    text: qsTrId("download.page.optiFine.title")
                                     color: Kirigami.Theme.textColor
                                 }
                                 Item { Layout.fillWidth: true }
                                 QQC2.Label {
                                     objectName: "optiFineSummaryLabel"
-                                    text: page.ctrl && page.ctrl.optiFineEnabled ? "已启用" : "不安装"
+                                    text: page.ctrl && page.ctrl.optiFineEnabled ? qsTrId("download.common.optiFineEnabled") : qsTrId("download.common.optiFineDisabled")
                                     color: Kirigami.Theme.textColor
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                 }
@@ -1088,7 +1088,7 @@ QQC2.ScrollView {
                                 Layout.fillWidth: true
                                 spacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
-                                    text: "发行版"
+                                    text: qsTrId("download.page.optiFine.release")
                                     color: Kirigami.Theme.textColor
                                 }
                                 QQC2.ComboBox {
@@ -1109,7 +1109,7 @@ QQC2.ScrollView {
                                     objectName: "chooseOptiFinePackageButton"
                                     visible: page.ctrl !== null && page.ctrl.optiFineEnabled === true
                                     text: page.ctrl && (page.ctrl.optiFinePackagePath || "") !== ""
-                                          ? "更换本地安装包…" : "选择本地安装包…"
+                                          ? qsTrId("download.common.replaceOptiFinePackage") : qsTrId("download.common.selectOptiFinePackage")
                                     onClicked: optiFineFileDialog.open()
                                 }
                             }
@@ -1155,7 +1155,7 @@ QQC2.ScrollView {
                                 visible: page.ctrl !== null && page.ctrl.optiFineEnabled === true
                                          && (page.ctrl.optiFinePageUrl || "") !== ""
                                 QQC2.Label {
-                                    text: "官方下载页"
+                                    text: qsTrId("download.common.officialSite")
                                     color: Kirigami.Theme.textColor
                                 }
                                 QQC2.Label {
@@ -1169,7 +1169,7 @@ QQC2.ScrollView {
                                 QQC2.Button {
                                     objectName: "clearOptiFinePackageButton"
                                     visible: page.ctrl !== null && (page.ctrl.optiFinePackagePath || "") !== ""
-                                    text: "清除本地包"
+                                    text: qsTrId("download.page.optiFine.clearPackage")
                                     onClicked: if (page.ctrl) page.ctrl.clearOptiFinePackage()
                                 }
                             }
@@ -1187,7 +1187,7 @@ QQC2.ScrollView {
                                 spacing: Kirigami.Units.smallSpacing
                                 Kirigami.Heading {
                                     level: 3
-                                    text: "安装清单"
+                                    text: qsTrId("download.page.manifest.title")
                                     color: Kirigami.Theme.textColor
                                 }
                                 Item { Layout.fillWidth: true }
@@ -1208,7 +1208,7 @@ QQC2.ScrollView {
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                                 color: Kirigami.Theme.textColor
-                                text: "有 " + (page.installSummary.unknownItems || 0) + " 项大小未知，安装时会读取实际大小。"
+                                text: qsTrId("download.page.manifest.unknownSizes").arg(page.installSummary.unknownItems || 0)
                             }
 
                             Repeater {
@@ -1240,7 +1240,7 @@ QQC2.ScrollView {
                                                 color: Kirigami.Theme.textColor
                                             }
                                             QQC2.Label {
-                                                text: (groupCard.modelData.count || 0) + " 项"
+                                                text: qsTrId("download.common.itemCount").arg(groupCard.modelData.count || 0)
                                                 color: Kirigami.Theme.textColor
                                                 font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
                                             }
@@ -1306,14 +1306,14 @@ QQC2.ScrollView {
                                 spacing: Kirigami.Units.smallSpacing
                                 QQC2.Button {
                                     objectName: "refreshManifestButton"
-                                    text: "刷新清单"
+                                    text: qsTrId("download.page.manifest.refresh")
                                     enabled: page.ctrl !== null && page.ctrl.installing !== true
                                     onClicked: if (page.ctrl) page.ctrl.refreshPreview()
                                 }
                                 Item { Layout.fillWidth: true }
                                 QQC2.Button {
                                     objectName: "installButton"
-                                    text: "安装"
+                                    text: qsTrId("download.common.install")
                                     highlighted: true
                                     enabled: page.ctrl !== null && page.ctrl.installReady === true
                                     onClicked: page.openInstallConfirm()
@@ -1335,12 +1335,12 @@ QQC2.ScrollView {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
                     level: 2
-                    text: "其他下载"
+                    text: qsTrId("download.page.other.title")
                     color: Kirigami.Theme.textColor
                 }
                 Item { Layout.fillWidth: true }
                 QQC2.Label {
-                    text: "模组前往模组页；整合包可导入 .mrpack / .zip / .lqj；资源包与光影包即将提供"
+                    text: qsTrId("download.page.other.hint")
                     color: Kirigami.Theme.textColor
                     elide: Text.ElideRight
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize - 1
@@ -1353,10 +1353,10 @@ QQC2.ScrollView {
                 rowSpacing: Kirigami.Units.smallSpacing
                 Repeater {
                     model: [
-                        { key: "mods", name: "模组", icon: "plugins", hint: "前往模组页", active: true },
-                        { key: "modpacks", name: "整合包", icon: "package-x-generic", hint: "导入整合包", active: true },
-                        { key: "resourcepacks", name: "资源包", icon: "folder", hint: "即将提供", active: false },
-                        { key: "shaders", name: "光影包", icon: "video-display", hint: "即将提供", active: false }
+                        { key: "mods", name: qsTrId("download.page.other.mods"), icon: "plugins", hint: qsTrId("download.page.other.mods.hint"), active: true },
+                        { key: "modpacks", name: qsTrId("download.page.other.modpacks"), icon: "package-x-generic", hint: qsTrId("download.page.other.modpacks.hint"), active: true },
+                        { key: "resourcepacks", name: qsTrId("download.page.other.resourcepacks"), icon: "folder", hint: qsTrId("download.page.other.comingSoon"), active: false },
+                        { key: "shaders", name: qsTrId("download.page.other.shaders"), icon: "video-display", hint: qsTrId("download.page.other.comingSoon"), active: false }
                     ]
                     delegate: Rectangle {
                         id: otherCard
@@ -1429,9 +1429,11 @@ QQC2.ScrollView {
     // 选择 OptiFine 本地安装包（文件路径交给控制器校验；校验结果见 optiFinePackageMessage/Problem）。
     FileDialog {
         id: optiFineFileDialog
-        title: "选择 OptiFine 本地安装包"
+        title: qsTrId("download.common.optiFinePackageDialogTitle")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["OptiFine 安装包 (*.jar)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("download.common.fileFilter.optiFine"), qsTrId("download.common.fileFilter.all")]
         onAccepted: {
             if (page.ctrl)
                 page.ctrl.selectOptiFinePackage(page.localPath(selectedFile))

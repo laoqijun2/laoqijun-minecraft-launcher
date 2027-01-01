@@ -1,5 +1,7 @@
 #include "componentjars.h"
 
+#include "i18n.h"
+
 #include <archive.h>
 #include <archive_entry.h>
 
@@ -47,7 +49,7 @@ void clearError(QString *error)
 QString archiveError(archive *handle)
 {
     const char *text = handle ? archive_error_string(handle) : nullptr;
-    return text && *text ? QString::fromUtf8(text) : QStringLiteral("未知错误");
+    return text && *text ? QString::fromUtf8(text) : i18n::text("compat.jars.error.unknown");
 }
 
 struct ArchiveReadCloser {
@@ -132,7 +134,7 @@ bool sha256File(const QString &path, QByteArray *digest, QString *error)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        setError(error, QStringLiteral("无法读取文件 %1：%2").arg(path, file.errorString()));
+        setError(error, i18n::text("compat.jars.file.read_failed").arg(path, file.errorString()));
         return false;
     }
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -140,7 +142,7 @@ bool sha256File(const QString &path, QByteArray *digest, QString *error)
     while (true) {
         const qint64 n = file.read(buffer.data(), buffer.size());
         if (n < 0) {
-            setError(error, QStringLiteral("读取文件失败 %1：%2").arg(path, file.errorString()));
+            setError(error, i18n::text("compat.jars.file.read_incomplete").arg(path, file.errorString()));
             return false;
         }
         if (n == 0) break;
@@ -173,17 +175,17 @@ bool checkEntryName(const QString &raw, int filetype, int maxPathBytes, QString 
     const bool declaredDir = filetype == AE_IFDIR;
     const bool declaredFile = filetype == AE_IFREG || filetype == 0;
     if (!declaredDir && !declaredFile) {
-        *reason = QStringLiteral("链接或特殊条目");
+        *reason = i18n::text("compat.jars.entry.link_or_special");
         return false;
     }
     if (raw.isEmpty()) {
-        *reason = QStringLiteral("路径为空");
+        *reason = i18n::text("compat.jars.entry.path_empty");
         return false;
     }
     bool directory = declaredDir;
     if (raw.endsWith(QLatin1Char('/'))) {
         if (filetype == AE_IFREG) {
-            *reason = QStringLiteral("文件路径以 / 结尾");
+            *reason = i18n::text("compat.jars.entry.trailing_slash");
             return false;
         }
         directory = true;
@@ -191,15 +193,15 @@ bool checkEntryName(const QString &raw, int filetype, int maxPathBytes, QString 
     QString key = raw;
     if (directory && key.endsWith(QLatin1Char('/'))) key.chop(1);
     if (key.isEmpty()) {
-        *reason = QStringLiteral("路径为空");
+        *reason = i18n::text("compat.jars.entry.path_empty");
         return false;
     }
     if (key.startsWith(QLatin1Char('/')) || raw.startsWith(QLatin1Char('/'))) {
-        *reason = QStringLiteral("绝对路径");
+        *reason = i18n::text("compat.jars.entry.absolute_path");
         return false;
     }
     if (key.toUtf8().size() > maxPathBytes) {
-        *reason = QStringLiteral("路径过长");
+        *reason = i18n::text("compat.jars.entry.path_too_long");
         return false;
     }
     static const QSet<QString> reserved = [] {
@@ -214,27 +216,27 @@ bool checkEntryName(const QString &raw, int filetype, int maxPathBytes, QString 
     const QStringList parts = key.split(QLatin1Char('/'));
     for (const QString &part : parts) {
         if (part.isEmpty() || part == QStringLiteral(".") || part == QStringLiteral("..")) {
-            *reason = QStringLiteral("包含 .、.. 或空路径段");
+            *reason = i18n::text("compat.jars.entry.dot_or_empty_segment");
             return false;
         }
         if (part.toUtf8().size() > kMaxSegmentBytes) {
-            *reason = QStringLiteral("路径段过长");
+            *reason = i18n::text("compat.jars.entry.segment_too_long");
             return false;
         }
         for (const QChar ch : part) {
             const ushort u = ch.unicode();
             if (u < 0x20 || u == 0x7f) {
-                *reason = QStringLiteral("包含控制字符");
+                *reason = i18n::text("compat.jars.entry.control_char");
                 return false;
             }
             if (ch == QLatin1Char('\\') || ch == QLatin1Char(':')) {
-                *reason = QStringLiteral("包含反斜杠或冒号");
+                *reason = i18n::text("compat.jars.entry.backslash_or_colon");
                 return false;
             }
         }
         const QString stem = part.section(QLatin1Char('.'), 0, 0).trimmed().toUpper();
         if (reserved.contains(stem)) {
-            *reason = QStringLiteral("Windows 保留设备名");
+            *reason = i18n::text("compat.jars.entry.windows_reserved_name");
             return false;
         }
     }
@@ -255,11 +257,11 @@ struct SeenNames {
     {
         const QString low = duplicateKey(key);
         if (exact.contains(key)) {
-            *reason = QStringLiteral("重复条目 %1").arg(key);
+            *reason = i18n::text("compat.jars.entry.duplicate").arg(key);
             return false;
         }
         if (lowered.contains(low)) {
-            *reason = QStringLiteral("同名冲突（仅大小写不同）%1").arg(key);
+            *reason = i18n::text("compat.jars.entry.case_only_conflict").arg(key);
             return false;
         }
         const QStringList parts = key.split(QLatin1Char('/'));
@@ -268,12 +270,12 @@ struct SeenNames {
             if (!prefix.isEmpty()) prefix += QLatin1Char('/');
             prefix += parts.at(i);
             if (fileLowered.contains(duplicateKey(prefix))) {
-                *reason = QStringLiteral("文件与目录同名 %1").arg(prefix);
+                *reason = i18n::text("compat.jars.entry.file_directory_conflict").arg(prefix);
                 return false;
             }
         }
         if (!directory && impliedLowered.contains(low)) {
-            *reason = QStringLiteral("文件与目录同名 %1").arg(key);
+            *reason = i18n::text("compat.jars.entry.file_directory_conflict").arg(key);
             return false;
         }
         exact.insert(key);
@@ -322,7 +324,7 @@ bool parseManifestMain(const QByteArray &data, QList<ManifestAttr> *attrs, QStri
     QStringDecoder decoder(QStringDecoder::Utf8);
     const QString text = decoder.decode(data);
     if (decoder.hasError()) {
-        *error = QStringLiteral("不是有效的 UTF-8 文本");
+        *error = i18n::text("compat.jars.manifest.invalid_utf8");
         return false;
     }
     QStringList lines;
@@ -357,7 +359,7 @@ bool parseManifestMain(const QByteArray &data, QList<ManifestAttr> *attrs, QStri
         if (line.isEmpty()) break; // 主节结束；后续命名节不含必要主信息，丢弃
         if (line.startsWith(QLatin1Char(' '))) {
             if (!havePending) {
-                *error = QStringLiteral("续行没有对应的属性");
+                *error = i18n::text("compat.jars.manifest.continuation_without_attribute");
                 return false;
             }
             pendingValue += line.mid(1);
@@ -366,17 +368,17 @@ bool parseManifestMain(const QByteArray &data, QList<ManifestAttr> *attrs, QStri
         flush();
         const int colon = line.indexOf(QLatin1Char(':'));
         if (colon <= 0) {
-            *error = QStringLiteral("属性行缺少冒号");
+            *error = i18n::text("compat.jars.manifest.missing_colon");
             return false;
         }
         const QString name = line.left(colon);
         if (name != name.trimmed() || name.isEmpty()) {
-            *error = QStringLiteral("属性名无效");
+            *error = i18n::text("compat.jars.manifest.invalid_name");
             return false;
         }
         for (const QChar ch : name) {
             if (ch.isSpace() || ch.unicode() < 0x20 || ch.unicode() == 0x7f) {
-                *error = QStringLiteral("属性名包含空白或控制字符");
+                *error = i18n::text("compat.jars.manifest.name_space_or_control");
                 return false;
             }
         }
@@ -484,7 +486,7 @@ quint32 readLe32(const QByteArray &data, qsizetype offset)
 bool hasZipEndRecord(const QString &path, qint64 fileSize, QString *error)
 {
     auto fail = [&]() {
-        setError(error, QStringLiteral("不是有效的 JAR/ZIP 压缩包（%1）：缺少完整的中央目录结束记录")
+        setError(error, i18n::text("compat.jars.zip.missing_end_record")
                               .arg(jarLabel(path)));
         return false;
     };
@@ -492,13 +494,13 @@ bool hasZipEndRecord(const QString &path, qint64 fileSize, QString *error)
     const qint64 tailSize = qMin<qint64>(fileSize, 22 + 65535);
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        setError(error, QStringLiteral("无法读取 JAR 文件 %1：%2").arg(jarLabel(path), file.errorString()));
+        setError(error, i18n::text("compat.jars.jar.read_failed").arg(jarLabel(path), file.errorString()));
         return false;
     }
     if (!file.seek(fileSize - tailSize)) return fail();
     const QByteArray tail = file.read(tailSize);
     if (tail.size() != tailSize) {
-        setError(error, QStringLiteral("读取 JAR 文件失败 %1：%2").arg(jarLabel(path), file.errorString()));
+        setError(error, i18n::text("compat.jars.jar.read_incomplete").arg(jarLabel(path), file.errorString()));
         return false;
     }
     for (qsizetype pos = tail.size() - 22; pos >= 0; --pos) {
@@ -529,11 +531,11 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
     const QString label = jarLabel(path);
     const QFileInfo info(path);
     if (!info.isFile()) {
-        setError(error, QStringLiteral("找不到 JAR 文件：%1").arg(path));
+        setError(error, i18n::text("compat.jars.jar.not_found").arg(path));
         return false;
     }
     if (info.size() > limits.maxArchiveBytes) {
-        setError(error, QStringLiteral("JAR 文件过大（%1：%2 字节，上限 %3 字节）")
+        setError(error, i18n::text("compat.jars.jar.too_large")
                               .arg(label).arg(info.size()).arg(limits.maxArchiveBytes));
         return false;
     }
@@ -541,13 +543,13 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
     Utf8LocaleGuard locale;
     ReaderPtr reader(archive_read_new());
     if (!reader) {
-        setError(error, QStringLiteral("无法初始化 JAR 读取器"));
+        setError(error, i18n::text("compat.jars.jar.reader_init_failed"));
         return false;
     }
     archive_read_support_filter_all(reader.get());
     archive_read_support_format_zip(reader.get());
     if (!openArchiveReader(reader.get(), path)) {
-        setError(error, QStringLiteral("不是有效的 JAR/ZIP 压缩包或无法读取（%1）：%2")
+        setError(error, i18n::text("compat.jars.zip.invalid_or_unreadable")
                               .arg(label, archiveError(reader.get())));
         return false;
     }
@@ -565,16 +567,16 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
 
     while (true) {
         if (cancelled && cancelled()) {
-            setError(error, QStringLiteral("已取消"));
+            setError(error, i18n::text("compat.jars.cancelled"));
             return false;
         }
         const int rc = archive_read_next_header(reader.get(), &entry);
         if (rc == ARCHIVE_EOF) break;
         if (rc != ARCHIVE_OK) {
             if (!formatChecked)
-                setError(error, QStringLiteral("不是有效的 JAR/ZIP 压缩包：%1").arg(label));
+                setError(error, i18n::text("compat.jars.zip.invalid").arg(label));
             else
-                setError(error, QStringLiteral("JAR 压缩包损坏或无法读取（%1）：%2")
+                setError(error, i18n::text("compat.jars.jar.corrupt_or_unreadable")
                                       .arg(label, archiveError(reader.get())));
             return false;
         }
@@ -582,78 +584,78 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
             formatChecked = true;
             const int base = archive_format(reader.get()) & ARCHIVE_FORMAT_BASE_MASK;
             if (base != ARCHIVE_FORMAT_ZIP) {
-                setError(error, QStringLiteral("不是有效的 JAR/ZIP 压缩包（%1）").arg(label));
+                setError(error, i18n::text("compat.jars.zip.invalid_with_path").arg(label));
                 return false;
             }
             if (archive_filter_count(reader.get()) > 0
                 && archive_filter_code(reader.get(), 0) != ARCHIVE_FILTER_NONE) {
-                setError(error, QStringLiteral("JAR 必须是未额外压缩的 ZIP 文件：%1").arg(label));
+                setError(error, i18n::text("compat.jars.jar.must_be_stored_zip").arg(label));
                 return false;
             }
         }
         ++entryCount;
         if (entryCount > limits.maxEntries) {
-            setError(error, QStringLiteral("JAR 条目过多（%1，超过 %2 项）").arg(label).arg(limits.maxEntries));
+            setError(error, i18n::text("compat.jars.jar.too_many_entries").arg(label).arg(limits.maxEntries));
             return false;
         }
         const QString rawName = entryPath(entry);
-        const QString display = rawName.isEmpty() ? QStringLiteral("(空)") : rawName;
+        const QString display = rawName.isEmpty() ? i18n::text("compat.jars.empty_label") : rawName;
         const auto filetype = archive_entry_filetype(entry);
         if (archive_entry_symlink(entry) != nullptr || archive_entry_hardlink(entry) != nullptr
             || filetype == AE_IFLNK) {
-            setError(error, QStringLiteral("JAR 包含链接条目，已拒绝（%1）：%2").arg(label, display));
+            setError(error, i18n::text("compat.jars.jar.link_entry_rejected").arg(label, display));
             return false;
         }
         if (filetype != AE_IFREG && filetype != AE_IFDIR && filetype != 0) {
-            setError(error, QStringLiteral("JAR 包含特殊类型条目，已拒绝（%1）：%2").arg(label, display));
+            setError(error, i18n::text("compat.jars.jar.special_entry_rejected").arg(label, display));
             return false;
         }
         QString key;
         bool directory = false;
         QString reason;
         if (!checkEntryName(rawName, int(filetype), limits.maxPathBytes, &key, &directory, &reason)) {
-            setError(error, QStringLiteral("JAR 包含不安全的条目（%1：%2）：%3")
+            setError(error, i18n::text("compat.jars.jar.unsafe_entry")
                                   .arg(label, reason, display));
             return false;
         }
         if (!seen.add(key, directory, &reason)) {
-            setError(error, QStringLiteral("JAR 条目冲突（%1：%2）：%3")
+            setError(error, i18n::text("compat.jars.jar.entry_conflict")
                                   .arg(label, reason, display));
             return false;
         }
         if (directory) {
             if (archive_read_data_skip(reader.get()) != ARCHIVE_OK) {
-                setError(error, QStringLiteral("JAR 压缩包损坏或无法读取（%1）：%2")
+                setError(error, i18n::text("compat.jars.jar.corrupt_or_unreadable")
                                       .arg(label, archiveError(reader.get())));
                 return false;
             }
             continue;
         }
         if (!archive_entry_size_is_set(entry)) {
-            setError(error, QStringLiteral("JAR 条目大小未知（%1）：%2").arg(label, display));
+            setError(error, i18n::text("compat.jars.jar.entry_size_unknown").arg(label, display));
             return false;
         }
         const qint64 declared = archive_entry_size(entry);
         if (declared < 0 || declared > limits.maxEntryBytes) {
-            setError(error, QStringLiteral("JAR 条目过大（%1：%2 字节，上限 %3 字节）")
+            setError(error, i18n::text("compat.jars.jar.entry_too_large")
                                   .arg(label).arg(declared).arg(limits.maxEntryBytes));
             return false;
         }
         totalDeclared += declared;
         if (totalDeclared > limits.maxTotalBytes) {
-            setError(error, QStringLiteral("JAR 解压后总大小过大（%1，超过 %2 字节）")
+            setError(error, i18n::text("compat.jars.jar.total_too_large")
                                   .arg(label).arg(limits.maxTotalBytes));
             return false;
         }
         const bool isManifest = key == QLatin1String(kManifestName);
         if (isManifest && declared > limits.maxManifestBytes) {
-            setError(error, QStringLiteral("JAR 的 MANIFEST.MF 过大（%1：%2 字节，上限 %3 字节）")
+            setError(error, i18n::text("compat.jars.jar.manifest_too_large")
                                   .arg(label).arg(declared).arg(limits.maxManifestBytes));
             return false;
         }
         if (purpose == ScanPurpose::Index && !isManifest) {
             if (archive_read_data_skip(reader.get()) != ARCHIVE_OK) {
-                setError(error, QStringLiteral("JAR 压缩包损坏或无法读取（%1）：%2")
+                setError(error, i18n::text("compat.jars.jar.corrupt_or_unreadable")
                                       .arg(label, archiveError(reader.get())));
                 return false;
             }
@@ -664,31 +666,31 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
         qint64 actual = 0;
         while (true) {
             if (cancelled && cancelled()) {
-                setError(error, QStringLiteral("已取消"));
+                setError(error, i18n::text("compat.jars.cancelled"));
                 return false;
             }
             const la_ssize_t n = archive_read_data(reader.get(), buffer.data(), buffer.size());
             if (n == 0) break;
             if (n < 0) {
-                setError(error, QStringLiteral("JAR 压缩包损坏或无法读取（%1）：%2")
+                setError(error, i18n::text("compat.jars.jar.corrupt_or_unreadable")
                                       .arg(label, archiveError(reader.get())));
                 return false;
             }
             actual += n;
             totalActual += n;
             if (actual > limits.maxEntryBytes) {
-                setError(error, QStringLiteral("JAR 条目过大（%1）：%2 实际超过 %3 字节")
+                setError(error, i18n::text("compat.jars.jar.entry_actual_too_large")
                                       .arg(label, display).arg(limits.maxEntryBytes));
                 return false;
             }
             if (totalActual > limits.maxTotalBytes) {
-                setError(error, QStringLiteral("JAR 解压后总大小过大（%1，超过 %2 字节）")
+                setError(error, i18n::text("compat.jars.jar.total_too_large")
                                       .arg(label).arg(limits.maxTotalBytes));
                 return false;
             }
             if (isManifest) {
                 if (manifestData.size() + n > limits.maxManifestBytes) {
-                    setError(error, QStringLiteral("JAR 的 MANIFEST.MF 过大（%1，超过 %2 字节）")
+                    setError(error, i18n::text("compat.jars.jar.manifest_actual_too_large")
                                           .arg(label).arg(limits.maxManifestBytes));
                     return false;
                 }
@@ -696,7 +698,7 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
             }
         }
         if (actual != declared) {
-            setError(error, QStringLiteral("JAR 条目大小与声明不一致（%1）：%2 声明 %3 字节，实际 %4 字节")
+            setError(error, i18n::text("compat.jars.jar.entry_size_mismatch")
                                   .arg(label, display).arg(declared).arg(actual));
             return false;
         }
@@ -707,7 +709,7 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
                 QList<ManifestAttr> parsed;
                 QString why;
                 if (!parseManifestMain(manifestData, &parsed, &why)) {
-                    setError(error, QStringLiteral("JAR 的 MANIFEST.MF 无效（%1）：%2").arg(label, why));
+                    setError(error, i18n::text("compat.jars.jar.manifest_invalid").arg(label, why));
                     return false;
                 }
             }
@@ -719,7 +721,7 @@ bool scanArchive(const QString &path, const JarLimits &limits, ScanPurpose purpo
     if (!formatChecked) {
         const int base = archive_format(reader.get()) & ARCHIVE_FORMAT_BASE_MASK;
         if (base != ARCHIVE_FORMAT_ZIP) {
-            setError(error, QStringLiteral("不是有效的 JAR/ZIP 压缩包：%1").arg(label));
+            setError(error, i18n::text("compat.jars.zip.invalid").arg(label));
             return false;
         }
     }
@@ -752,7 +754,7 @@ bool writeEntryHeader(archive *writer, const QString &name, qint64 size, QString
 {
     archive_entry *entry = archive_entry_new();
     if (!entry) {
-        *error = QStringLiteral("内存不足，无法写入 JAR 条目");
+        *error = i18n::text("compat.jars.jar.write_out_of_memory");
         return false;
     }
     const QByteArray nameUtf8 = name.toUtf8();
@@ -764,7 +766,7 @@ bool writeEntryHeader(archive *writer, const QString &name, qint64 size, QString
     const int rc = archive_write_header(writer, entry);
     archive_entry_free(entry);
     if (rc != ARCHIVE_OK) {
-        *error = QStringLiteral("无法写入 JAR 条目 %1：%2").arg(name, archiveError(writer));
+        *error = i18n::text("compat.jars.jar.write_entry_failed").arg(name, archiveError(writer));
         return false;
     }
     return true;
@@ -811,22 +813,22 @@ bool managedDirectory(const QString &instanceDir, const QString &relative, bool 
                       QString *directory, QString *canonical, QString *error)
 {
     if (instanceDir.size() == 0) {
-        setError(error, QStringLiteral("实例目录为空，无法使用组件缓存"));
+        setError(error, i18n::text("compat.jars.cache.instance_dir_empty"));
         return false;
     }
     QString root = QDir::cleanPath(QFileInfo(instanceDir).absoluteFilePath());
     if (root.size() == 0) {
-        setError(error, QStringLiteral("实例目录无效，无法使用组件缓存"));
+        setError(error, i18n::text("compat.jars.cache.instance_dir_invalid"));
         return false;
     }
     const QStringList parts = relative.split(QLatin1Char('/'), Qt::SkipEmptyParts);
     if (parts.size() == 0) {
-        setError(error, QStringLiteral("受管缓存路径无效"));
+        setError(error, i18n::text("compat.jars.cache.managed_path_invalid"));
         return false;
     }
     for (const QString &part : parts) {
         if (part == QLatin1String(".") || part == QLatin1String("..")) {
-            setError(error, QStringLiteral("受管缓存路径无效"));
+            setError(error, i18n::text("compat.jars.cache.managed_path_invalid"));
             return false;
         }
     }
@@ -835,22 +837,22 @@ bool managedDirectory(const QString &instanceDir, const QString &relative, bool 
         current += QLatin1Char('/') + part;
         const QFileInfo info(current);
         if (info.isSymLink()) {
-            setError(error, QStringLiteral("受管缓存路径是符号链接，拒绝使用：%1").arg(current));
+            setError(error, i18n::text("compat.jars.cache.managed_path_symlink").arg(current));
             return false;
         }
         if (info.exists() && !info.isDir()) {
-            setError(error, QStringLiteral("受管缓存路径不是目录，拒绝使用：%1").arg(current));
+            setError(error, i18n::text("compat.jars.cache.managed_path_not_directory").arg(current));
             return false;
         }
         if (info.exists()) continue;
         if (!create) continue;
         if (!QDir().mkpath(current)) {
-            setError(error, QStringLiteral("无法创建组件缓存目录：%1").arg(current));
+            setError(error, i18n::text("compat.jars.cache.create_dir_failed").arg(current));
             return false;
         }
         const QFileInfo created(current);
         if (created.isSymLink() || !created.isDir()) {
-            setError(error, QStringLiteral("无法安全创建组件缓存目录：%1").arg(current));
+            setError(error, i18n::text("compat.jars.cache.create_dir_unsafe").arg(current));
             return false;
         }
     }
@@ -860,16 +862,16 @@ bool managedDirectory(const QString &instanceDir, const QString &relative, bool 
     QString rootCanonical;
     if (rootInfo.exists() || rootInfo.isSymLink()) {
         if (rootInfo.isSymLink() && !rootInfo.isDir()) {
-            setError(error, QStringLiteral("实例目录不可用：%1").arg(root));
+            setError(error, i18n::text("compat.jars.cache.instance_dir_unusable").arg(root));
             return false;
         }
         if (!rootInfo.isDir()) {
-            setError(error, QStringLiteral("实例目录不可用：%1").arg(root));
+            setError(error, i18n::text("compat.jars.cache.instance_dir_unusable").arg(root));
             return false;
         }
         rootCanonical = rootInfo.canonicalFilePath();
         if (rootCanonical.size() == 0) {
-            setError(error, QStringLiteral("实例目录不可用：%1").arg(root));
+            setError(error, i18n::text("compat.jars.cache.instance_dir_unusable").arg(root));
             return false;
         }
     }
@@ -883,12 +885,12 @@ bool managedDirectory(const QString &instanceDir, const QString &relative, bool 
             const QFileInfo info(prefix);
             if (!info.exists() && !info.isSymLink()) continue;
             if (info.isSymLink() || !info.isDir()) {
-                setError(error, QStringLiteral("受管缓存路径不可信，拒绝使用：%1").arg(prefix));
+                setError(error, i18n::text("compat.jars.cache.managed_path_untrusted").arg(prefix));
                 return false;
             }
             const QString real = info.canonicalFilePath();
             if (real.size() == 0 || !samePath(real, expected)) {
-                setError(error, QStringLiteral("受管缓存路径不在实例内，拒绝使用：%1").arg(prefix));
+                setError(error, i18n::text("compat.jars.cache.managed_path_outside").arg(prefix));
                 return false;
             }
             currentCanonical = real;
@@ -920,7 +922,7 @@ bool managedRegularFile(const QString &dirAbs, const QString &dirCanonical, cons
 bool resolveSourceFile(const QString &rawPath, QString *resolved, QString *error)
 {
     if (rawPath.size() == 0) {
-        setError(error, QStringLiteral("未指定要导入的 JAR 文件"));
+        setError(error, i18n::text("compat.jars.import.no_source"));
         return false;
     }
     QString path = rawPath;
@@ -933,22 +935,22 @@ bool resolveSourceFile(const QString &rawPath, QString *resolved, QString *error
         const bool localHost = host.size() == 0
             || host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0;
         if (!url.isLocalFile() || !localHost || url.hasQuery() || url.hasFragment()) {
-            setError(error, QStringLiteral("只接受本机普通文件，不支持该地址：%1").arg(rawPath));
+            setError(error, i18n::text("compat.jars.import.local_regular_only").arg(rawPath));
             return false;
         }
         path = QDir::fromNativeSeparators(url.toLocalFile());
         if (path.size() == 0) {
-            setError(error, QStringLiteral("只接受本机普通文件，不支持该地址：%1").arg(rawPath));
+            setError(error, i18n::text("compat.jars.import.local_regular_only").arg(rawPath));
             return false;
         }
     }
     const QFileInfo info(path);
     if (info.isSymLink()) {
-        setError(error, QStringLiteral("只接受本机普通文件，不接受符号链接：%1").arg(rawPath));
+        setError(error, i18n::text("compat.jars.import.no_symlink").arg(rawPath));
         return false;
     }
     if (!info.exists() || !info.isFile()) {
-        setError(error, QStringLiteral("找不到 JAR 文件：%1").arg(path));
+        setError(error, i18n::text("compat.jars.jar.not_found").arg(path));
         return false;
     }
     if (resolved) *resolved = info.absoluteFilePath();
@@ -960,40 +962,40 @@ bool verifiedArtifact(const QString &instanceDir, const QString &hash, const QSt
                       QString *path, QByteArray *digest, QString *error)
 {
     if (!isLowerHex64(hash)) {
-        setError(error, QStringLiteral("%1的哈希格式无效：%2").arg(role, hash));
+        setError(error, i18n::text("compat.jars.artifact.invalid_hash").arg(role, hash));
         return false;
     }
     const QString artifact = artifactPath(instanceDir, hash);
     if (artifact.size() == 0) {
-        setError(error, QStringLiteral("%1的组件缓存路径无效").arg(role));
+        setError(error, i18n::text("compat.jars.artifact.invalid_path").arg(role));
         return false;
     }
     QString blobsDir;
     QString blobsCanonical;
     QString boundaryError;
     if (!managedDirectory(instanceDir, kBlobsRel, false, &blobsDir, &blobsCanonical, &boundaryError)) {
-        setError(error, QStringLiteral("%1的组件缓存不可用：%2").arg(role, boundaryError));
+        setError(error, i18n::text("compat.jars.artifact.unavailable").arg(role, boundaryError));
         return false;
     }
     const QFileInfo info(artifact);
     if (info.isSymLink()) {
-        setError(error, QStringLiteral("%1的组件缓存是符号链接，请重新导入：%2").arg(role, hash));
+        setError(error, i18n::text("compat.jars.artifact.symlink").arg(role, hash));
         return false;
     }
     if (!info.exists() || !info.isFile()) {
-        setError(error, QStringLiteral("%1的组件缓存不存在，请重新导入：%2").arg(role, hash));
+        setError(error, i18n::text("compat.jars.artifact.missing").arg(role, hash));
         return false;
     }
     const QString real = info.canonicalFilePath();
     if (blobsCanonical.size() == 0 || real.size() == 0
         || !samePath(real, blobsCanonical + QLatin1Char('/') + hash + QStringLiteral(".jar"))) {
-        setError(error, QStringLiteral("%1的组件缓存不在实例内，拒绝使用：%2").arg(role, hash));
+        setError(error, i18n::text("compat.jars.artifact.outside_instance").arg(role, hash));
         return false;
     }
     QByteArray actual;
     if (!sha256File(real, &actual, error)) return false;
     if (digestHex(actual) != hash) {
-        setError(error, QStringLiteral("%1的组件缓存已损坏（内容与哈希不一致），请重新导入：%2")
+        setError(error, i18n::text("compat.jars.artifact.corrupted")
                               .arg(role, hash));
         return false;
     }
@@ -1034,7 +1036,7 @@ bool importArtifact(const QString &instanceDir, const QString &path, QString *ha
         setError(error, message);
         return false;
     };
-    if (instanceDir.size() == 0) return fail(QStringLiteral("实例目录为空，无法导入组件"));
+    if (instanceDir.size() == 0) return fail(i18n::text("compat.jars.import.instance_dir_empty"));
     QString sourcePath;
     if (!resolveSourceFile(path, &sourcePath, error)) return false;
 
@@ -1045,7 +1047,7 @@ bool importArtifact(const QString &instanceDir, const QString &path, QString *ha
     QByteArray digest;
     if (!sha256File(sourcePath, &digest, error)) return false;
     const QString hex = digestHex(digest);
-    if (!isLowerHex64(hex)) return fail(QStringLiteral("无法计算 JAR 的 SHA256"));
+    if (!isLowerHex64(hex)) return fail(i18n::text("compat.jars.import.hash_failed"));
 
     // 受管缓存目录必须在实例内且不含符号链接；内容校验通过后才创建。
     QString blobsDir;
@@ -1059,9 +1061,9 @@ bool importArtifact(const QString &instanceDir, const QString &path, QString *ha
     const QFileInfo entry(artifact);
     if (entry.isSymLink()) {
         if (!QFile::remove(artifact))
-            return fail(QStringLiteral("无法移除组件缓存符号链接：%1").arg(artifact));
+            return fail(i18n::text("compat.jars.import.remove_symlink_failed").arg(artifact));
     } else if (entry.exists() && !entry.isFile()) {
-        return fail(QStringLiteral("组件缓存路径被非普通文件占用，拒绝覆盖：%1").arg(artifact));
+        return fail(i18n::text("compat.jars.import.cache_path_occupied").arg(artifact));
     }
 
     // 已存在且是普通文件、内容一致：直接复用（来源仍会先经过完整校验）。
@@ -1077,11 +1079,11 @@ bool importArtifact(const QString &instanceDir, const QString &path, QString *ha
 
     QSaveFile output(artifact);
     if (!output.open(QIODevice::WriteOnly))
-        return fail(QStringLiteral("无法写入组件缓存 %1：%2").arg(artifact, output.errorString()));
+        return fail(i18n::text("compat.jars.import.write_cache_failed").arg(artifact, output.errorString()));
     QFile input(sourcePath);
     if (!input.open(QIODevice::ReadOnly)) {
         output.cancelWriting();
-        return fail(QStringLiteral("无法读取 JAR 文件 %1：%2").arg(sourcePath, input.errorString()));
+        return fail(i18n::text("compat.jars.jar.read_failed").arg(sourcePath, input.errorString()));
     }
     QCryptographicHash copiedHash(QCryptographicHash::Sha256);
     QByteArray buffer(kChunkSize, Qt::Uninitialized);
@@ -1090,23 +1092,23 @@ bool importArtifact(const QString &instanceDir, const QString &path, QString *ha
         const qint64 n = input.read(buffer.data(), buffer.size());
         if (n < 0) {
             output.cancelWriting();
-            return fail(QStringLiteral("读取 JAR 文件失败 %1：%2").arg(sourcePath, input.errorString()));
+            return fail(i18n::text("compat.jars.jar.read_incomplete").arg(sourcePath, input.errorString()));
         }
         if (n == 0) break;
         copied += n;
         if (copied > limits.maxArchiveBytes) {
             output.cancelWriting();
-            return fail(QStringLiteral("JAR 文件过大（上限 %1 字节）").arg(limits.maxArchiveBytes));
+            return fail(i18n::text("compat.jars.import.jar_too_large").arg(limits.maxArchiveBytes));
         }
         copiedHash.addData(QByteArrayView(buffer.constData(), n));
         if (output.write(buffer.constData(), n) != n) {
             output.cancelWriting();
-            return fail(QStringLiteral("写入组件缓存失败 %1：%2").arg(artifact, output.errorString()));
+            return fail(i18n::text("compat.jars.import.write_cache_incomplete").arg(artifact, output.errorString()));
         }
     }
     if (copiedHash.result() != digest) {
         output.cancelWriting();
-        return fail(QStringLiteral("JAR 文件在导入过程中发生变化，请重试"));
+        return fail(i18n::text("compat.jars.import.source_changed"));
     }
 
     // 提交前再次核对受管目录边界：目录在写入期间被换成符号链接或目标被非普通文件
@@ -1122,14 +1124,14 @@ bool importArtifact(const QString &instanceDir, const QString &path, QString *ha
     if (!samePath(stillDir, blobsDir) || !samePath(stillCanonical, blobsCanonical)
         || beforeCommit.isSymLink() || (beforeCommit.exists() && !beforeCommit.isFile())) {
         output.cancelWriting();
-        return fail(QStringLiteral("组件缓存路径在写入期间发生变化，已取消写入：%1").arg(artifact));
+        return fail(i18n::text("compat.jars.import.cache_path_changed").arg(artifact));
     }
     if (!output.commit())
-        return fail(QStringLiteral("无法保存组件缓存 %1：%2").arg(artifact, output.errorString()));
+        return fail(i18n::text("compat.jars.import.save_cache_failed").arg(artifact, output.errorString()));
     const QFileInfo saved(artifact);
     if (saved.isSymLink() || !saved.isFile()
         || !samePath(saved.canonicalFilePath(), expectedCanonical))
-        return fail(QStringLiteral("组件缓存写入后校验失败：%1").arg(artifact));
+        return fail(i18n::text("compat.jars.import.cache_verify_failed").arg(artifact));
     if (hash) *hash = hex;
     return true;
 }
@@ -1145,8 +1147,8 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
         return false;
     };
     auto isCancelled = [&]() { return cancelled && cancelled(); };
-    if (isCancelled()) return fail(QStringLiteral("已取消"));
-    if (instanceDir.isEmpty()) return fail(QStringLiteral("实例目录为空，无法准备客户端"));
+    if (isCancelled()) return fail(i18n::text("compat.jars.cancelled"));
+    if (instanceDir.isEmpty()) return fail(i18n::text("compat.jars.client.instance_dir_empty"));
 
     const bool useReplacement = plan.replacementEnabled && !plan.replacement.isEmpty();
     QList<Patch> activePatches;
@@ -1157,16 +1159,16 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
 
     if (!useReplacement && activePatches.isEmpty()) {
         // 没有核心变更：直接使用共享的原版客户端 JAR，不复制、不写入缓存。
-        if (baseJar.isEmpty()) return fail(QStringLiteral("未指定基础客户端 JAR"));
+        if (baseJar.isEmpty()) return fail(i18n::text("compat.jars.client.no_base_jar"));
         if (!QFileInfo(baseJar).isFile())
-            return fail(QStringLiteral("找不到基础客户端 JAR：%1").arg(baseJar));
+            return fail(i18n::text("compat.jars.client.base_jar_not_found").arg(baseJar));
         if (clientJar) *clientJar = baseJar;
         return true;
     }
 
     QString replacementPath;
     if (useReplacement) {
-        if (!verifiedArtifact(instanceDir, plan.replacement, QStringLiteral("替换 JAR"),
+        if (!verifiedArtifact(instanceDir, plan.replacement, i18n::text("compat.jars.client.role_replacement"),
                               &replacementPath, nullptr, error))
             return false;
     }
@@ -1185,13 +1187,13 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
     QByteArray baseDigest;
     if (useReplacement) {
         basePath = replacementPath;
-        if (!verifiedArtifact(instanceDir, plan.replacement, QStringLiteral("替换 JAR"), nullptr,
+        if (!verifiedArtifact(instanceDir, plan.replacement, i18n::text("compat.jars.client.role_replacement"), nullptr,
                               &baseDigest, error))
             return false;
     } else {
-        if (baseJar.isEmpty()) return fail(QStringLiteral("未指定基础客户端 JAR"));
+        if (baseJar.isEmpty()) return fail(i18n::text("compat.jars.client.no_base_jar"));
         if (!QFileInfo(baseJar).isFile())
-            return fail(QStringLiteral("找不到基础客户端 JAR：%1").arg(baseJar));
+            return fail(i18n::text("compat.jars.client.base_jar_not_found").arg(baseJar));
         basePath = baseJar;
         if (!sha256File(basePath, &baseDigest, error)) return false;
     }
@@ -1207,9 +1209,9 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
     patchPaths.reserve(activePatches.size());
     for (const Patch &patch : activePatches) {
         if (!isLowerHex64(patch.hash))
-            return fail(QStringLiteral("补丁「%1」的哈希格式无效：%2").arg(patch.name, patch.hash));
+            return fail(i18n::text("compat.jars.client.patch_invalid_hash").arg(patch.name, patch.hash));
         QString blobPath;
-        if (!verifiedArtifact(instanceDir, patch.hash, QStringLiteral("补丁「%1」").arg(patch.name),
+        if (!verifiedArtifact(instanceDir, patch.hash, i18n::text("compat.jars.client.role_patch").arg(patch.name),
                               &blobPath, nullptr, error))
             return false;
         patchPaths.append(blobPath);
@@ -1224,7 +1226,7 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
     {
         QString boundaryError;
         if (!managedDirectory(instanceDir, kClientsRel, false, &clientsDir, &clientsCanonical, &boundaryError)) {
-            setError(error, QStringLiteral("客户端缓存不可用：%1").arg(boundaryError));
+            setError(error, i18n::text("compat.jars.client.cache_unavailable").arg(boundaryError));
             return false;
         }
     }
@@ -1261,17 +1263,17 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
     {
         Source base;
         base.path = basePath;
-        base.role = useReplacement ? QStringLiteral("替换 JAR") : QStringLiteral("基础客户端 JAR");
-        if (isCancelled()) return fail(QStringLiteral("已取消"));
+        base.role = useReplacement ? i18n::text("compat.jars.client.role_replacement") : i18n::text("compat.jars.client.role_base");
+        if (isCancelled()) return fail(i18n::text("compat.jars.cancelled"));
         if (!scanArchive(basePath, limits, ScanPurpose::Index, &base.scan, error, cancelled)) return false;
         sources.append(base);
     }
     for (int i = 0; i < activePatches.size(); ++i) {
-        if (isCancelled()) return fail(QStringLiteral("已取消"));
+        if (isCancelled()) return fail(i18n::text("compat.jars.cancelled"));
         const Patch &patch = activePatches.at(i);
         Source source;
         source.path = patchPaths.at(i);
-        source.role = QStringLiteral("补丁「%1」").arg(patch.name);
+        source.role = i18n::text("compat.jars.client.role_patch").arg(patch.name);
         if (!scanArchive(source.path, limits, ScanPurpose::Index, &source.scan, error, cancelled))
             return false;
         sources.append(source);
@@ -1288,7 +1290,7 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
             QList<ManifestAttr> parsed;
             QString why;
             if (!parseManifestMain(scan.manifest, &parsed, &why))
-                return fail(QStringLiteral("%1 的 MANIFEST.MF 无效：%2").arg(sources.at(i).role, why));
+                return fail(i18n::text("compat.jars.client.manifest_invalid").arg(sources.at(i).role, why));
             mergeManifest(&manifestAttrs, &manifestPositions, parsed);
         }
         for (const ScannedEntry &entry : scan.entries) {
@@ -1308,15 +1310,15 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
     }
     const QByteArray manifestBytes = formatManifest(finalizeManifest(manifestAttrs));
     if (qint64(finalRefs.size()) + 1 > limits.maxEntries)
-        return fail(QStringLiteral("合成后的客户端 JAR 条目过多（超过 %1 项）").arg(limits.maxEntries));
+        return fail(i18n::text("compat.jars.client.too_many_entries").arg(limits.maxEntries));
     if (outputBytes + manifestBytes.size() > limits.maxTotalBytes)
-        return fail(QStringLiteral("合成后的客户端 JAR 过大（超过 %1 字节）").arg(limits.maxTotalBytes));
+        return fail(i18n::text("compat.jars.client.too_large").arg(limits.maxTotalBytes));
 
     // 创建/核对客户端缓存目录：仍必须在实例内且不含符号链接。
     {
         QString boundaryError;
         if (!managedDirectory(instanceDir, kClientsRel, true, &clientsDir, &clientsCanonical, &boundaryError)) {
-            setError(error, QStringLiteral("客户端缓存不可用：%1").arg(boundaryError));
+            setError(error, i18n::text("compat.jars.client.cache_unavailable").arg(boundaryError));
             return false;
         }
     }
@@ -1326,20 +1328,20 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
         const QFileInfo info(target);
         if (info.isSymLink()) {
             if (!QFile::remove(target))
-                return fail(QStringLiteral("无法移除客户端缓存符号链接：%1").arg(target));
+                return fail(i18n::text("compat.jars.client.remove_symlink_failed").arg(target));
         } else if (info.exists() && !info.isFile()) {
-            return fail(QStringLiteral("客户端缓存路径被非普通文件占用，拒绝覆盖：%1").arg(target));
+            return fail(i18n::text("compat.jars.client.cache_path_occupied").arg(target));
         }
     }
     QSaveFile outputFile(outputPath);
     if (!outputFile.open(QIODevice::WriteOnly))
-        return fail(QStringLiteral("无法写入客户端缓存 %1：%2").arg(outputPath, outputFile.errorString()));
+        return fail(i18n::text("compat.jars.client.write_cache_failed").arg(outputPath, outputFile.errorString()));
 
     Utf8LocaleGuard locale;
     archive *writer = archive_write_new();
     if (!writer) {
         outputFile.cancelWriting();
-        return fail(QStringLiteral("无法初始化 JAR 写入器"));
+        return fail(i18n::text("compat.jars.client.writer_init_failed"));
     }
     auto failWrite = [&](const QString &message) {
         if (writer) {
@@ -1350,15 +1352,15 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
         return fail(message);
     };
     if (archive_write_set_format_zip(writer) != ARCHIVE_OK)
-        return failWrite(QStringLiteral("无法配置 JAR 写入格式：%1").arg(archiveError(writer)));
+        return failWrite(i18n::text("compat.jars.client.writer_format_failed").arg(archiveError(writer)));
     // 优先使用 deflate 压缩；个别 libarchive 构建未带 zlib 时退回库默认方式。
     archive_write_set_format_option(writer, "zip", "compression", "deflate");
     // 自定义写出回调默认把最后一块补齐到 10240 字节；JAR 末尾多出的零会让中央目录结束
     // 记录不在文件末尾，Java 的 JarFile 将拒绝读取，因此关闭补齐。
     if (archive_write_set_bytes_in_last_block(writer, 1) != ARCHIVE_OK)
-        return failWrite(QStringLiteral("无法配置 JAR 写出块：%1").arg(archiveError(writer)));
+        return failWrite(i18n::text("compat.jars.client.writer_block_failed").arg(archiveError(writer)));
     if (archive_write_open2(writer, &outputFile, saveOpen, saveWrite, saveClose, nullptr) != ARCHIVE_OK)
-        return failWrite(QStringLiteral("无法写入客户端缓存 %1：%2").arg(outputPath, archiveError(writer)));
+        return failWrite(i18n::text("compat.jars.client.write_cache_failed").arg(outputPath, archiveError(writer)));
 
     // MANIFEST.MF 放在第一个条目，兼容按流读取清单的工具。
     {
@@ -1368,69 +1370,69 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
         if (manifestBytes.size() > 0
             && archive_write_data(writer, manifestBytes.constData(), size_t(manifestBytes.size()))
                    != manifestBytes.size())
-            return failWrite(QStringLiteral("写入 MANIFEST.MF 失败：%1").arg(archiveError(writer)));
+            return failWrite(i18n::text("compat.jars.client.write_manifest_failed").arg(archiveError(writer)));
     }
 
     QByteArray buffer(kChunkSize, Qt::Uninitialized);
     for (int i = 0; i < sources.size(); ++i) {
         if (needed.at(i).isEmpty()) continue;
-        if (isCancelled()) return failWrite(QStringLiteral("已取消"));
+        if (isCancelled()) return failWrite(i18n::text("compat.jars.cancelled"));
         ReaderPtr reader(archive_read_new());
-        if (!reader) return failWrite(QStringLiteral("无法初始化 JAR 读取器"));
+        if (!reader) return failWrite(i18n::text("compat.jars.jar.reader_init_failed"));
         archive_read_support_filter_all(reader.get());
         archive_read_support_format_zip(reader.get());
         if (!openArchiveReader(reader.get(), sources.at(i).path))
-            return failWrite(QStringLiteral("%1 无法读取：%2")
+            return failWrite(i18n::text("compat.jars.client.unreadable")
                                  .arg(sources.at(i).role, archiveError(reader.get())));
         int writtenForSource = 0;
         archive_entry *entry = nullptr;
         while (true) {
-            if (isCancelled()) return failWrite(QStringLiteral("已取消"));
+            if (isCancelled()) return failWrite(i18n::text("compat.jars.cancelled"));
             const int rc = archive_read_next_header(reader.get(), &entry);
             if (rc == ARCHIVE_EOF) break;
             if (rc != ARCHIVE_OK)
-                return failWrite(QStringLiteral("%1 的缓存损坏，无法读取：%2")
+                return failWrite(i18n::text("compat.jars.client.cache_corrupt_unreadable")
                                      .arg(sources.at(i).role, archiveError(reader.get())));
             const QString name = entryPath(entry);
             if (!needed.at(i).contains(name)) {
                 if (archive_read_data_skip(reader.get()) != ARCHIVE_OK)
-                    return failWrite(QStringLiteral("%1 的缓存损坏：%2")
+                    return failWrite(i18n::text("compat.jars.client.cache_corrupt")
                                          .arg(sources.at(i).role, archiveError(reader.get())));
                 continue;
             }
             const FinalRef ref = finalRefs.value(name);
             if (ref.source != i)
-                return failWrite(QStringLiteral("内部错误：条目归属不一致 %1").arg(name));
+                return failWrite(i18n::text("compat.jars.client.internal_entry_owner").arg(name));
             QString why;
             if (!writeEntryHeader(writer, name, ref.size, &why)) return failWrite(why);
             qint64 fed = 0;
             while (true) {
-                if (isCancelled()) return failWrite(QStringLiteral("已取消"));
+                if (isCancelled()) return failWrite(i18n::text("compat.jars.cancelled"));
                 const la_ssize_t n = archive_read_data(reader.get(), buffer.data(), buffer.size());
                 if (n == 0) break;
                 if (n < 0)
-                    return failWrite(QStringLiteral("%1 的条目 %2 无法读取：%3")
+                    return failWrite(i18n::text("compat.jars.client.entry_unreadable")
                                          .arg(sources.at(i).role, name, archiveError(reader.get())));
                 if (fed + n > ref.size)
-                    return failWrite(QStringLiteral("%1 的条目 %2 数据超过声明大小")
+                    return failWrite(i18n::text("compat.jars.client.entry_exceeds_declared")
                                          .arg(sources.at(i).role, name));
                 const la_ssize_t put = archive_write_data(writer, buffer.constData(), size_t(n));
                 if (put != n)
-                    return failWrite(QStringLiteral("写入条目 %1 失败：%2").arg(name, archiveError(writer)));
+                    return failWrite(i18n::text("compat.jars.client.write_entry_failed").arg(name, archiveError(writer)));
                 fed += n;
             }
             if (fed != ref.size)
-                return failWrite(QStringLiteral("%1 的条目 %2 数据大小与声明不一致")
+                return failWrite(i18n::text("compat.jars.client.entry_size_mismatch")
                                      .arg(sources.at(i).role, name));
             ++writtenForSource;
         }
         if (writtenForSource != needed.at(i).size())
-            return failWrite(QStringLiteral("%1 的缓存条目与索引不一致").arg(sources.at(i).role));
+            return failWrite(i18n::text("compat.jars.client.entry_index_mismatch").arg(sources.at(i).role));
     }
 
     if (archive_write_close(writer) != ARCHIVE_OK) {
         const QString detail = archiveError(writer);
-        return failWrite(QStringLiteral("无法完成客户端 JAR 写入：%1").arg(detail));
+        return failWrite(i18n::text("compat.jars.client.finish_write_failed").arg(detail));
     }
     archive_write_free(writer);
     writer = nullptr;
@@ -1446,13 +1448,13 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
         }
         if (!samePath(stillDir, clientsDir) || !samePath(stillCanonical, clientsCanonical)) {
             outputFile.cancelWriting();
-            return fail(QStringLiteral("客户端缓存目录在写入期间发生变化，已取消写入：%1").arg(clientsDir));
+            return fail(i18n::text("compat.jars.client.cache_dir_changed").arg(clientsDir));
         }
     }
     if (!outputFile.commit()) {
         const QString detail = outputFile.errorString();
         outputFile.cancelWriting();
-        return fail(QStringLiteral("无法保存客户端缓存 %1：%2").arg(outputPath, detail));
+        return fail(i18n::text("compat.jars.client.save_cache_failed").arg(outputPath, detail));
     }
 
     // 提交后核对输出确实是受管目录内的普通文件，再按内容计算摘要；指纹写失败不影响本次结果。
@@ -1460,7 +1462,7 @@ bool prepareClient(const Plan &plan, const QString &instanceDir, const QString &
     const QString savedCanonical = savedOutput.canonicalFilePath();
     if (savedOutput.isSymLink() || !savedOutput.isFile() || clientsCanonical.size() == 0
         || !samePath(savedCanonical, clientsCanonical + QLatin1Char('/') + key + QStringLiteral(".jar"))) {
-        return fail(QStringLiteral("客户端缓存写入后校验失败：%1").arg(outputPath));
+        return fail(i18n::text("compat.jars.client.cache_verify_failed").arg(outputPath));
     }
     QByteArray outDigest;
     if (sha256File(savedCanonical, &outDigest, nullptr)) {

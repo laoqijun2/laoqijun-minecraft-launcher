@@ -1,5 +1,6 @@
 #include "importcontroller.h"
 
+#include "i18n.h"
 #include "onboarding.h"
 
 #include <QDir>
@@ -57,6 +58,11 @@ ImportController::ImportController(const ImportControllerOptions &options, QObje
     }
     connect(&m_importWatcher, &QFutureWatcher<ImportApp::Result>::finished, this,
             &ImportController::importJobFinished);
+    // 语言热切换：已保存的状态文案（Message）在 getter 重新渲染。只发只读展示通知，
+    // 不发 previewChanged/itemsChanged/resultChanged，避免面板重算建议名称、取消选项或导入结果。
+    if (I18n *context = I18n::instance()) {
+        connect(context, &I18n::languageChanged, this, [this] { emit retranslated(); });
+    }
 }
 
 ImportController::~ImportController()
@@ -103,9 +109,9 @@ bool ImportController::canImport() const
     return QFileInfo(effectiveJavaExecutable()).isFile();
 }
 
-void ImportController::setStatus(const QString &text)
+void ImportController::setStatus(const i18n::Message &text)
 {
-    if (m_statusText == text) return;
+    if (m_statusText.render() == text.render()) return;
     m_statusText = text;
     emit statusChanged();
 }
@@ -243,53 +249,53 @@ void ImportController::refreshItemState()
     // 摘要与可导入说明沿用经典 ImportDialog::showProblems 的语义。
     if (m_preview.kind == ImportKind::ZipArchive) {
         const auto source = m_preview.inheritedFrom.isEmpty()
-            ? QStringLiteral("独立版本描述")
-            : QStringLiteral("继承 %1").arg(m_preview.inheritedFrom);
+            ? i18n::text("imports.archive.source_standalone")
+            : i18n::text("imports.archive.source_inherited").arg(m_preview.inheritedFrom);
         const auto reuse = m_preview.reuseRoot.isEmpty()
-            ? QStringLiteral("没有可复用的游戏目录")
-            : QStringLiteral("复用 %1").arg(m_preview.reuseRoot);
+            ? i18n::text("imports.archive.reuse_none")
+            : i18n::text("imports.archive.reuse_root").arg(m_preview.reuseRoot);
         m_summary = m_preview.canPrepare
-            ? QStringLiteral("实验版 %1 · %2 · %3 · 可复用 %4 项，需准备 %5 项 %6")
-                  .arg(m_preview.version.isEmpty() ? QStringLiteral("未识别") : m_preview.version,
-                       source, reuse, QString::number(m_preview.reusableFiles),
-                       QString::number(m_preview.downloadFiles), importSizeText(m_preview.downloadBytes))
-            : QStringLiteral("实验版 %1 · %2 · %3 · 只读复用 %4 项，待补 %5 项")
-                  .arg(m_preview.version.isEmpty() ? QStringLiteral("未识别") : m_preview.version,
-                       source, reuse, QString::number(m_reuseCount),
-                       QString::number(m_preview.pending.size()));
+            ? i18n::message("imports.summary.archive_preparable",
+                            {m_preview.version.isEmpty() ? i18n::text("imports.common.unknown") : m_preview.version,
+                             source, reuse, QString::number(m_preview.reusableFiles),
+                             QString::number(m_preview.downloadFiles), importSizeText(m_preview.downloadBytes)})
+            : i18n::message("imports.summary.archive_pending",
+                            {m_preview.version.isEmpty() ? i18n::text("imports.common.unknown") : m_preview.version,
+                             source, reuse, QString::number(m_reuseCount),
+                             QString::number(m_preview.pending.size())});
     } else {
-        m_summary = QStringLiteral("目标实例：%1 · %2 · 只读复用 %3 项（不复制），可复制 %4 项 %5")
-                        .arg(m_preview.version.isEmpty() ? QStringLiteral("未识别") : m_preview.version,
-                             m_preview.versionDirectory.isEmpty()
-                                 ? QString()
-                                 : QFileInfo(m_preview.versionDirectory).fileName(),
-                             QString::number(m_reuseCount), QString::number(m_copyCount),
-                             m_copySizeText);
+        m_summary = i18n::message("imports.summary.folder_import",
+                                  {m_preview.version.isEmpty() ? i18n::text("imports.common.unknown") : m_preview.version,
+                                   m_preview.versionDirectory.isEmpty()
+                                       ? QString()
+                                       : QFileInfo(m_preview.versionDirectory).fileName(),
+                                   QString::number(m_reuseCount), QString::number(m_copyCount),
+                                   m_copySizeText});
     }
 
     QStringList pending = m_preview.problems;
     if (!QFileInfo(effectiveJavaExecutable()).isFile())
-        pending.prepend(QStringLiteral("尚未选择可用的 Java 运行时"));
+        pending.prepend(i18n::text("imports.error.java_not_selected"));
     m_problems = pending;
     if (pending.isEmpty() && m_preview.pending.isEmpty()) {
         if (m_preview.canPrepare && m_preview.downloadFiles > 0) {
-            m_problemsText = QStringLiteral("可导入；将按版本描述声明的地址准备 %1 项（%2），已可复用 %3 项。")
-                                 .arg(QString::number(m_preview.downloadFiles),
-                                      importSizeText(m_preview.downloadBytes),
-                                      QString::number(m_preview.reusableFiles));
+            m_problemsText = i18n::message("imports.status.archive_preparable",
+                                           {QString::number(m_preview.downloadFiles),
+                                            importSizeText(m_preview.downloadBytes),
+                                            QString::number(m_preview.reusableFiles)});
             m_problemsLevel = 0;
         } else {
-            m_problemsText = QStringLiteral("文件齐备，可启动。");
+            m_problemsText = i18n::message("imports.status.files_ready");
             m_problemsLevel = 1;
         }
     } else if (pending.isEmpty()) {
-        m_problemsText = QStringLiteral("可导入；待补 %1 项：%2")
-                             .arg(QString::number(m_preview.pending.size()),
-                                  m_preview.pending.join(QStringLiteral("；")));
+        m_problemsText = i18n::message("imports.status.pending_items",
+                                       {QString::number(m_preview.pending.size()),
+                                        m_preview.pending.join(i18n::text("imports.list_separator"))});
         m_problemsLevel = 2;
     } else {
-        m_problemsText = QStringLiteral("待处理 %1 项：%2")
-                             .arg(QString::number(pending.size()), pending.join(QStringLiteral("；")));
+        m_problemsText = i18n::message("imports.status.problems",
+                                       {QString::number(pending.size()), pending.join(i18n::text("imports.list_separator"))});
         m_problemsLevel = 2;
     }
 }
@@ -330,7 +336,7 @@ bool ImportController::runPreview()
     QString error;
     if (!m_app.preview(source, options, &result, &error)) {
         m_problems = result.problems;
-        m_problemsText = error.isEmpty() ? QStringLiteral("无法读取这个来源") : error;
+        m_problemsText = error.isEmpty() ? i18n::message("imports.error.preview_failed") : i18n::Message::raw(error);
         m_problemsLevel = 2;
         emit previewChanged();
         emit itemsChanged();
@@ -344,7 +350,7 @@ bool ImportController::runPreview()
         if (item.writable) m_selected.insert(item.relativePath);
     }
     refreshItemState();
-    m_statusText = QStringLiteral("已识别 %1 个版本；确认内容后点「导入」。").arg(result.versions.size());
+    m_statusText = i18n::message("imports.status.preview_ready", {result.versions.size()});
     emit previewChanged();
     emit itemsChanged();
     emit statusChanged();
@@ -369,7 +375,7 @@ bool ImportController::chooseVersion(const QString &versionDirectory)
     ImportPreview switched;
     QString error;
     if (!m_app.preview(source, options, &switched, &error)) {
-        m_problemsText = error.isEmpty() ? QStringLiteral("无法预览这个版本") : error;
+        m_problemsText = error.isEmpty() ? i18n::message("imports.error.preview_version_failed") : i18n::Message::raw(error);
         m_problemsLevel = 2;
         emit previewChanged();
         return false;
@@ -385,7 +391,7 @@ bool ImportController::chooseVersion(const QString &versionDirectory)
         if (item.writable) m_selected.insert(item.relativePath);
     }
     refreshItemState();
-    m_statusText = QStringLiteral("已识别 %1 个版本；确认内容后点「导入」。").arg(switched.versions.size());
+    m_statusText = i18n::message("imports.status.preview_ready", {switched.versions.size()});
     emit previewChanged();
     emit itemsChanged();
     emit statusChanged();
@@ -418,25 +424,27 @@ void ImportController::startImport()
     if (m_importing || m_imported) return;
     m_error.clear();
     m_store.load();
-    if (!m_store.storageAvailable(&m_error)) {
+    QString storageError;
+    if (!m_store.storageAvailable(&storageError)) {
+        m_error = i18n::Message::raw(storageError);
         emit resultChanged();
         return;
     }
     m_resultText.clear();
     m_canceled = false;
     if (!m_preview.valid()) {
-        m_error = QStringLiteral("请先预览来源。");
+        m_error = i18n::message("imports.error.preview_required");
         emit resultChanged();
         return;
     }
     if (!m_preview.problems.isEmpty()) {
-        m_error = QStringLiteral("还有待处理项，暂时不能导入：") + m_preview.problems.value(0);
+        m_error = i18n::message("imports.error.pending_block_import", {m_preview.problems.value(0)});
         emit resultChanged();
         return;
     }
     const auto java = effectiveJavaExecutable();
     if (!QFileInfo(java).isFile()) {
-        m_error = QStringLiteral("请先在首页选择可用的 Java 运行时。");
+        m_error = i18n::message("imports.error.java_select_on_home");
         emit resultChanged();
         return;
     }
@@ -445,8 +453,8 @@ void ImportController::startImport()
     m_progressCurrent = 0;
     m_progressTotal = 0;
     m_progressText = m_preview.kind == ImportKind::ZipArchive
-        ? QStringLiteral("正在准备实验版内容…")
-        : QStringLiteral("正在复制选定的内容…");
+        ? i18n::message("imports.progress.preparing_archive")
+        : i18n::message("imports.progress.copying_selected");
     auto cancel = std::make_shared<std::atomic_bool>(false);
     m_cancelFlag = cancel;
     emit importingChanged();
@@ -467,7 +475,7 @@ void ImportController::startImport()
                     if (!guard) return;
                     guard->m_progressCurrent = copying;
                     guard->m_progressTotal = total;
-                    guard->m_progressText = QStringLiteral("正在处理 %1 / %2 个文件…").arg(copying).arg(total);
+                    guard->m_progressText = i18n::message("imports.progress.handling_files", {copying, total});
                     emit guard->progressChanged();
                 }, Qt::QueuedConnection);
             }
@@ -482,7 +490,7 @@ void ImportController::cancelImport()
     if (!m_importing) return;
     if (m_cancelFlag && m_cancelFlag->load()) return; // 已经请求取消：不重复发进度更新/递归
     if (m_cancelFlag) m_cancelFlag->store(true);
-    m_progressText = QStringLiteral("正在取消；已复制的临时内容会被清理，原件不受影响。");
+    m_progressText = i18n::message("imports.progress.canceling");
     emit progressChanged();
 }
 
@@ -521,13 +529,13 @@ void ImportController::importJobFinished()
         m_canceled = false;
         m_importedInstanceId = result.instance.id;
         m_importedInstanceName = result.instance.name;
-        const auto pendingNote = m_preview.pending.isEmpty()
+        const QString pendingNote = m_preview.pending.isEmpty()
             ? QString()
-            : QStringLiteral("（待补 %1 项，补齐前启动会说明缺件）").arg(m_preview.pending.size());
-        m_resultText = (m_preview.kind == ImportKind::ZipArchive
-                            ? QStringLiteral("已导入实验版实例 %1%2；压缩包与已有实例保持原样。")
-                            : QStringLiteral("已导入实例 %1%2；只复制了选定的内容，原件保持原样。"))
-                           .arg(result.instance.name, pendingNote);
+            : i18n::text("imports.result.pending_note").arg(m_preview.pending.size());
+        m_resultText = i18n::message(m_preview.kind == ImportKind::ZipArchive
+                            ? "imports.result.archive_imported"
+                            : "imports.result.folder_imported",
+                           {result.instance.name, pendingNote});
         m_error.clear();
         emit resultChanged();
         emit previewChanged();
@@ -540,11 +548,11 @@ void ImportController::importJobFinished()
     m_canceled = result.canceled;
     if (result.canceled) {
         m_error = result.error.isEmpty()
-            ? QStringLiteral("已取消导入；原件和已有实例保持原样。")
-            : result.error;
+            ? i18n::message("imports.result.canceled")
+            : i18n::Message::raw(result.error);
     } else {
-        m_error = QStringLiteral("导入失败：%1")
-                      .arg(result.error.isEmpty() ? QStringLiteral("无法完成导入") : result.error);
+        m_error = i18n::message("imports.result.failed",
+                               {result.error.isEmpty() ? i18n::text("imports.error.import_unknown_failure") : result.error});
     }
     m_resultText.clear();
     refreshPreviewQuietly();

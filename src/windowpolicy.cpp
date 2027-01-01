@@ -1,4 +1,5 @@
 #include "windowpolicy.h"
+#include "i18n.h"
 
 #include <QDir>
 #include <QFile>
@@ -70,17 +71,17 @@ bool WindowSettings::save(WindowPreference preference, QString *error)
                            {QStringLiteral("preference"), preferenceKey(preference)}};
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        assignError(error, QStringLiteral("无法创建设置目录 %1").arg(info.absolutePath()));
+        assignError(error, i18n::text("app.windowpolicy.error.create_data_dir").arg(info.absolutePath()));
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        assignError(error, QStringLiteral("无法写入窗口设置 %1").arg(path));
+        assignError(error, i18n::text("app.windowpolicy.error.write_window_setting").arg(path));
         return false;
     }
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!file.commit()) {
-        assignError(error, QStringLiteral("无法保存窗口设置 %1").arg(path));
+        assignError(error, i18n::text("app.windowpolicy.error.save_window_setting").arg(path));
         return false;
     }
     current = preference;

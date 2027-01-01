@@ -1,5 +1,6 @@
 #include "optifineinstall.h"
 
+#include "i18n.h"
 #include "java.h"
 #include "versionmeta.h"
 #include "zip.h"
@@ -69,12 +70,12 @@ QString sha1OfFile(const QString &path, QString *error)
 {
     QFile file(path);
     if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("无法读取 %1").arg(path);
+        if (error) *error = i18n::text("opti.install.error.read_file").arg(path);
         return {};
     }
     QCryptographicHash digest(QCryptographicHash::Sha1);
     if (!digest.addData(&file)) {
-        if (error) *error = QStringLiteral("读取失败 %1").arg(path);
+        if (error) *error = i18n::text("opti.install.error.read_file_failed").arg(path);
         return {};
     }
     return QString::fromLatin1(digest.result().toHex());
@@ -83,12 +84,12 @@ QString sha1OfFile(const QString &path, QString *error)
 bool writeFile(const QString &path, const QByteArray &body, QString *error)
 {
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
-        *error = QStringLiteral("无法建立目录 %1").arg(QFileInfo(path).absolutePath());
+        *error = i18n::text("opti.install.error.mkdir").arg(QFileInfo(path).absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(body) != body.size() || !file.commit()) {
-        *error = QStringLiteral("无法写入 %1：%2").arg(path, file.errorString());
+        *error = i18n::text("opti.install.error.write_file").arg(path, file.errorString());
         return false;
     }
     return true;
@@ -97,12 +98,12 @@ bool writeFile(const QString &path, const QByteArray &body, QString *error)
 bool copyFile(const QString &source, const QString &target, QString *error)
 {
     if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
-        *error = QStringLiteral("无法建立目录 %1").arg(QFileInfo(target).absolutePath());
+        *error = i18n::text("opti.install.error.mkdir").arg(QFileInfo(target).absolutePath());
         return false;
     }
     QFile::remove(target);
     if (!QFile::copy(source, target)) {
-        *error = QStringLiteral("无法复制 %1 到 %2").arg(source, target);
+        *error = i18n::text("opti.install.error.copy_file").arg(source, target);
         return false;
     }
     return true;
@@ -216,20 +217,20 @@ bool readOptiFineVersionFromJar(const QString &jarPath, QString *version, QStrin
         QByteArray body;
         bool found = false;
         if (!readZipEntry(jarPath, name, &body, &found, &readError, inspectLimits())) {
-            *error = QStringLiteral("无法读取 %1 中的 %2：%3").arg(jarPath, name, readError);
+            *error = i18n::text("opti.install.error.read_jar_entry").arg(jarPath, name, readError);
             return false;
         }
         if (!found) continue;
         QString extracted;
         if (!embeddedVersion(body, &extracted)) continue;
         if (!splitOptiFineVersion(extracted, nullptr, nullptr)) {
-            *error = QStringLiteral("%1 内的 OptiFine 版本标识无效：%2").arg(jarPath, extracted);
+            *error = i18n::text("opti.install.error.jar_invalid_version_id").arg(jarPath, extracted);
             return false;
         }
         *version = extracted;
         return true;
     }
-    *error = QStringLiteral("%1 中找不到 OptiFine 版本标记").arg(jarPath);
+    *error = i18n::text("opti.install.error.jar_missing_version_marker").arg(jarPath);
     return false;
 }
 
@@ -241,7 +242,7 @@ bool verifyOptiFineArtifacts(const QString &versionsRoot, const QString &librari
     QString build;
     const auto game = gameFromFullId(fullId, &build);
     if (game.isEmpty() || !safeProfileId(fullId)) {
-        addIssue(issues, QStringLiteral("OptiFine 版本标识无效：%1").arg(fullId));
+        addIssue(issues, i18n::text("opti.common.invalid_version_id").arg(fullId));
         return false;
     }
     const QString expectedVersion = QStringLiteral("OptiFine_") + game + '_' + build;
@@ -252,20 +253,20 @@ bool verifyOptiFineArtifacts(const QString &versionsRoot, const QString &librari
     const auto profileJarPath = QDir(profileDirectory).filePath(fullId + QStringLiteral(".jar"));
 
     if (!QFileInfo(profileDirectory).isDir())
-        addIssue(issues, QStringLiteral("缺少 OptiFine 版本目录 versions/%1").arg(fullId));
+        addIssue(issues, i18n::text("opti.install.profile.missing_version_directory").arg(fullId));
     QJsonObject profile;
     QString profileError;
     if (!mcmeta::readObject(profileJsonPath, &profile, &profileError)) {
-        addIssue(issues, QStringLiteral("缺少或无法读取 OptiFine 版本描述：%1").arg(profileError));
+        addIssue(issues, i18n::text("opti.install.profile.missing_or_unreadable_json").arg(profileError));
         return false;
     }
     if (profile.value(QStringLiteral("id")).toString() != fullId)
-        addIssue(issues, QStringLiteral("OptiFine 版本描述里的标识与目录名不一致"));
+        addIssue(issues, i18n::text("opti.install.profile.id_mismatch"));
     if (profile.value(QStringLiteral("inheritsFrom")).toString() != game)
-        addIssue(issues, QStringLiteral("OptiFine 版本描述没有继承目标游戏版本 %1").arg(game));
+        addIssue(issues, i18n::text("opti.install.profile.inherits_mismatch").arg(game));
     if (profile.value(QStringLiteral("mainClass")).toString()
         != QStringLiteral("net.minecraft.launchwrapper.Launch")) {
-        addIssue(issues, QStringLiteral("OptiFine 版本描述的主类不是 net.minecraft.launchwrapper.Launch"));
+        addIssue(issues, i18n::text("opti.install.profile.main_class_invalid"));
     }
     const auto gameArguments = profile.value(QStringLiteral("arguments")).toObject()
                                    .value(QStringLiteral("game")).toArray();
@@ -278,7 +279,7 @@ bool verifyOptiFineArtifacts(const QString &versionsRoot, const QString &librari
         }
     }
     if (!tweaker)
-        addIssue(issues, QStringLiteral("OptiFine 版本描述缺少 --tweakClass optifine.OptiFineTweaker"));
+        addIssue(issues, i18n::text("opti.install.profile.missing_tweak_class"));
 
     QString launchwrapperVersion;
     bool hasOptiFineLibrary = false;
@@ -292,27 +293,27 @@ bool verifyOptiFineArtifacts(const QString &versionsRoot, const QString &librari
         }
     }
     if (!hasOptiFineLibrary)
-        addIssue(issues, QStringLiteral("OptiFine 版本描述缺少 optifine:OptiFine:%1_%2 依赖库")
+        addIssue(issues, i18n::text("opti.install.profile.missing_optifine_library")
                              .arg(game, build));
     if (launchwrapperVersion.isEmpty())
-        addIssue(issues, QStringLiteral("OptiFine 版本描述缺少 launchwrapper-of 依赖库"));
+        addIssue(issues, i18n::text("opti.install.profile.missing_launchwrapper_library"));
 
     if (!QFileInfo(profileJarPath).isFile() || QFileInfo(profileJarPath).size() <= 0)
-        addIssue(issues, QStringLiteral("缺少 OptiFine 版本目录里的客户端文件 %1.jar").arg(fullId));
+        addIssue(issues, i18n::text("opti.install.profile.missing_client_jar").arg(fullId));
 
     const auto optifinePath = libraries.filePath(optiFineLibraryPath(game, build));
     if (!QFileInfo(optifinePath).isFile()) {
-        addIssue(issues, QStringLiteral("缺少 OptiFine 库 libraries/%1")
+        addIssue(issues, i18n::text("opti.install.profile.missing_library_file")
                              .arg(optiFineLibraryPath(game, build)));
     } else {
         QStringList names;
         QString zipError;
         if (!listZipEntries(optifinePath, &names, &zipError, inspectLimits())) {
-            addIssue(issues, QStringLiteral("OptiFine 库不是有效的 JAR：%1").arg(zipError));
+            addIssue(issues, i18n::text("opti.install.profile.invalid_library_jar").arg(zipError));
         } else {
             const QSet<QString> entries(names.begin(), names.end());
             if (!entries.contains(QStringLiteral("optifine/OptiFineTweaker.class")))
-                addIssue(issues, QStringLiteral("OptiFine 库缺少 OptiFineTweaker 类"));
+                addIssue(issues, i18n::text("opti.install.profile.missing_tweaker_class"));
             bool patchedGame = false;
             for (const auto &name : names) {
                 if (name.startsWith(QStringLiteral("srg/com/mojang/"))
@@ -324,13 +325,13 @@ bool verifyOptiFineArtifacts(const QString &versionsRoot, const QString &librari
                 }
             }
             if (!patchedGame)
-                addIssue(issues, QStringLiteral("OptiFine 库中缺少已打补丁的游戏类"));
+                addIssue(issues, i18n::text("opti.install.profile.missing_patched_classes"));
             QString actualVersion;
             QString versionError;
             if (!readOptiFineVersionFromJar(optifinePath, &actualVersion, &versionError)) {
-                addIssue(issues, QStringLiteral("OptiFine 库版本无法确认：%1").arg(versionError));
+                addIssue(issues, i18n::text("opti.install.error.library_version_unconfirmed").arg(versionError));
             } else if (actualVersion != expectedVersion) {
-                addIssue(issues, QStringLiteral("OptiFine 库内嵌版本 %1 与已确认版本 %2 不一致")
+                addIssue(issues, i18n::text("opti.install.error.library_version_mismatch")
                                      .arg(actualVersion, expectedVersion));
             }
         }
@@ -339,7 +340,7 @@ bool verifyOptiFineArtifacts(const QString &versionsRoot, const QString &librari
     if (!launchwrapperVersion.isEmpty()) {
         const auto launchwrapperPath = libraries.filePath(launchwrapperLibraryPath(launchwrapperVersion));
         if (!QFileInfo(launchwrapperPath).isFile()) {
-            addIssue(issues, QStringLiteral("缺少 launchwrapper 库 libraries/%1")
+            addIssue(issues, i18n::text("opti.install.profile.missing_launchwrapper_file")
                                  .arg(launchwrapperLibraryPath(launchwrapperVersion)));
         } else {
             QByteArray body;
@@ -348,8 +349,8 @@ bool verifyOptiFineArtifacts(const QString &versionsRoot, const QString &librari
             if (!readZipEntry(launchwrapperPath, QStringLiteral("net/minecraft/launchwrapper/Launch.class"),
                               &body, &found, &readError, inspectLimits())
                 || !found) {
-                addIssue(issues, QStringLiteral("launchwrapper 库不是可用的 JAR：%1")
-                                     .arg(readError.isEmpty() ? QStringLiteral("缺少 Launch 类")
+                addIssue(issues, i18n::text("opti.install.profile.invalid_launchwrapper_jar")
+                                     .arg(readError.isEmpty() ? i18n::text("opti.install.profile.missing_launch_class")
                                                               : readError));
             }
         }
@@ -376,7 +377,7 @@ bool checkBaseVersion(const QString &gameRoot, const QString &gameVersion, BaseF
                       QString *error)
 {
     if (!safeId(gameVersion)) {
-        *error = QStringLiteral("游戏版本标识无效：%1").arg(gameVersion);
+        *error = i18n::text("opti.common.invalid_game_version").arg(gameVersion);
         return false;
     }
     const QDir root(gameRoot);
@@ -385,45 +386,44 @@ bool checkBaseVersion(const QString &gameRoot, const QString &gameVersion, BaseF
     const auto jarPath = root.filePath(QStringLiteral("versions/") + gameVersion + '/'
                                        + gameVersion + QStringLiteral(".jar"));
     if (!QFileInfo(jsonPath).isFile()) {
-        *error = QStringLiteral("安装 OptiFine 前需要先准备好原版 %1：缺少版本描述 %2")
+        *error = i18n::text("opti.install.error.base_missing_json")
                      .arg(gameVersion, jsonPath);
         return false;
     }
     QJsonObject json;
     QString readError;
     if (!mcmeta::readObject(jsonPath, &json, &readError)) {
-        *error = QStringLiteral("原版版本描述不可用：%1").arg(readError);
+        *error = i18n::text("opti.install.error.base_json_unreadable").arg(readError);
         return false;
     }
     if (json.value(QStringLiteral("id")).toString() != gameVersion) {
-        *error = QStringLiteral("原版版本描述与目标游戏版本不一致：%1").arg(jsonPath);
+        *error = i18n::text("opti.install.error.base_id_mismatch").arg(jsonPath);
         return false;
     }
     if (!json.value(QStringLiteral("arguments")).toObject().value(QStringLiteral("game")).isArray()) {
-        *error = QStringLiteral("当前只支持使用 arguments 启动参数的游戏版本（1.13 及以后）；"
-                                "Minecraft %1 的旧版参数格式尚未接入 OptiFine 安装")
+        *error = i18n::text("opti.install.error.legacy_arguments_unsupported")
                      .arg(gameVersion);
         return false;
     }
     const auto client = json.value(QStringLiteral("downloads")).toObject()
                             .value(QStringLiteral("client")).toObject();
     if (client.isEmpty()) {
-        *error = QStringLiteral("原版版本描述缺少客户端下载信息：%1").arg(jsonPath);
+        *error = i18n::text("opti.install.error.base_missing_client_download").arg(jsonPath);
         return false;
     }
     if (!QFileInfo(jarPath).isFile()) {
-        *error = QStringLiteral("安装 OptiFine 前需要先准备好原版 %1：缺少客户端文件 %2")
+        *error = i18n::text("opti.install.error.base_missing_jar")
                      .arg(gameVersion, jarPath);
         return false;
     }
     const auto clientSha1 = client.value(QStringLiteral("sha1")).toString().trimmed().toLower();
     const auto clientSize = client.value(QStringLiteral("size")).toInteger(-1);
     if (!isHexSha1(clientSha1)) {
-        *error = QStringLiteral("原版版本描述缺少可用的客户端 SHA1 校验值：%1").arg(jsonPath);
+        *error = i18n::text("opti.install.error.base_invalid_client_sha1").arg(jsonPath);
         return false;
     }
     if (!fileMatches(jarPath, clientSha1, clientSize)) {
-        *error = QStringLiteral("原版客户端文件与版本描述不一致，无法在其上安装 OptiFine：%1")
+        *error = i18n::text("opti.install.error.base_client_mismatch")
                      .arg(jarPath);
         return false;
     }
@@ -438,7 +438,7 @@ bool checkBaseVersion(const QString &gameRoot, const QString &gameVersion, BaseF
         fromHint = javaMajor > 0;
     }
     if (javaMajor <= 0) {
-        *error = QStringLiteral("无法确定原版 %1 需要的 Java 版本").arg(gameVersion);
+        *error = i18n::text("opti.install.error.base_java_unknown").arg(gameVersion);
         return false;
     }
 
@@ -464,7 +464,7 @@ QString javaTextFor(int major, const QString &component)
 {
     if (major <= 0) return {};
     return component.isEmpty() ? QStringLiteral("Java %1").arg(major)
-                               : QStringLiteral("Java %1（%2）").arg(major).arg(component);
+                               : i18n::text("opti.install.java.with_component").arg(major).arg(component);
 }
 
 void addCategory(QVector<InstallCategory> *categories, const QString &name, int count, qint64 bytes,
@@ -488,30 +488,30 @@ bool validateOptiFineAutoSource(const OptiFineAutoSource &source, const OptiFine
         if (error) *error = message;
         return false;
     };
-    if (!build.isValid()) return fail(QStringLiteral("没有选择有效的 OptiFine 发行版"));
+    if (!build.isValid()) return fail(i18n::text("opti.common.no_release_selected"));
     if (source.url.isEmpty() || !source.url.isValid())
-        return fail(QStringLiteral("自动获取来源需要完整的 HTTPS 地址"));
+        return fail(i18n::text("opti.install.source.error.invalid_url"));
     if (source.url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0)
-        return fail(QStringLiteral("自动获取来源必须使用 HTTPS：%1").arg(source.url.toString()));
+        return fail(i18n::text("opti.install.source.error.https_required").arg(source.url.toString()));
     if (source.url.host().trimmed().isEmpty() || !source.url.userInfo().isEmpty())
-        return fail(QStringLiteral("自动获取来源的地址无效或包含登录信息"));
+        return fail(i18n::text("opti.install.source.error.invalid_host_or_userinfo"));
     const auto path = source.url.path();
     if (path.contains(QStringLiteral("..")) || path.contains(QStringLiteral("//")))
-        return fail(QStringLiteral("自动获取来源的路径无效：%1").arg(source.url.toString()));
+        return fail(i18n::text("opti.install.source.error.invalid_path").arg(source.url.toString()));
     // 只接受直接指向已确认官方文件名的地址。官方页面 adloadx/downloadx 与广告跳转
     // 地址都不以文件名结尾，因此不会被当成自动来源，也就不会绕过发布方的下载页。
     if (!path.endsWith('/' + build.fileName))
-        return fail(QStringLiteral("自动获取地址必须直接指向 %1，不能是下载页或广告跳转地址：%2")
+        return fail(i18n::text("opti.install.source.error.must_point_to_file")
                         .arg(build.fileName, source.url.toString()));
     const auto sha1 = source.sha1.trimmed().toLower();
     if (!isHexSha1(sha1))
-        return fail(QStringLiteral("自动获取来源必须提供 40 位十六进制 SHA1 校验值"));
+        return fail(i18n::text("opti.install.source.error.invalid_sha1"));
     if (source.size <= 0)
-        return fail(QStringLiteral("自动获取来源必须声明安装包大小，才能在清单中显示待下载量"));
+        return fail(i18n::text("opti.install.source.error.missing_size"));
     // 自动获取的前提是来源得到发布方许可；代码无法核验许可本身，至少要求登记许可依据/发布方，
     // 让调用方与玩家都能看到这次自动下载的依据，而不是一个匿名地址。
     if (source.publisher.trimmed().isEmpty())
-        return fail(QStringLiteral("自动获取来源必须登记发布方或许可依据说明"));
+        return fail(i18n::text("opti.install.source.error.missing_publisher"));
     if (error) error->clear();
     return true;
 }
@@ -528,13 +528,13 @@ bool inspectOptiFinePackage(const QString &packagePath, OptiFinePackage *package
     };
     const QFileInfo info(packagePath);
     if (packagePath.trimmed().isEmpty() || !info.isFile())
-        return fail(QStringLiteral("找不到 OptiFine 安装包文件：%1").arg(packagePath));
+        return fail(i18n::text("opti.install.package.error.not_found").arg(packagePath));
     package->path = info.absoluteFilePath();
     package->size = info.size();
     if (package->size <= 0)
-        return fail(QStringLiteral("OptiFine 安装包为空：%1").arg(package->path));
+        return fail(i18n::text("opti.install.package.error.empty").arg(package->path));
     if (package->size > kMaxPackageBytes)
-        return fail(QStringLiteral("OptiFine 安装包过大（%1 字节），不像官方安装包").arg(package->size));
+        return fail(i18n::text("opti.install.package.error.too_large").arg(package->size));
     QString readError;
     package->sha1 = sha1OfFile(package->path, &readError);
     if (package->sha1.isEmpty()) return fail(readError);
@@ -542,7 +542,7 @@ bool inspectOptiFinePackage(const QString &packagePath, OptiFinePackage *package
     QStringList names;
     QString zipError;
     if (!listZipEntries(package->path, &names, &zipError, inspectLimits()))
-        return fail(QStringLiteral("无法读取 OptiFine 安装包（不是有效的 JAR）：%1").arg(zipError));
+        return fail(i18n::text("opti.install.package.error.unreadable_jar").arg(zipError));
     const QSet<QString> entries(names.begin(), names.end());
 
     QByteArray manifest;
@@ -550,14 +550,14 @@ bool inspectOptiFinePackage(const QString &packagePath, OptiFinePackage *package
     if (!readZipEntry(package->path, QStringLiteral("META-INF/MANIFEST.MF"), &manifest, &found,
                       &readError, inspectLimits())
         || !found) {
-        return fail(QStringLiteral("不是 OptiFine 安装包：缺少 META-INF/MANIFEST.MF"));
+        return fail(i18n::text("opti.install.package.error.missing_manifest"));
     }
     QString mainClass;
     if (!manifestValue(manifest, QStringLiteral("Main-Class"), &mainClass) || mainClass.isEmpty())
-        return fail(QStringLiteral("不是 OptiFine 安装包：清单缺少 Main-Class"));
+        return fail(i18n::text("opti.install.package.error.missing_main_class"));
     package->manifestMainClass = mainClass;
     if (mainClass != QStringLiteral("optifine.InstallerFrame"))
-        return fail(QStringLiteral("不支持的 OptiFine 安装器 Main-Class：%1（只支持官方 InstallerFrame 安装器）")
+        return fail(i18n::text("opti.install.package.error.unsupported_main_class")
                         .arg(mainClass));
 
     const QStringList required = {
@@ -570,28 +570,28 @@ bool inspectOptiFinePackage(const QString &packagePath, OptiFinePackage *package
     };
     for (const auto &name : required) {
         if (!entries.contains(name))
-            return fail(QStringLiteral("不是受支持的 OptiFine 安装包：缺少 %1").arg(name));
+            return fail(i18n::text("opti.install.package.error.missing_entry").arg(name));
     }
     for (const auto &name : names) {
         if (name.startsWith(QStringLiteral("patch/")) && name.endsWith(QStringLiteral(".xdelta")))
             ++package->patchEntries;
     }
     if (package->patchEntries <= 0)
-        return fail(QStringLiteral("OptiFine 安装包不包含客户端补丁（patch/ 下的 .xdelta）"));
+        return fail(i18n::text("opti.install.package.error.missing_patches"));
 
     QByteArray launchwrapperBody;
     found = false;
     if (!readZipEntry(package->path, QStringLiteral("launchwrapper-of.txt"), &launchwrapperBody,
                       &found, &readError, inspectLimits())
         || !found) {
-        return fail(QStringLiteral("无法读取 OptiFine 安装包的 launchwrapper 版本"));
+        return fail(i18n::text("opti.install.package.error.unreadable_launchwrapper_version"));
     }
     const auto launchwrapper = QString::fromLatin1(launchwrapperBody).trimmed();
     static const QRegularExpression launchwrapperPattern(QStringLiteral("^[0-9]+(\\.[0-9]+)*$"));
     if (!launchwrapperPattern.match(launchwrapper).hasMatch())
-        return fail(QStringLiteral("OptiFine 安装包的 launchwrapper 版本无效：%1").arg(launchwrapper));
+        return fail(i18n::text("opti.install.package.error.invalid_launchwrapper_version").arg(launchwrapper));
     if (!entries.contains(QStringLiteral("launchwrapper-of-") + launchwrapper + QStringLiteral(".jar")))
-        return fail(QStringLiteral("OptiFine 安装包缺少 launchwrapper-of-%1.jar").arg(launchwrapper));
+        return fail(i18n::text("opti.install.package.error.missing_launchwrapper_jar").arg(launchwrapper));
     package->launchwrapperVersion = launchwrapper;
 
     // 官方 JAR 同时带有 Forge 模组入口：META-INF/mods.toml、ITransformationService
@@ -624,11 +624,11 @@ bool inspectOptiFinePackage(const QString &packagePath, OptiFinePackage *package
     QString version;
     QString versionError;
     if (!readOptiFineVersionFromJar(package->path, &version, &versionError))
-        return fail(QStringLiteral("不是受支持的 OptiFine 安装包：%1").arg(versionError));
+        return fail(i18n::text("opti.install.package.error.unsupported_package").arg(versionError));
     QString game;
     QString build;
     if (!splitOptiFineVersion(version, &game, &build))
-        return fail(QStringLiteral("OptiFine 安装包内嵌的版本标识无效：%1").arg(version));
+        return fail(i18n::text("opti.install.package.error.invalid_embedded_version").arg(version));
     package->optiFineVersion = version;
     package->gameVersion = game;
     package->build = build;
@@ -646,21 +646,20 @@ bool optiFinePackageMatches(const OptiFinePackage &package, const OptiFineBuild 
         if (error) *error = message;
         return false;
     };
-    if (!expected.isValid()) return fail(QStringLiteral("没有选择有效的 OptiFine 发行版"));
+    if (!expected.isValid()) return fail(i18n::text("opti.common.no_release_selected"));
     if (!package.supported)
-        return fail(package.error.isEmpty() ? QStringLiteral("所选安装包不是受支持的 OptiFine 安装包")
+        return fail(package.error.isEmpty() ? i18n::text("opti.install.package.error.selected_unsupported")
                                             : package.error);
     if (package.gameVersion != expected.gameVersion) {
-        return fail(QStringLiteral("所选安装包是 Minecraft %1 的 %2，与已确认的游戏版本 %3 不匹配；"
-                                   "请重新选择对应版本")
+        return fail(i18n::text("opti.install.package.error.game_mismatch")
                         .arg(package.gameVersion, package.optiFineVersion, expected.gameVersion));
     }
     if (package.build != expected.build) {
-        return fail(QStringLiteral("所选安装包是 OptiFine %1，与已确认的 %2 不匹配；请重新选择")
+        return fail(i18n::text("opti.install.package.error.build_mismatch")
                         .arg(package.build, expected.build));
     }
     if (package.fullId != expected.fullId())
-        return fail(QStringLiteral("所选安装包的版本标识 %1 与已确认的 %2 不一致")
+        return fail(i18n::text("opti.install.package.error.version_id_mismatch")
                         .arg(package.fullId, expected.fullId()));
     if (error) error->clear();
     return true;
@@ -680,9 +679,9 @@ bool buildOptiFineInstallPlan(const OptiFinePlanRequest &request, OptiFineInstal
     if (plan) *plan = OptiFineInstallPlan{};
     if (error) error->clear();
     if (!request.build.isValid())
-        return fail(QStringLiteral("没有选择有效的 OptiFine 发行版"));
+        return fail(i18n::text("opti.common.no_release_selected"));
     if (request.gameRoot.trimmed().isEmpty())
-        return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
+        return fail(i18n::text("opti.common.no_game_dir"));
 
     const QDir root(QFileInfo(request.gameRoot).absoluteFilePath());
     const auto gameRoot = root.absolutePath();
@@ -733,17 +732,15 @@ bool buildOptiFineInstallPlan(const OptiFinePlanRequest &request, OptiFineInstal
                 result.packageCached = true;
                 result.packagePath = cached;
             } else {
-                result.notes << QStringLiteral("缓存中的 OptiFine 安装包未通过核对，将在安装时重新获取。");
+                result.notes << i18n::text("opti.install.plan.note.cached_package_invalid");
             }
         }
         result.downloadBytes = result.packageCached ? 0 : autoSource.size;
         result.reusableBytes = facts.jsonBytes + facts.jarBytes
             + (result.packageCached ? autoSource.size : 0);
         result.totalBytes = facts.jsonBytes + facts.jarBytes + autoSource.size;
-        result.guidance = QStringLiteral(
-            "将从已登记的发布方许可来源（%1）自动获取 %2；安装前核对 SHA1 与内嵌版本，"
-            "不经过广告跳转页或第三方转载站。")
-            .arg(autoSource.publisher.trimmed().isEmpty() ? QStringLiteral("已登记的许可来源")
+        result.guidance = i18n::text("opti.install.plan.guidance.auto_source")
+            .arg(autoSource.publisher.trimmed().isEmpty() ? i18n::text("opti.common.registered_license_source")
                                                            : autoSource.publisher,
                  request.build.fileName);
     } else {
@@ -752,40 +749,37 @@ bool buildOptiFineInstallPlan(const OptiFinePlanRequest &request, OptiFineInstal
         result.downloadBytes = 0;
         result.reusableBytes = facts.jsonBytes + facts.jarBytes;
         result.totalBytes = facts.jsonBytes + facts.jarBytes;
-        result.guidance = QStringLiteral(
-            "未登记允许自动获取 OptiFine 安装包的发布来源。请前往官方下载页 %1 下载与 Minecraft %2 "
-            "匹配的 %3，然后选择该本地安装包继续；已确认的游戏、OptiFine 版本、Java 与目标目录会保留。")
+        result.guidance = i18n::text("opti.install.plan.guidance.manual_source")
             .arg(optiFineDownloadsUrl().toString(), request.build.gameVersion,
                  request.build.fileName);
     }
 
-    addCategory(&result.categories, QStringLiteral("原版游戏（复用）"), 2,
+    addCategory(&result.categories, i18n::source("opti.install.category.base_game_reuse"), 2,
                 facts.jsonBytes + facts.jarBytes, 2, facts.jsonBytes + facts.jarBytes);
-    addCategory(&result.categories, QStringLiteral("OptiFine 安装包"), 1,
+    addCategory(&result.categories, i18n::source("opti.install.category.package"), 1,
                 hasAuto ? autoSource.size : 0, result.packageCached ? 1 : 0,
                 result.packageCached ? autoSource.size : 0);
-    addCategory(&result.categories, QStringLiteral("OptiFine 安装产物"), 4, 0, 0, 0);
+    addCategory(&result.categories, i18n::source("opti.install.category.artifacts"), 4, 0, 0, 0);
 
-    result.notes << QStringLiteral("独立安装：不需要选择 Forge、Fabric 等模组加载器。");
-    result.notes << QStringLiteral("基于已准备好的原版 %1；原版版本描述 %2 与客户端文件会被核对后复用，不会改写原版。")
+    result.notes << i18n::text("opti.install.plan.note.standalone");
+    result.notes << i18n::text("opti.install.plan.note.base_reuse")
                         .arg(request.build.gameVersion)
                         .arg(facts.jsonPath);
-    result.notes << QStringLiteral("Java：%1；运行官方安装器与启动游戏都需要满足该要求的 Java。")
+    result.notes << i18n::text("opti.install.plan.note.java_requirement")
                         .arg(result.javaText);
     if (facts.javaFromHint)
-        result.notes << QStringLiteral("原版版本描述未声明 Java，按已知的 Minecraft %1 要求使用 Java %2。")
+        result.notes << i18n::text("opti.install.plan.note.java_from_hint")
                             .arg(request.build.gameVersion)
                             .arg(facts.javaMajor);
-    result.notes << QStringLiteral("OptiFine 安装产物（版本描述、复制的客户端、OptiFine 库、launchwrapper 库）"
-                                   "由官方安装器生成，大小以实际安装为准。");
+    result.notes << i18n::text("opti.install.plan.note.artifacts");
     if (hasAuto) {
-        result.notes << QStringLiteral("自动获取来源：%1；SHA1 %2；大小 %3 字节。")
+        result.notes << i18n::text("opti.install.plan.note.auto_source")
                             .arg(autoSource.url.toString(), autoSource.sha1.trimmed().toLower())
                             .arg(autoSource.size);
         if (result.packageCached)
-            result.notes << QStringLiteral("使用缓存中已核对的安装包，无需重新下载。");
+            result.notes << i18n::text("opti.install.plan.note.using_cached_package");
     } else {
-        result.notes << QStringLiteral("不会通过广告跳转页、第三方转载站或未经许可的镜像自动下载 OptiFine 安装包。");
+        result.notes << i18n::text("opti.install.plan.note.no_auto_download");
     }
     result.loaded = true;
     if (plan) *plan = result;
@@ -834,7 +828,7 @@ OptiFineInstallerRunner optiFineProcessRunner()
         }
         process.setProcessEnvironment(environment);
         process.setProcessChannelMode(QProcess::MergedChannels);
-        if (phase) phase(QStringLiteral("正在运行官方 OptiFine 安装器…"));
+        if (phase) phase(i18n::text("opti.install.phase.running_installer"));
         process.start();
         if (!process.waitForStarted(15000)) {
             run.started = false;
@@ -851,7 +845,7 @@ OptiFineInstallerRunner optiFineProcessRunner()
                 output += process.readAllStandardOutput();
                 run.exitCode = -1;
                 run.output = output.right(kOutputTailBytes);
-                run.error = QStringLiteral("安装器运行超过 %1 分钟，已停止")
+                run.error = i18n::text("opti.install.process.error.timeout")
                                 .arg(kInstallerTimeoutMs / 60000);
                 return run;
             }
@@ -874,23 +868,23 @@ bool resolveOptiFinePackage(const OptiFineInstallPlan &plan, const OptiFineInsta
         if (error) *error = message;
         return false;
     };
-    if (!resolved) return fail(QStringLiteral("没有提供安装包解析结果"));
+    if (!resolved) return fail(i18n::text("opti.install.error.no_resolution_output"));
     *resolved = OptiFinePackageResolution{};
     if (error) error->clear();
     if (!plan.loaded)
-        return fail(plan.error.isEmpty() ? QStringLiteral("OptiFine 安装清单尚未准备好")
+        return fail(plan.error.isEmpty() ? i18n::text("opti.common.plan_not_ready")
                                          : plan.error);
-    if (!plan.build.isValid()) return fail(QStringLiteral("OptiFine 安装清单缺少发行版"));
+    if (!plan.build.isValid()) return fail(i18n::text("opti.install.error.plan_missing_release"));
 
     const auto localPath = setup.packagePath.trimmed();
     if (!localPath.isEmpty()) {
         const QFileInfo info(localPath);
         if (!info.isFile())
-            return fail(QStringLiteral("找不到所选的 OptiFine 安装包：%1").arg(localPath));
+            return fail(i18n::text("opti.install.package.error.selected_not_found").arg(localPath));
         OptiFinePackage package;
         QString inspectError;
         if (!inspectOptiFinePackage(info.absoluteFilePath(), &package, &inspectError))
-            return fail(QStringLiteral("无法使用所选安装包：%1").arg(inspectError));
+            return fail(i18n::text("opti.install.package.error.selected_unusable").arg(inspectError));
         QString matchError;
         if (!optiFinePackageMatches(package, plan.build, &matchError)) return fail(matchError);
         resolved->package = package;
@@ -899,7 +893,7 @@ bool resolveOptiFinePackage(const OptiFineInstallPlan &plan, const OptiFineInsta
     }
 
     if (!plan.automaticAvailable)
-        return fail(QStringLiteral("尚未取得 OptiFine 安装包：%1").arg(plan.guidance));
+        return fail(i18n::text("opti.install.package.error.not_obtained").arg(plan.guidance));
 
     const auto autoSource = plan.autoSource;
     QString sourceError;
@@ -923,14 +917,14 @@ bool resolveOptiFinePackage(const OptiFineInstallPlan &plan, const OptiFineInsta
         }
     }
     if (!setup.download)
-        return fail(QStringLiteral("未配置下载实现，无法从登记的许可来源获取 OptiFine 安装包"));
+        return fail(i18n::text("opti.install.download.error.not_configured"));
     DownloadItem item;
     item.relativePath = QStringLiteral("optifine/") + plan.build.fileName;
     item.url = autoSource.url;
     item.sha1 = autoSource.sha1.trimmed().toLower();
     item.size = autoSource.size;
-    item.category = QStringLiteral("OptiFine 安装包");
-    item.label = QStringLiteral("OptiFine %1 安装包").arg(plan.build.build);
+    item.category = i18n::source("opti.install.category.package");
+    item.label = i18n::text("opti.install.download.package_label").arg(plan.build.build);
     DownloadOptions options;
     options.concurrency = 1;
     options.retries = 2;
@@ -940,24 +934,24 @@ bool resolveOptiFinePackage(const OptiFineInstallPlan &plan, const OptiFineInsta
         {item}, cacheDirectory, setup.download, DownloadSource::Official,
         [progress](const DownloadProgress &state) {
             if (!progress) return;
-            progress(QStringLiteral("正在获取 OptiFine 安装包：%1/%2 个文件")
+            progress(i18n::text("opti.install.phase.downloading_package")
                          .arg(state.completed)
                          .arg(state.total));
         },
         options);
     resolved->issues = downloads.failures;
     if (!downloads.ok()) {
-        return fail(QStringLiteral("无法从登记的许可来源取得 OptiFine 安装包：%1")
+        return fail(i18n::text("opti.install.download.error.failed")
                         .arg(downloads.error.isEmpty()
-                                 ? downloads.failures.join(QStringLiteral("；"))
+                                 ? downloads.failures.join(i18n::text("opti.install.separator.semicolon"))
                                  : downloads.error));
     }
     if (!fileMatches(cached, autoSource.sha1.trimmed().toLower(), autoSource.size))
-        return fail(QStringLiteral("下载的 OptiFine 安装包校验未通过，已拒绝运行"));
+        return fail(i18n::text("opti.install.package.error.download_checksum_failed"));
     OptiFinePackage package;
     QString inspectError;
     if (!inspectOptiFinePackage(cached, &package, &inspectError))
-        return fail(QStringLiteral("自动获取的安装包未通过检查：%1").arg(inspectError));
+        return fail(i18n::text("opti.install.package.error.auto_package_invalid").arg(inspectError));
     QString matchError;
     if (!optiFinePackageMatches(package, plan.build, &matchError)) return fail(matchError);
     resolved->package = package;
@@ -975,14 +969,14 @@ bool cacheOptiFinePackage(const QString &sourceJar, const QString &sha1, qint64 
         return false;
     };
     if (!safeId(fileName) || fileName.contains('/'))
-        return fail(QStringLiteral("OptiFine 安装包文件名不能安全地用作路径：%1").arg(fileName));
+        return fail(i18n::text("opti.install.package.error.unsafe_filename").arg(fileName));
     const QFileInfo source(sourceJar);
-    if (!source.isFile()) return fail(QStringLiteral("找不到已核对的 OptiFine 安装包：%1").arg(sourceJar));
-    if (!isHexSha1(sha1) || size <= 0) return fail(QStringLiteral("缺少可用的安装包校验值"));
+    if (!source.isFile()) return fail(i18n::text("opti.install.package.error.verified_package_not_found").arg(sourceJar));
+    if (!isHexSha1(sha1) || size <= 0) return fail(i18n::text("opti.install.package.error.missing_checksum"));
     const auto cacheRoot = cacheDirectory.trimmed().isEmpty()
         ? QString()
         : QFileInfo(cacheDirectory).absoluteFilePath();
-    if (cacheRoot.isEmpty()) return fail(QStringLiteral("没有指定 OptiFine 安装包缓存目录"));
+    if (cacheRoot.isEmpty()) return fail(i18n::text("opti.install.package.error.no_cache_directory"));
     const auto target = QDir(cacheRoot).filePath(QStringLiteral("optifine/") + fileName);
     if (fileMatches(target, sha1, size) && source.absoluteFilePath() == QFileInfo(target).absoluteFilePath()) {
         if (cachedPath) *cachedPath = QFileInfo(target).absoluteFilePath();
@@ -991,10 +985,10 @@ bool cacheOptiFinePackage(const QString &sourceJar, const QString &sha1, qint64 
     }
     QString writeError;
     if (!QDir().mkpath(QFileInfo(target).absolutePath()))
-        return fail(QStringLiteral("无法建立 OptiFine 缓存目录 %1").arg(QFileInfo(target).absolutePath()));
+        return fail(i18n::text("opti.install.package.error.cache_mkdir").arg(QFileInfo(target).absolutePath()));
     if (!copyFile(source.absoluteFilePath(), target, &writeError)) return fail(writeError);
     if (!fileMatches(target, sha1, size))
-        return fail(QStringLiteral("缓存中的 OptiFine 安装包与已核对内容不一致，已停止"));
+        return fail(i18n::text("opti.install.package.error.cached_content_mismatch"));
     if (cachedPath) *cachedPath = QFileInfo(target).absoluteFilePath();
     if (error) error->clear();
     return true;
@@ -1009,13 +1003,13 @@ bool placeOptiFineMod(const QString &sourceJar, const QString &sha1, qint64 size
         return false;
     };
     if (!safeId(fileName) || fileName.contains('/'))
-        return fail(QStringLiteral("OptiFine 安装包文件名不能安全地用作路径：%1").arg(fileName));
-    if (!isHexSha1(sha1) || size <= 0) return fail(QStringLiteral("缺少可用的安装包校验值"));
+        return fail(i18n::text("opti.install.package.error.unsafe_filename").arg(fileName));
+    if (!isHexSha1(sha1) || size <= 0) return fail(i18n::text("opti.install.package.error.missing_checksum"));
     const QFileInfo source(sourceJar);
-    if (!source.isFile()) return fail(QStringLiteral("找不到已核对的 OptiFine 安装包：%1").arg(sourceJar));
+    if (!source.isFile()) return fail(i18n::text("opti.install.package.error.verified_package_not_found").arg(sourceJar));
     if (!fileMatches(source.absoluteFilePath(), sha1, size))
-        return fail(QStringLiteral("待放入模组目录的 OptiFine 安装包与已核对内容不一致，已停止"));
-    if (modsDirectory.trimmed().isEmpty()) return fail(QStringLiteral("没有指定实例的模组目录"));
+        return fail(i18n::text("opti.install.mod.error.source_changed"));
+    if (modsDirectory.trimmed().isEmpty()) return fail(i18n::text("opti.install.mod.error.no_mods_directory"));
     const auto mods = QFileInfo(modsDirectory).absoluteFilePath();
     const auto target = QDir(mods).filePath(fileName);
 
@@ -1030,8 +1024,7 @@ bool placeOptiFineMod(const QString &sourceJar, const QString &sha1, qint64 size
             // 先看有没有另一个 OptiFine 安装包：即使目标文件本身已存在且一致，
             // 也不能在已有第二个 OptiFine 的实例上继续追加。
             if (isOptiFine && name != fileName)
-                return fail(QStringLiteral("模组目录中已有另一个 OptiFine 安装包 %1；"
-                                           "同时放置两个可能冲突，未写入任何文件").arg(name));
+                return fail(i18n::text("opti.install.mod.error.another_package_exists").arg(name));
         }
         for (const auto &name : existing) {
             if (name != fileName) continue;
@@ -1040,14 +1033,13 @@ bool placeOptiFineMod(const QString &sourceJar, const QString &sha1, qint64 size
                 if (error) error->clear();
                 return true;
             }
-            return fail(QStringLiteral("模组目录中已有不同内容的 %1；为保留现有实例，未覆盖。"
-                                       "请核对后移除或改选 OptiFine 版本").arg(name));
+            return fail(i18n::text("opti.install.mod.error.different_content").arg(name));
         }
     }
 
     QString writeError;
     if (!QDir().mkpath(mods))
-        return fail(QStringLiteral("无法建立模组目录 %1").arg(mods));
+        return fail(i18n::text("opti.install.mod.error.mkdir").arg(mods));
     // 先写到同目录临时文件并核对，再一次性改名；中途失败不留下半成品 jar。
     const auto temp = QDir(mods).filePath(QStringLiteral(".optifine-") + fileName
                                           + QStringLiteral(".part"));
@@ -1055,19 +1047,19 @@ bool placeOptiFineMod(const QString &sourceJar, const QString &sha1, qint64 size
     if (!copyFile(source.absoluteFilePath(), temp, &writeError)) return fail(writeError);
     if (!fileMatches(temp, sha1, size)) {
         QFile::remove(temp);
-        return fail(QStringLiteral("写入模组目录的 OptiFine 安装包校验未通过，已清理并停止"));
+        return fail(i18n::text("opti.install.mod.error.write_checksum_failed"));
     }
     if (QFileInfo::exists(target)) {
         QFile::remove(temp);
-        return fail(QStringLiteral("模组目录中已有不同内容的 %1；为保留现有实例，未覆盖").arg(fileName));
+        return fail(i18n::text("opti.install.mod.error.different_content_short").arg(fileName));
     }
     if (!QFile::rename(temp, target)) {
         QFile::remove(temp);
-        return fail(QStringLiteral("无法把 OptiFine 安装包放入模组目录 %1").arg(target));
+        return fail(i18n::text("opti.install.mod.error.place_failed").arg(target));
     }
     if (!fileMatches(target, sha1, size)) {
         QFile::remove(target);
-        return fail(QStringLiteral("放入模组目录的 OptiFine 安装包校验未通过，已清理"));
+        return fail(i18n::text("opti.install.mod.error.placed_checksum_failed"));
     }
     if (placedPath) *placedPath = target;
     if (error) error->clear();
@@ -1097,11 +1089,11 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
     const auto family = request.loaderName.trimmed().isEmpty() ? QStringLiteral("Forge")
                                                                : request.loaderName.trimmed();
 
-    if (!request.build.isValid()) return fail(QStringLiteral("没有选择有效的 OptiFine 发行版"));
+    if (!request.build.isValid()) return fail(i18n::text("opti.common.no_release_selected"));
     if (request.gameRoot.trimmed().isEmpty())
-        return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
+        return fail(i18n::text("opti.common.no_game_dir"));
     if (request.javaExecutable.trimmed().isEmpty())
-        return fail(QStringLiteral("%1 组合需要可用的 Java 运行时来运行官方 OptiFine 安装器")
+        return fail(i18n::text("opti.install.combo.error.java_required")
                         .arg(family));
 
     // 清单同时核对原版 1.20.1、Java 要求与取得方式；此时不写游戏文件、不运行安装器。
@@ -1124,8 +1116,7 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
                 const bool isOptiFine = name.startsWith(QStringLiteral("OptiFine"), Qt::CaseInsensitive)
                     && name.endsWith(QStringLiteral(".jar"), Qt::CaseInsensitive);
                 if (isOptiFine && name != fileName)
-                    return fail(QStringLiteral("模组目录中已有另一个 OptiFine 安装包 %1；同时放置两个可能冲突，"
-                                               "未改动原实例").arg(name));
+                    return fail(i18n::text("opti.install.combo.error.another_package_exists").arg(name));
             }
         }
     }
@@ -1148,8 +1139,7 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
         result->versionDirectory = QDir(plan.gameRoot).filePath(
             QStringLiteral("versions/") + plan.fullId);
         result->notes = plan.notes;
-        result->notes << QStringLiteral(
-            "已有 OptiFine %1 独立安装与库通过核对，复用现有产物，不重复运行官方安装器")
+        result->notes << i18n::text("opti.install.combo.note.reuse_standalone")
                              .arg(request.build.build);
     } else {
         OptiFineInstallSetup setup;
@@ -1168,19 +1158,16 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
         result->installerPackagePath = resolved.package.path;
         result->installerPackageSha1 = resolved.package.sha1;
         if (request.progress)
-            request.progress(QStringLiteral("正在核对 %1 组合所需的官方 OptiFine 安装包…")
+            request.progress(i18n::text("opti.install.phase.checking_combo_package")
                                  .arg(family));
         if (!resolved.package.forgeMod) {
-            return fail(QStringLiteral(
-                "所选 OptiFine 安装包没有 Forge 整合入口（META-INF/mods.toml、"
-                "ITransformationService 与 OptiFineForgeTweaker），不是官方 Forge 兼容包；"
-                "请使用官方安装包或改选独立安装"));
+            return fail(i18n::text("opti.install.combo.error.not_forge_compatible"));
         }
 
         // 运行官方安装器（隔离目录）：它生成独立的 OptiFine 版本目录与已打补丁的 OptiFine 库。
         // 组合启动实际交给 Forge 的是这份 OptiFine 库，而不是下载到的安装器包。
         if (request.progress)
-            request.progress(QStringLiteral("正在用官方安装器生成 %1 组合所需的 OptiFine 库…")
+            request.progress(i18n::text("opti.install.phase.generating_combo_library")
                                  .arg(family));
         OptiFineInstallResult installed;
         QString installError;
@@ -1201,8 +1188,8 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
         QStringLiteral("libraries/") + optiFineLibraryPath(request.build.gameVersion, request.build.build));
     const QFileInfo libraryInfo(libraryPath);
     if (!libraryInfo.isFile()) {
-        result->notes << QStringLiteral("OptiFine 版本目录：%1").arg(result->versionDirectory);
-        return fail(QStringLiteral("没有可用的 OptiFine 库：%1").arg(libraryPath));
+        result->notes << i18n::text("opti.install.combo.note.version_directory").arg(result->versionDirectory);
+        return fail(i18n::text("opti.install.combo.error.library_missing").arg(libraryPath));
     }
     QString readError;
     const auto librarySha1 = sha1OfFile(libraryPath, &readError);
@@ -1211,9 +1198,9 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
     QString libraryVersion;
     QString versionError;
     if (!readOptiFineVersionFromJar(libraryPath, &libraryVersion, &versionError))
-        return fail(QStringLiteral("OptiFine 库版本无法确认：%1").arg(versionError));
+        return fail(i18n::text("opti.install.error.library_version_unconfirmed").arg(versionError));
     if (libraryVersion != request.build.optiFineVersion())
-        return fail(QStringLiteral("OptiFine 库内嵌版本 %1 与已确认版本 %2 不一致")
+        return fail(i18n::text("opti.install.error.library_version_mismatch")
                         .arg(libraryVersion, request.build.optiFineVersion()));
     // 组合加载依赖 OptiFine 库里的 Forge 入口与已补丁类；缺任何一项都不算可用的组合。
     for (const auto &name : {QStringLiteral("optifine/OptiFineForgeTweaker.class"),
@@ -1224,13 +1211,13 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
         bool found = false;
         if (!readZipEntry(libraryPath, name, &body, &found, &readError, inspectLimits())
             || !found) {
-            return fail(QStringLiteral("OptiFine 库缺少 %1 兼容组合所需的 %2").arg(family, name));
+            return fail(i18n::text("opti.install.combo.error.library_missing_entry").arg(family, name));
         }
     }
     result->libraryPath = libraryPath;
 
     if (request.progress)
-        request.progress(QStringLiteral("正在缓存并放置 %1 兼容组合的 OptiFine 模组…").arg(family));
+        request.progress(i18n::text("opti.install.phase.caching_combo_mod").arg(family));
     QString cached;
     QString cacheError;
     if (!cacheOptiFinePackage(libraryPath, librarySha1, libraryBytes, plan.cacheDirectory,
@@ -1240,26 +1227,20 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
     result->packageSha1 = librarySha1;
     result->packageBytes = libraryBytes;
     result->fileName = fileName;
-    result->notes << QStringLiteral(
-        "%1 兼容组合：官方 OptiFine 安装器已在隔离目录生成 OptiFine 库（%2，SHA1 %3，%4 字节），"
-        "组合启动把这份带已补丁类与 Forge 入口（%1 兼容模组入口）的库放入实例 mods/ 由 %5 加载。")
+    result->notes << i18n::text("opti.install.combo.note.library_summary")
                          .arg(family, fileName, librarySha1, QString::number(libraryBytes), family);
-    result->notes << QStringLiteral(
-        "下载到的安装器包不直接放进 mods/：带 ITransformationService 的 jar 会被 Forge 系加载器的 "
-        "ModDirTransformerDiscoverer 排除出模组扫描，且它没有已打补丁的基类（实测会出现大量 "
-        "Base resource not found，OptiFine 界面不生效）；独立 OptiFine 版本目录由官方安装器写好，"
-        "组合启动不使用它。");
+    result->notes << i18n::text("opti.install.combo.note.why_not_direct_mod");
     result->generatedFiles << libraryPath;
     if (request.modsDirectory.trimmed().isEmpty()) {
         result->placed = false;
         result->modPath = cached;
-        result->notes << QStringLiteral("实例创建后把这份已核对的 OptiFine 库放入实例 mods/；本次未改实例。");
+        result->notes << i18n::text("opti.install.combo.note.deferred_mod_placement");
         result->ok = true;
         if (error) error->clear();
         return true;
     }
     if (request.progress)
-        request.progress(QStringLiteral("正在把 OptiFine 模组放入实例模组目录…"));
+        request.progress(i18n::text("opti.install.phase.placing_mod"));
     QString placed;
     QString placeError;
     if (!placeOptiFineMod(cached, librarySha1, libraryBytes, request.modsDirectory, fileName,
@@ -1270,7 +1251,7 @@ bool installOptiFineForForge(const OptiFineForgeInstallRequest &request,
     result->placed = true;
     result->modPath = placed;
     result->generatedFiles << placed;
-    result->notes << QStringLiteral("OptiFine 模组已放入 %1；原实例的存档、配置与其他模组保持不变。")
+    result->notes << i18n::text("opti.install.combo.note.mod_placed")
                          .arg(QDir::toNativeSeparators(placed));
     result->ok = true;
     if (error) error->clear();
@@ -1299,12 +1280,12 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
     result->fullId = plan.fullId;
     result->stagingDirectory = plan.stagingDirectory;
 
-    if (!plan.loaded) return fail(plan.error.isEmpty() ? QStringLiteral("OptiFine 安装清单尚未准备好")
+    if (!plan.loaded) return fail(plan.error.isEmpty() ? i18n::text("opti.common.plan_not_ready")
                                                        : plan.error);
     if (!plan.build.isValid() || plan.gameRoot.isEmpty() || !safeProfileId(plan.fullId))
-        return fail(QStringLiteral("OptiFine 安装清单不完整"));
+        return fail(i18n::text("opti.install.error.plan_incomplete"));
     if (plan.fullId != plan.build.fullId() || plan.optiFineVersion != plan.build.optiFineVersion())
-        return fail(QStringLiteral("OptiFine 安装清单的版本信息不一致"));
+        return fail(i18n::text("opti.install.error.plan_version_mismatch"));
 
     // 安装前重新核对原版与 Java：清单确认后环境可能已经变化，不能沿用旧结论。
     BaseFacts facts;
@@ -1313,18 +1294,18 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
         return fail(baseError);
     if (facts.javaMajor != plan.requiredJavaMajor
         || facts.javaComponent != plan.javaComponent) {
-        return fail(QStringLiteral("原版 %1 的 Java 要求与已确认的清单不一致；请重新生成安装清单")
+        return fail(i18n::text("opti.install.error.java_requirement_changed")
                         .arg(plan.gameVersion));
     }
 
     QString javaError;
     const auto java = inspectJava(setup.javaExecutable, &javaError);
     if (!java.isValid())
-        return fail(QStringLiteral("找不到可用的 Java 运行时 %1：%2")
-                        .arg(setup.javaExecutable, javaError.isEmpty() ? QStringLiteral("无法识别")
+        return fail(i18n::text("opti.install.error.java_runtime_unusable")
+                        .arg(setup.javaExecutable, javaError.isEmpty() ? i18n::text("opti.install.java.unrecognized")
                                                                        : javaError));
     if (!javaSatisfies(java, plan.requiredJavaMajor)) {
-        return fail(QStringLiteral("OptiFine %1 对应 Minecraft %2，需要 Java %3，当前为 Java %4")
+        return fail(i18n::text("opti.install.error.java_version_insufficient")
                         .arg(plan.build.build, plan.gameVersion)
                         .arg(plan.requiredJavaMajor)
                         .arg(java.major));
@@ -1351,16 +1332,16 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
     result->issues = packageResolution.issues;
 
     if (stagedSourcePath.isEmpty() || !QFileInfo(stagedSourcePath).isFile())
-        return fail(QStringLiteral("找不到 OptiFine 安装包"));
+        return fail(i18n::text("opti.install.error.package_missing_after_resolve"));
 
     const auto gameRoot = plan.gameRoot;
     const QDir root(gameRoot);
     const auto staging = plan.stagingDirectory;
-    if (staging.isEmpty()) return fail(QStringLiteral("没有指定 OptiFine 安装的隔离目录"));
+    if (staging.isEmpty()) return fail(i18n::text("opti.install.error.no_staging_directory"));
     if (QFileInfo(staging).exists() && !QDir(staging).removeRecursively())
-        return fail(QStringLiteral("无法清理上次安装留下的隔离目录 %1").arg(staging));
+        return fail(i18n::text("opti.install.error.clean_staging_failed").arg(staging));
     QString writeError;
-    if (!QDir().mkpath(staging)) return fail(QStringLiteral("无法建立隔离目录 %1").arg(staging));
+    if (!QDir().mkpath(staging)) return fail(i18n::text("opti.install.error.mkdir_staging").arg(staging));
 
     struct StagingCleanup {
         QString path;
@@ -1379,7 +1360,7 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
                                                       + plan.build.fileName);
     if (!copyFile(stagedSourcePath, stagedPackage, &writeError)) return fail(writeError);
     if (!fileMatches(stagedPackage, package.sha1, package.size))
-        return fail(QStringLiteral("暂存后的安装包与已核对的原始文件不一致，已停止"));
+        return fail(i18n::text("opti.install.error.staged_package_mismatch"));
 
     // 2) 在隔离目录里准备原版与启动器配置标记；官方安装器只会写这里。
     const auto userHome = optiFineIsolatedUserHome(staging);
@@ -1393,15 +1374,15 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
     if (!copyFile(facts.jsonPath, stagedBaseJson, &writeError)) return fail(writeError);
     if (!copyFile(facts.jarPath, stagedBaseJar, &writeError)) return fail(writeError);
     if (!fileMatches(stagedBaseJson, facts.jsonSha1, facts.jsonBytes))
-        return fail(QStringLiteral("隔离目录中的原版版本描述与原文件不一致"));
+        return fail(i18n::text("opti.install.error.staged_base_json_mismatch"));
     if (!fileMatches(stagedBaseJar, facts.clientSha1, facts.clientSize))
-        return fail(QStringLiteral("隔离目录中的原版客户端与原文件不一致"));
+        return fail(i18n::text("opti.install.error.staged_base_jar_mismatch"));
     if (!writeFile(QDir(minecraftDir).filePath(QStringLiteral("launcher_profiles.json")),
                    QByteArrayLiteral("{\"profiles\":{},\"settings\":{},\"version\":3}\n"),
                    &writeError))
         return fail(writeError);
     if (!QDir().mkpath(QDir(minecraftDir).filePath(QStringLiteral("libraries"))))
-        return fail(QStringLiteral("无法建立隔离的依赖库目录"));
+        return fail(i18n::text("opti.install.error.mkdir_isolated_libraries"));
 
     // 3) 用官方安装包自带的 optifine.Installer 无界面安装。官方安装器不接受目标目录
     // 参数，只按 user.home / APPDATA 定位 .minecraft；因此把它指向隔离目录。
@@ -1421,17 +1402,17 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
     result->installerExitCode = executed.exitCode;
     result->installerOutput = executed.output.right(kOutputTailBytes);
     if (!executed.started) {
-        return fail(QStringLiteral("无法启动 OptiFine 安装器：%1")
-                        .arg(executed.error.isEmpty() ? QStringLiteral("进程未创建") : executed.error));
+        return fail(i18n::text("opti.install.process.error.start_failed")
+                        .arg(executed.error.isEmpty() ? i18n::text("opti.install.process.error.not_started") : executed.error));
     }
     if (!executed.error.isEmpty()) {
-        return fail(QStringLiteral("OptiFine 安装器未正常完成：%1").arg(executed.error));
+        return fail(i18n::text("opti.install.process.error.incomplete").arg(executed.error));
     }
     if (executed.exitCode != 0) {
         const auto detail = tailText(executed.output, kErrorTailBytes);
-        return fail(QStringLiteral("OptiFine 安装器失败（退出码 %1）：%2")
+        return fail(i18n::text("opti.install.process.error.exit_code")
                         .arg(executed.exitCode)
-                        .arg(detail.isEmpty() ? QStringLiteral("没有输出") : detail));
+                        .arg(detail.isEmpty() ? i18n::text("opti.install.process.no_output") : detail));
     }
 
     // 4) 核对暂存目录里的全部产物；官方安装器在缺少原版或配置时可能以 0 退出，
@@ -1445,26 +1426,25 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
         if (name != plan.gameVersion && name != expectedId) unexpected << name;
     }
     if (!versionDirs.contains(expectedId)) {
-        return fail(QStringLiteral("官方安装器没有写出 OptiFine 版本目录 %1；安装器可能没有找到原版 %2 "
-                                   "或启动器配置。安装器输出：%3")
+        return fail(i18n::text("opti.install.process.error.missing_version_directory")
                         .arg(expectedId, plan.gameVersion,
                              tailText(executed.output, kErrorTailBytes)));
     }
     if (!unexpected.isEmpty()) {
-        return fail(QStringLiteral("官方安装器写出了预期之外的版本目录：%1")
-                        .arg(unexpected.join(QStringLiteral("、"))));
+        return fail(i18n::text("opti.install.process.error.unexpected_version_directory")
+                        .arg(unexpected.join(i18n::text("opti.install.separator.list"))));
     }
     QStringList issues;
     verifyOptiFineArtifacts(versionsRoot, librariesRoot, expectedId, &issues);
     if (!issues.isEmpty()) {
         result->issues = issues;
-        return fail(QStringLiteral("官方安装器写出的 OptiFine 安装不完整：%1")
-                        .arg(issues.join(QStringLiteral("；"))));
+        return fail(i18n::text("opti.install.process.error.artifacts_incomplete")
+                        .arg(issues.join(i18n::text("opti.install.separator.semicolon"))));
     }
     const auto stagedProfileJar = QDir(versionsRoot).filePath(expectedId + '/' + expectedId
                                                              + QStringLiteral(".jar"));
     if (!fileMatches(stagedProfileJar, facts.clientSha1, facts.clientSize)) {
-        return fail(QStringLiteral("官方安装器复制的客户端文件与原版不一致，已停止发布"));
+        return fail(i18n::text("opti.install.publish.error.client_mismatch"));
     }
 
     // 5) 发布：只发布核对过的版本文件与两个库；共享库已有不同内容时在任何写入前停止。
@@ -1486,7 +1466,7 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
     };
     for (const auto &file : files) {
         if (!QFileInfo(file.source).isFile())
-            return fail(QStringLiteral("缺少待发布的安装产物 %1").arg(file.relative));
+            return fail(i18n::text("opti.install.publish.error.missing_artifact").arg(file.relative));
     }
     for (const auto &file : files) {
         if (!file.shared) continue;
@@ -1495,7 +1475,7 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
         const auto sourceSha1 = sha1OfFile(file.source, &writeError);
         if (sourceSha1.isEmpty()) return fail(writeError);
         if (!fileMatches(target, sourceSha1, QFileInfo(file.source).size())) {
-            return fail(QStringLiteral("共享依赖库已存在且内容不同，未覆盖：%1").arg(file.relative));
+            return fail(i18n::text("opti.install.publish.error.shared_library_conflict").arg(file.relative));
         }
     }
 
@@ -1511,7 +1491,7 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
                                           + QString::number(QDateTime::currentMSecsSinceEpoch()));
         if (!QDir().rename(targetVersionDir, backup)) {
             QFile::remove(marker);
-            return fail(QStringLiteral("无法替换已有的 OptiFine 版本目录 %1").arg(targetVersionDir));
+            return fail(i18n::text("opti.install.publish.error.replace_version_directory").arg(targetVersionDir));
         }
         backedUp = true;
     }
@@ -1522,7 +1502,7 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
         if (backedUp && QFileInfo(backup).exists()) {
             QDir(targetVersionDir).removeRecursively();
             if (QDir().rename(backup, targetVersionDir)) backup.clear();
-            else return fail(message + QStringLiteral("；恢复原有版本目录失败，已保留安装标记"));
+            else return fail(message + i18n::text("opti.install.publish.error.rollback_restore_failed"));
         }
         QFile::remove(marker);
         return fail(message);
@@ -1533,16 +1513,16 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
         if (sourceSha1.isEmpty()) return failRollback(writeError);
         if (QFileInfo(target).isFile()) {
             if (!fileMatches(target, sourceSha1, QFileInfo(file.source).size()))
-                return failRollback(QStringLiteral("发布时发现目标文件内容不同，未覆盖：%1").arg(file.relative));
+                return failRollback(i18n::text("opti.install.publish.error.target_content_changed").arg(file.relative));
             continue; // 内容一致，直接复用已有文件
         }
         if (!QDir().mkpath(QFileInfo(target).absolutePath()))
-            return failRollback(QStringLiteral("无法建立目录 %1").arg(QFileInfo(target).absolutePath()));
+            return failRollback(i18n::text("opti.install.error.mkdir").arg(QFileInfo(target).absolutePath()));
         if (!QFile::rename(file.source, target)) {
             // 跨设备时退回到复制；失败则不留下半成品。
             if (!QFile::copy(file.source, target)) {
                 QFile::remove(target);
-                return failRollback(QStringLiteral("无法发布 %1").arg(file.relative));
+                return failRollback(i18n::text("opti.install.publish.error.publish_failed").arg(file.relative));
             }
             QFile::remove(file.source);
         }
@@ -1564,24 +1544,22 @@ bool installOptiFine(const OptiFineInstallPlan &plan, const OptiFineInstallSetup
         QStringLiteral("libraries/") + launchwrapperRel,
     };
     const bool fromLocal = !setup.packagePath.trimmed().isEmpty();
-    result->notes << QStringLiteral("OptiFine %1（%2）已安装：版本目录 versions/%3")
+    result->notes << i18n::text("opti.install.note.installed")
                          .arg(plan.build.build, plan.optiFineVersion, expectedId);
     if (fromLocal) {
-        result->notes << QStringLiteral("使用玩家从官网取得的本地安装包（SHA1 %1，%2 字节）；"
-                                        "原始文件被暂存副本运行，未改动所选文件。")
+        result->notes << i18n::text("opti.install.note.local_package")
                              .arg(package.sha1)
                              .arg(package.size);
     } else {
-        result->notes << QStringLiteral("安装包来自已登记的发布方许可来源（%1，%2），已核对 SHA1 %3。")
+        result->notes << i18n::text("opti.install.note.licensed_source_package")
                              .arg(plan.autoSource.publisher.trimmed().isEmpty()
-                                      ? QStringLiteral("已登记的许可来源")
+                                      ? i18n::text("opti.common.registered_license_source")
                                       : plan.autoSource.publisher,
                                   plan.autoSource.url.toString(), package.sha1);
     }
-    result->notes << QStringLiteral("官方安装器只在隔离目录 %1 内运行；发布到 %2 与共享 OptiFine 库，"
-                                    "未改写原版客户端或已有实例的存档、配置与模组。")
+    result->notes << i18n::text("opti.install.note.isolated_publish")
                          .arg(staging, gameRoot);
-    result->notes << QStringLiteral("独立安装：未引入 Forge、Fabric 等模组加载器。");
+    result->notes << i18n::text("opti.install.note.standalone_no_loader");
     result->ok = true;
     if (error) error->clear();
     return true;
@@ -1597,25 +1575,25 @@ bool optiFineProfileReady(const QString &gameRoot, const QString &fullId, QStrin
         if (error) *error = message;
         return false;
     };
-    if (gameRoot.trimmed().isEmpty()) return bad(QStringLiteral("没有指定游戏目录"));
+    if (gameRoot.trimmed().isEmpty()) return bad(i18n::text("opti.install.error.no_game_root"));
     QString build;
     const auto game = gameFromFullId(fullId, &build);
     if (game.isEmpty() || !safeProfileId(fullId))
-        return bad(QStringLiteral("OptiFine 版本标识无效：%1").arg(fullId));
+        return bad(i18n::text("opti.common.invalid_version_id").arg(fullId));
     const QDir root(QFileInfo(gameRoot).absoluteFilePath());
     const auto marker = root.filePath(QStringLiteral(".launcher/optifine/") + fullId
                                       + QStringLiteral(".promoting"));
     if (QFileInfo::exists(marker))
-        return bad(QStringLiteral("上次 OptiFine 安装没有完成（发布中断），请重新安装"));
+        return bad(i18n::text("opti.install.error.interrupted_install"));
     QStringList found;
     const auto baseJson = root.filePath(QStringLiteral("versions/") + game + '/' + game
                                         + QStringLiteral(".json"));
     const auto baseJar = root.filePath(QStringLiteral("versions/") + game + '/' + game
                                        + QStringLiteral(".jar"));
     if (!QFileInfo(baseJson).isFile())
-        addIssue(&found, QStringLiteral("缺少 OptiFine 继承的原版版本描述 versions/%1/%1.json").arg(game));
+        addIssue(&found, i18n::text("opti.install.profile.missing_base_json").arg(game));
     if (!QFileInfo(baseJar).isFile())
-        addIssue(&found, QStringLiteral("缺少 OptiFine 继承的原版客户端 versions/%1/%1.jar").arg(game));
+        addIssue(&found, i18n::text("opti.install.profile.missing_base_jar").arg(game));
     verifyOptiFineArtifacts(root.filePath(QStringLiteral("versions")),
                             root.filePath(QStringLiteral("libraries")), fullId, &found);
     if (issues) *issues = found;

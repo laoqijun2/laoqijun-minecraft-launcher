@@ -1,5 +1,6 @@
 #include "moddeps.h"
 
+#include "i18n.h"
 #include "versionmeta.h"
 #include "zip.h"
 
@@ -240,18 +241,18 @@ bool parsePredicateToken(const QString &token, PredicateTerm *term, QString *err
         }
     }
     if (rest.isEmpty()) {
-        *error = QStringLiteral("版本约束「%1」缺少版本号").arg(token);
+        *error = i18n::text("mods.dependency.version.missing_number").arg(token);
         return false;
     }
     ParsedVersion reference = parseFabricVersion(rest, true);
     if (hasWildcard(reference)) {
         if (term->op != QStringLiteral("=")) {
-            *error = QStringLiteral("版本区间「%1」不能与 x 通配符一起使用").arg(token);
+            *error = i18n::text("mods.dependency.version.range_with_wildcard").arg(token);
             return false;
         }
         const int count = reference.components.size();
         if (count <= 1) {
-            *error = QStringLiteral("版本约束「%1」只包含通配符").arg(token);
+            *error = i18n::text("mods.dependency.version.wildcard_only").arg(token);
             return false;
         }
         // 与 Fabric 的 VersionPredicateParser 一致：a.x -> ^a-，a.b.x -> ~a.b-，
@@ -283,7 +284,7 @@ bool parsePredicateToken(const QString &token, PredicateTerm *term, QString *err
     } else if (!reference.semantic) {
         // 非扩展 SemVer 版本按纯字符串比较：只允许等值/含端点的运算符。
         if (term->op == QStringLiteral(">") || term->op == QStringLiteral("<")) {
-            *error = QStringLiteral("版本约束「%1」对非语义化版本使用了开区间运算符").arg(token);
+            *error = i18n::text("mods.dependency.version.open_range_non_semantic").arg(token);
             return false;
         }
         term->nonSemantic = true;
@@ -337,7 +338,7 @@ QString canonicalDepId(const QString &id)
 
 QString formatRanges(const QStringList &ranges)
 {
-    return ranges.join(QStringLiteral(" 或 "));
+    return ranges.join(i18n::text("mods.format.range_or"));
 }
 
 bool requirementSatisfied(const Requirement &requirement, const QString &version)
@@ -356,7 +357,7 @@ QString requirementText(const Requirement &requirement)
 
 QString humanBytes(qint64 bytes)
 {
-    if (bytes < 0) return QStringLiteral("未知大小");
+    if (bytes < 0) return i18n::text("mods.size.unknown");
     if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
     if (bytes < 1024 * 1024)
         return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
@@ -376,14 +377,14 @@ bool parseDependencyMap(const QJsonValue &value, const QString &field,
 {
     if (value.isUndefined() || value.isNull()) return true;
     if (!value.isObject()) {
-        *error = QStringLiteral("%1 必须是对象").arg(field);
+        *error = i18n::text("mods.dependency.metadata.field_not_object").arg(field);
         return false;
     }
     const auto object = value.toObject();
     for (auto it = object.begin(); it != object.end(); ++it) {
         const auto id = it.key();
         if (id.isEmpty() || id.contains(' ') || id.contains('/') || id.contains('\\')) {
-            *error = QStringLiteral("%1 里的依赖 id 无效：%2").arg(field, id);
+            *error = i18n::text("mods.dependency.metadata.dependency_id_invalid").arg(field, id);
             return false;
         }
         QStringList ranges;
@@ -392,18 +393,18 @@ bool parseDependencyMap(const QJsonValue &value, const QString &field,
         } else if (it.value().isArray()) {
             for (const auto &entry : it.value().toArray()) {
                 if (!entry.isString()) {
-                    *error = QStringLiteral("%1.%2 的版本范围必须是字符串或字符串数组")
+                    *error = i18n::text("mods.dependency.metadata.version_range_not_string")
                                  .arg(field, id);
                     return false;
                 }
                 ranges << entry.toString();
             }
         } else {
-            *error = QStringLiteral("%1.%2 的版本范围必须是字符串或字符串数组").arg(field, id);
+            *error = i18n::text("mods.dependency.metadata.version_range_not_string").arg(field, id);
             return false;
         }
         if (ranges.isEmpty()) {
-            *error = QStringLiteral("%1.%2 没有声明任何版本范围").arg(field, id);
+            *error = i18n::text("mods.dependency.metadata.version_range_empty").arg(field, id);
             return false;
         }
         (*out).insert(id, ranges);
@@ -416,17 +417,17 @@ bool parseModIdList(const QJsonValue &value, const QString &field, QStringList *
 {
     if (value.isUndefined() || value.isNull()) return true;
     if (!value.isArray()) {
-        *error = QStringLiteral("%1 必须是字符串数组").arg(field);
+        *error = i18n::text("mods.dependency.metadata.field_not_string_array").arg(field);
         return false;
     }
     for (const auto &entry : value.toArray()) {
         if (!entry.isString()) {
-            *error = QStringLiteral("%1 里的条目必须是字符串").arg(field);
+            *error = i18n::text("mods.dependency.metadata.list_entry_not_string").arg(field);
             return false;
         }
         const auto id = entry.toString();
         if (!validModId(id)) {
-            *error = QStringLiteral("%1 里的模组 id 无效：%2").arg(field, id);
+            *error = i18n::text("mods.dependency.metadata.mod_id_invalid").arg(field, id);
             return false;
         }
         out->append(id);
@@ -438,21 +439,21 @@ bool parseNestedJars(const QJsonValue &value, QStringList *out, QString *error)
 {
     if (value.isUndefined() || value.isNull()) return true;
     if (!value.isArray()) {
-        *error = QStringLiteral("jars 必须是数组");
+        *error = i18n::text("mods.dependency.metadata.nested_jars_not_array");
         return false;
     }
     for (const auto &entry : value.toArray()) {
         if (!entry.isObject()) {
-            *error = QStringLiteral("jars 里的条目必须是对象");
+            *error = i18n::text("mods.dependency.metadata.nested_jar_entry_not_object");
             return false;
         }
         const auto file = entry.toObject().value(QStringLiteral("file")).toString();
         if (!mcmeta::safeRelative(file) || file.contains('\\')) {
-            *error = QStringLiteral("jars 里的文件路径无效：%1").arg(file);
+            *error = i18n::text("mods.dependency.metadata.nested_jar_path_invalid").arg(file);
             return false;
         }
         if (out->size() >= kMaxNestedJars) {
-            *error = QStringLiteral("嵌套 JAR 数量超出上限");
+            *error = i18n::text("mods.dependency.metadata.nested_jar_limit");
             return false;
         }
         out->append(file);
@@ -465,14 +466,14 @@ bool validateConstraints(const QMap<QString, QStringList> &map, const QString &f
 {
     for (auto it = map.begin(); it != map.end(); ++it) {
         if (it.value().isEmpty()) {
-            *error = QStringLiteral("%1.%2 没有版本范围").arg(field, it.key());
+            *error = i18n::text("mods.dependency.metadata.constraint_range_missing").arg(field, it.key());
             return false;
         }
         for (const auto &range : it.value()) {
             QString parseError;
             fabricVersionSatisfies(QStringLiteral("0.0.0"), range, &parseError);
             if (!parseError.isEmpty()) {
-                *error = QStringLiteral("无法解析 %1.%2 的版本约束「%3」：%4")
+                *error = i18n::text("mods.dependency.metadata.constraint_unparsable")
                              .arg(field, it.key(), range, parseError);
                 return false;
             }
@@ -487,12 +488,12 @@ bool scanNestedJarIds(const ModJarInfo &info, const QString &cacheDirectory,
     ids->clear();
     if (info.nestedJars.isEmpty()) return true;
     if (!QDir().mkpath(cacheDirectory)) {
-        if (notes) notes->append(QStringLiteral("无法创建嵌套 JAR 扫描缓存目录"));
+        if (notes) notes->append(i18n::text("mods.dependency.note.nested_cache_dir_failed"));
         return false;
     }
     QTemporaryDir temp(QDir(cacheDirectory).filePath(QStringLiteral("nested-XXXXXX")));
     if (!temp.isValid()) {
-        if (notes) notes->append(QStringLiteral("无法创建嵌套 JAR 扫描临时目录"));
+        if (notes) notes->append(i18n::text("mods.dependency.note.nested_temp_dir_failed"));
         return false;
     }
     int index = 0;
@@ -505,7 +506,7 @@ bool scanNestedJarIds(const ModJarInfo &info, const QString &cacheDirectory,
         bool found = false;
         QString readError;
         if (!readZipEntry(info.path, nested, &jarBytes, &found, &readError, jarZipLimits())) {
-            if (notes) notes->append(QStringLiteral("无法读取 %1 的嵌套 JAR %2：%3")
+            if (notes) notes->append(i18n::text("mods.dependency.note.nested_jar_read_failed")
                                          .arg(info.fileName, nested, readError));
             continue;
         }
@@ -576,10 +577,10 @@ void addProvidersFromInfo(QVector<Provider> *providers, const ModJarInfo &info,
 QString providerSourceText(const Provider &provider)
 {
     if (provider.source == QStringLiteral("installed"))
-        return QStringLiteral("已安装 mods/%1").arg(provider.rootFile);
+        return i18n::text("mods.dependency.source.installed").arg(provider.rootFile);
     if (provider.source == QStringLiteral("chosen"))
-        return QStringLiteral("所选模组 %1").arg(provider.rootFile);
-    return QStringLiteral("将由本次下载的 %1 %2 提供").arg(provider.info.name, provider.info.version);
+        return i18n::text("mods.dependency.source.chosen").arg(provider.rootFile);
+    return i18n::text("mods.dependency.source.planned").arg(provider.info.name, provider.info.version);
 }
 
 // 同一次预览里，同一个 JAR 的同一提供 id 只保留一份（id 与 provides 可能指向同一个 id）。
@@ -620,28 +621,28 @@ QStringList environmentFailures(const ModJarInfo &info, const EnvContext &env)
         QString actual;
         if (it.key() == QStringLiteral("fabricloader")) {
             if (!env.hasFabricLoader()) {
-                failures << QStringLiteral("需要 Fabric Loader %1（当前未安装）")
+                failures << i18n::text("mods.dependency.env.loader_required_missing")
                                 .arg(formatRanges(it.value()));
                 continue;
             }
             actual = env.loaderVersion;
         } else if (it.key() == QStringLiteral("minecraft")) {
             if (env.gameVersion.isEmpty()) {
-                failures << QStringLiteral("需要 Minecraft %1（当前版本未知）")
+                failures << i18n::text("mods.dependency.env.minecraft_required_unknown")
                                 .arg(formatRanges(it.value()));
                 continue;
             }
             actual = env.gameVersion;
         } else if (it.key() == QStringLiteral("java")) {
             if (env.javaMajor <= 0) {
-                failures << QStringLiteral("需要 Java %1（当前 Java 版本未知）")
+                failures << i18n::text("mods.dependency.env.java_required_unknown")
                                 .arg(formatRanges(it.value()));
                 continue;
             }
             actual = QString::number(env.javaMajor);
         }
         if (!requirementSatisfied(requirement, actual)) {
-            failures << QStringLiteral("要求 %1 %2（当前 %3）")
+            failures << i18n::text("mods.dependency.env.requirement_failed")
                             .arg(it.key(), formatRanges(it.value()), actual);
         }
     }
@@ -669,9 +670,7 @@ bool sourceAllowsModrinth(const DownloadSourcePolicy &policy)
 
 QString modrinthSourceGateMessage(const DownloadSourcePolicy &policy)
 {
-    return QStringLiteral(
-               "当前下载源为「%1」，Modrinth 官方 CDN 不在该来源的选择内；不会静默改用其它来源。"
-               "请把下载源切换为自动或仅官方源，或手动把已验证的 Fabric API JAR 放入实例 mods 目录后重试")
+    return i18n::text("mods.dependency.download.source_gated")
         .arg(policy.name());
 }
 
@@ -681,16 +680,16 @@ bool publishCachedJar(const QString &target, const QString &partPath, const QStr
                       const QString &cacheDirectory, QString *error)
 {
     if (content.size() != size) {
-        *error = QStringLiteral("下载大小不符：期望 %1，实际 %2").arg(size).arg(content.size());
+        *error = i18n::text("mods.dependency.download.size_mismatch").arg(size).arg(content.size());
         return false;
     }
     if (sha1OfBytes(content) != sha1) {
-        *error = QStringLiteral("SHA1 校验未通过");
+        *error = i18n::text("mods.dependency.download.sha1_mismatch");
         return false;
     }
     QSaveFile file(target);
     if (!file.open(QIODevice::WriteOnly) || file.write(content) != content.size() || !file.commit()) {
-        *error = QStringLiteral("无法写入模组缓存 %1（缓存目录 %2）").arg(target, cacheDirectory);
+        *error = i18n::text("mods.dependency.download.cache_write_failed").arg(target, cacheDirectory);
         return false;
     }
     QFile::remove(partPath);
@@ -713,7 +712,7 @@ bool ensureCachedFile(const QUrl &url, const QString &sha1, qint64 size,
                       const DownloadSourcePolicy &policy, QString *path, QString *error)
 {
     if (!validSha1(sha1) || size < 0) {
-        *error = QStringLiteral("来源没有提供有效的 SHA1 或大小");
+        *error = i18n::text("mods.dependency.download.sha1_or_size_missing");
         return false;
     }
     if (!sourceAllowsModrinth(policy)) {
@@ -721,12 +720,12 @@ bool ensureCachedFile(const QUrl &url, const QString &sha1, qint64 size,
         return false;
     }
     if (url.scheme() != QStringLiteral("https") || url.host() != kModrinthCdnHost) {
-        *error = QStringLiteral("下载地址不是 Modrinth 官方 CDN：%1").arg(url.toString());
+        *error = i18n::text("mods.dependency.download.unofficial_cdn").arg(url.toString());
         return false;
     }
     const auto dir = QDir(cacheDirectory).filePath(QStringLiteral("files"));
     if (!QDir().mkpath(dir)) {
-        *error = QStringLiteral("无法创建模组缓存目录 %1").arg(dir);
+        *error = i18n::text("mods.dependency.download.cache_dir_failed").arg(dir);
         return false;
     }
     const auto target = QDir(dir).filePath(sha1 + QStringLiteral(".jar"));
@@ -739,7 +738,7 @@ bool ensureCachedFile(const QUrl &url, const QString &sha1, qint64 size,
         return true;
     }
     if (!download) {
-        *error = QStringLiteral("未配置下载实现");
+        *error = i18n::text("mods.dependency.download.not_configured");
         return false;
     }
     qint64 partSize = 0;
@@ -767,14 +766,14 @@ bool ensureCachedFile(const QUrl &url, const QString &sha1, qint64 size,
             if (resume.offset > 0 && response.partial) {
                 QFile part(partPath);
                 if (!part.open(QIODevice::ReadOnly)) {
-                    *error = QStringLiteral("无法读取断点缓存 %1").arg(partPath);
+                    *error = i18n::text("mods.dependency.download.resume_read_failed").arg(partPath);
                     return false;
                 }
                 const auto prefix = part.readAll();
                 if (prefix.size() != resume.offset) {
                     QFile::remove(partPath);
                     QFile::remove(validatorPath);
-                    *error = QStringLiteral("断点缓存已变化，无法安全拼接");
+                    *error = i18n::text("mods.dependency.download.resume_changed");
                     return false;
                 }
                 content = prefix + response.body;
@@ -807,13 +806,13 @@ bool ensureCachedFile(const QUrl &url, const QString &sha1, qint64 size,
             *error = publishError;
             return false;
         }
-        lastError = fetchError.isEmpty() ? QStringLiteral("下载失败") : fetchError;
+        lastError = fetchError.isEmpty() ? i18n::text("mods.dependency.download.failed") : fetchError;
         const qint64 before = partSize;
         if (!response.body.isEmpty()) {
             if (resume.offset > 0 && response.partial) {
                 QFile part(partPath);
                 if (!part.open(QIODevice::Append) || part.write(response.body) != response.body.size()) {
-                    *error = QStringLiteral("无法保存断点缓存 %1").arg(partPath);
+                    *error = i18n::text("mods.dependency.download.resume_save_failed").arg(partPath);
                     return false;
                 }
                 part.close();
@@ -823,7 +822,7 @@ bool ensureCachedFile(const QUrl &url, const QString &sha1, qint64 size,
                 QSaveFile partFile(partPath);
                 if (!partFile.open(QIODevice::WriteOnly)
                     || partFile.write(response.body) != response.body.size() || !partFile.commit()) {
-                    *error = QStringLiteral("无法保存断点缓存 %1").arg(partPath);
+                    *error = i18n::text("mods.dependency.download.resume_save_failed").arg(partPath);
                     return false;
                 }
                 partSize = response.body.size();
@@ -854,7 +853,7 @@ bool ensureCachedFile(const QUrl &url, const QString &sha1, qint64 size,
         *error = lastError;
         return false;
     }
-    *error = lastError.isEmpty() ? QStringLiteral("下载失败") : lastError;
+    *error = lastError.isEmpty() ? i18n::text("mods.dependency.download.failed") : lastError;
     return false;
 }
 
@@ -898,27 +897,27 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
         return result;
     }
     if (!env.hasFabricLoader()) {
-        result.error = QStringLiteral("当前实例不是带 Fabric Loader 的版本，无法确认 Fabric API 版本");
+        result.error = i18n::text("mods.dependency.fabric.not_fabric_instance");
         return result;
     }
     if (!setup.fetch) {
-        result.error = QStringLiteral("未配置取数实现，无法查询 Modrinth 上的 Fabric API 版本");
+        result.error = i18n::text("mods.dependency.fabric.fetch_not_configured");
         return result;
     }
     QByteArray body;
     QString fetchError;
     if (!setup.fetch(modrinthVersionsUrl(kFabricApiSlug, env.gameVersion), &body, &fetchError)) {
-        result.error = QStringLiteral("无法从 Modrinth 查询 Fabric API 版本：%1").arg(fetchError);
+        result.error = i18n::text("mods.dependency.fabric.query_failed").arg(fetchError);
         return result;
     }
     if (body.size() > kMaxJsonBytes) {
-        result.error = QStringLiteral("Modrinth 返回的 Fabric API 版本列表过大");
+        result.error = i18n::text("mods.dependency.fabric.list_too_large");
         return result;
     }
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(body, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isArray()) {
-        result.error = QStringLiteral("Modrinth 返回的 Fabric API 版本列表不是有效的 JSON 数组");
+        result.error = i18n::text("mods.dependency.fabric.list_invalid_json");
         return result;
     }
 
@@ -926,12 +925,12 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
     for (const auto &entry : document.array()) {
         const auto object = entry.toObject();
         if (object.value(QStringLiteral("project_id")).toString() != kFabricApiProjectId) {
-            result.notes << QStringLiteral("忽略 Modrinth 返回的非 fabric-api 项目条目");
+            result.notes << i18n::text("mods.dependency.fabric.ignore_non_project");
             continue;
         }
         const auto status = object.value(QStringLiteral("status")).toString();
         if (status != QStringLiteral("listed") && status != QStringLiteral("archived")) {
-            result.notes << QStringLiteral("忽略未公开的 Fabric API 版本 %1（status=%2）")
+            result.notes << i18n::text("mods.dependency.fabric.ignore_unlisted")
                                 .arg(object.value(QStringLiteral("version_number")).toString(),
                                      status);
             continue;
@@ -966,7 +965,7 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
             if (file.value(QStringLiteral("primary")).toBool()) break;
         }
         if (!haveFile) {
-            result.notes << QStringLiteral("忽略缺少 JAR 文件的 Fabric API 版本 %1")
+            result.notes << i18n::text("mods.dependency.fabric.ignore_missing_jar")
                                 .arg(candidate.versionNumber);
             continue;
         }
@@ -980,7 +979,7 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
         if (!safeEntryName(candidate.fileName) || !validSha1(candidate.sha1) || candidate.size < 0
             || !url.isValid() || url.scheme() != QStringLiteral("https")
             || url.host() != kModrinthCdnHost || !url.path().startsWith(expectedPrefix)) {
-            result.notes << QStringLiteral("忽略文件信息不完整或来源不明的 Fabric API 版本 %1")
+            result.notes << i18n::text("mods.dependency.fabric.ignore_invalid_file")
                                 .arg(candidate.versionNumber);
             continue;
         }
@@ -988,8 +987,7 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
     }
 
     if (candidates.isEmpty()) {
-        result.error = QStringLiteral(
-                           "Modrinth 上没有适用于 Minecraft %1 / Fabric 的 Fabric API 发行版")
+        result.error = i18n::text("mods.dependency.fabric.no_release")
                            .arg(env.gameVersion);
         return result;
     }
@@ -1014,7 +1012,7 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
             }
         }
         if (!constraintsOk) {
-            reasons << QStringLiteral("%1 不满足所选模组的版本约束").arg(candidate.versionNumber);
+            reasons << i18n::text("mods.dependency.fabric.candidate_constraint_mismatch").arg(candidate.versionNumber);
             continue;
         }
         sawConstraintMatch = true;
@@ -1032,10 +1030,7 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
             result.url = candidate.url;
             result.sha1 = candidate.sha1;
             result.size = candidate.size;
-            result.notes << QStringLiteral(
-                                "候选 %1 的 JAR 声明（包身份、fabricloader/java/minecraft 约束"
-                                "与内嵌模块）未在预览中下载核对；确认后只取得该候选并核对，"
-                                "全部通过才写入实例")
+            result.notes << i18n::text("mods.dependency.fabric.candidate_pending_verify")
                                 .arg(candidate.versionNumber);
             return result;
         }
@@ -1043,7 +1038,7 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
         QString infoError;
         if (!readModJarMetadata(cachedPath, &info, &infoError) || !info.metadataValid) {
             sawCachedFailure = true;
-            reasons << QStringLiteral("%1 的本地缓存 JAR 声明无法确认：%2")
+            reasons << i18n::text("mods.dependency.fabric.cached_metadata_unconfirmed")
                            .arg(candidate.versionNumber, infoError);
             continue;
         }
@@ -1055,15 +1050,15 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
         }
         if (!identityOk || info.version != candidate.versionNumber) {
             sawCachedFailure = true;
-            reasons << QStringLiteral("%1 的本地缓存 JAR 身份或版本与 Modrinth 不一致")
+            reasons << i18n::text("mods.dependency.fabric.cached_identity_mismatch")
                            .arg(candidate.versionNumber);
             continue;
         }
         const auto envFailures = environmentFailures(info, env);
         if (!envFailures.isEmpty()) {
             sawCachedFailure = true;
-            reasons << QStringLiteral("%1 的本地缓存 JAR 要求 %2，当前环境不满足")
-                           .arg(candidate.versionNumber, envFailures.join(QStringLiteral("；")));
+            reasons << i18n::text("mods.dependency.fabric.cached_env_mismatch")
+                           .arg(candidate.versionNumber, envFailures.join(i18n::text("mods.format.semicolon_separator")));
             continue;
         }
         bool otherOk = true;
@@ -1079,7 +1074,7 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
             }
             if (!provided) {
                 otherOk = false;
-                reasons << QStringLiteral("%1 的本地缓存 JAR 还依赖没有已知来源的 %2")
+                reasons << i18n::text("mods.dependency.fabric.cached_dependency_unknown")
                                .arg(candidate.versionNumber, it.key());
                 break;
             }
@@ -1108,20 +1103,18 @@ FabricApiResolution resolveFabricApi(const EnvContext &env,
 
     QString available;
     for (int index = 0; index < qMin(candidates.size(), 5); ++index) {
-        if (index) available += QStringLiteral("、");
+        if (index) available += i18n::text("mods.format.list_separator");
         available += candidates.at(index).versionNumber;
     }
     if (!sawConstraintMatch) {
         result.outcome = FabricApiResolution::Conflict;
-        result.error = QStringLiteral(
-                           "Modrinth 上适用于 Minecraft %1 的 Fabric API 版本（%2）都不满足所选模组的"
-                           "版本约束：%3；不会猜测版本")
-                           .arg(env.gameVersion, available.isEmpty() ? QStringLiteral("无") : available,
-                                reasons.join(QStringLiteral("；")));
+        result.error = i18n::text("mods.dependency.fabric.no_constraint_match")
+                           .arg(env.gameVersion, available.isEmpty() ? i18n::text("mods.dependency.text.none") : available,
+                                reasons.join(i18n::text("mods.format.semicolon_separator")));
     } else {
         result.outcome = FabricApiResolution::Unresolved;
-        result.error = QStringLiteral("本地缓存的 Fabric API 候选无法通过声明核对：%1")
-                           .arg(reasons.join(QStringLiteral("；")));
+        result.error = i18n::text("mods.dependency.fabric.cached_candidates_failed")
+                           .arg(reasons.join(i18n::text("mods.format.semicolon_separator")));
     }
     Q_UNUSED(sawCachedFailure);
     return result;
@@ -1175,28 +1168,28 @@ bool readModJarMetadata(const QString &jarPath, ModJarInfo *info, QString *error
         if (error) *error = message;
         return false;
     };
-    if (jarPath.trimmed().isEmpty()) return fail(QStringLiteral("没有指定模组 JAR 文件"));
+    if (jarPath.trimmed().isEmpty()) return fail(i18n::text("mods.dependency.metadata.no_jar_path"));
     const QFileInfo fileInfo(jarPath);
-    if (!fileInfo.isFile()) return fail(QStringLiteral("找不到模组文件 %1").arg(jarPath));
+    if (!fileInfo.isFile()) return fail(i18n::text("mods.dependency.metadata.file_not_found").arg(jarPath));
     if (fileInfo.size() > kMaxJarBytes)
-        return fail(QStringLiteral("模组文件过大 %1").arg(jarPath));
+        return fail(i18n::text("mods.dependency.metadata.file_too_large").arg(jarPath));
     if (info) {
         info->path = fileInfo.absoluteFilePath();
         info->fileName = fileInfo.fileName();
         info->size = fileInfo.size();
         qint64 size = 0;
         info->sha1 = sha1OfFile(info->path, &size);
-        if (info->sha1.isEmpty()) return fail(QStringLiteral("无法读取模组文件 %1").arg(jarPath));
+        if (info->sha1.isEmpty()) return fail(i18n::text("mods.dependency.metadata.file_unreadable").arg(jarPath));
         info->size = size;
     }
-    if (!info) return fail(QStringLiteral("缺少元数据输出位置"));
+    if (!info) return fail(i18n::text("mods.dependency.metadata.no_output"));
 
     QByteArray body;
     bool found = false;
     QString readError;
     if (!readZipEntry(info->path, QStringLiteral("fabric.mod.json"), &body, &found, &readError,
                       jarZipLimits())) {
-        return fail(QStringLiteral("无法读取模组 JAR：%1").arg(readError));
+        return fail(i18n::text("mods.dependency.metadata.jar_read_failed").arg(readError));
     }
     if (!found) {
         QByteArray quiltBody;
@@ -1205,27 +1198,26 @@ bool readModJarMetadata(const QString &jarPath, ModJarInfo *info, QString *error
         if (readZipEntry(info->path, QStringLiteral("quilt.mod.json"), &quiltBody, &quiltFound,
                          &quiltError, jarZipLimits())
             && quiltFound) {
-            return fail(QStringLiteral(
-                "缺少 fabric.mod.json（只有 quilt.mod.json）；当前只补齐 Fabric 模组的声明，不会猜测依赖"));
+            return fail(i18n::text("mods.dependency.metadata.quilt_only"));
         }
-        return fail(QStringLiteral("JAR 里没有 fabric.mod.json，无法确定模组声明"));
+        return fail(i18n::text("mods.dependency.metadata.fabric_json_missing"));
     }
     info->metadataFound = true;
     if (body.size() > kMaxMetadataBytes)
-        return fail(QStringLiteral("fabric.mod.json 过大"));
+        return fail(i18n::text("mods.dependency.metadata.fabric_json_too_large"));
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(body, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        return fail(QStringLiteral("fabric.mod.json 不是有效的 JSON 对象：%1")
+        return fail(i18n::text("mods.dependency.metadata.fabric_json_invalid")
                         .arg(parseError.errorString()));
     }
     const auto object = document.object();
     if (object.value(QStringLiteral("schemaVersion")).toInt(-1) != 1)
-        return fail(QStringLiteral("fabric.mod.json 的 schemaVersion 必须为 1"));
+        return fail(i18n::text("mods.dependency.metadata.schema_version_invalid"));
     const auto id = object.value(QStringLiteral("id")).toString();
     const auto version = object.value(QStringLiteral("version")).toString();
-    if (!validModId(id)) return fail(QStringLiteral("fabric.mod.json 缺少有效的模组 id"));
-    if (version.isEmpty()) return fail(QStringLiteral("fabric.mod.json 缺少模组版本"));
+    if (!validModId(id)) return fail(i18n::text("mods.dependency.metadata.mod_id_missing"));
+    if (version.isEmpty()) return fail(i18n::text("mods.dependency.metadata.mod_version_missing"));
 
     QString fieldError;
     QMap<QString, QStringList> depends;
@@ -1347,18 +1339,18 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
         return preview;
     };
     if (target.modsDirectory.trimmed().isEmpty())
-        return fail(QStringLiteral("没有指定实例的 mods 目录"));
+        return fail(i18n::text("mods.dependency.preview.mods_dir_missing"));
     if (target.versionDirectory.trimmed().isEmpty())
-        return fail(QStringLiteral("没有指定实例的游戏版本目录，无法确定模组加载器"));
-    if (modFiles.isEmpty()) return fail(QStringLiteral("没有选择要添加的模组文件"));
+        return fail(i18n::text("mods.dependency.preview.version_dir_missing"));
+    if (modFiles.isEmpty()) return fail(i18n::text("mods.dependency.preview.no_mod_files"));
     if (QFileInfo::exists(preview.modsDirectory)
         && !QFileInfo(preview.modsDirectory).isDir())
-        return fail(QStringLiteral("mods 路径不是文件夹：%1").arg(preview.modsDirectory));
+        return fail(i18n::text("mods.dependency.preview.mods_path_not_dir").arg(preview.modsDirectory));
 
     mcmeta::LayeredVersion layered;
     QString versionError;
     if (!mcmeta::resolveVersion(preview.versionDirectory, &layered, &versionError)) {
-        return fail(QStringLiteral("无法读取实例版本，不能确定模组加载器：%1").arg(versionError));
+        return fail(i18n::text("mods.dependency.preview.version_read_failed").arg(versionError));
     }
     EnvContext env;
     env.gameVersion = target.gameVersion.trimmed().isEmpty()
@@ -1396,7 +1388,7 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
     for (const auto &raw : modFiles) {
         const auto absolute = QFileInfo(raw).absoluteFilePath();
         if (seenPaths.contains(absolute)) {
-            preview.notes << QStringLiteral("重复选择的模组文件已忽略：%1")
+            preview.notes << i18n::text("mods.dependency.note.duplicate_selection")
                                  .arg(QFileInfo(raw).fileName());
             continue;
         }
@@ -1407,19 +1399,19 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
         if (!readable) {
             item.action = QStringLiteral("invalid");
             item.blocking = true;
-            item.note = metadataError.isEmpty() ? QStringLiteral("无法读取模组声明") : metadataError;
+            item.note = metadataError.isEmpty() ? i18n::text("mods.dependency.note.metadata_unreadable") : metadataError;
             chosen.append(item);
             continue;
         }
         if (seenSha1.contains(item.info.sha1)) {
-            preview.notes << QStringLiteral("内容相同的模组文件只处理一次：%1")
+            preview.notes << i18n::text("mods.dependency.note.same_content")
                                  .arg(item.info.fileName);
             continue;
         }
         seenSha1.insert(item.info.sha1);
         QString invalidReason;
         if (!safeEntryName(item.info.fileName)) {
-            invalidReason = QStringLiteral("模组文件名不能安全地用作 mods 目录下的文件名");
+            invalidReason = i18n::text("mods.dependency.note.unsafe_file_name");
         } else if (!validateConstraints(item.info.depends, QStringLiteral("depends"),
                                         &invalidReason)
                    || !validateConstraints(item.info.breaks, QStringLiteral("breaks"),
@@ -1431,14 +1423,14 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
         if (!invalidReason.isEmpty()) {
             item.action = QStringLiteral("invalid");
             item.blocking = true;
-            item.note = QStringLiteral("模组声明不完整：%1").arg(invalidReason);
+            item.note = i18n::text("mods.dependency.note.incomplete_declaration").arg(invalidReason);
             chosen.append(item);
             continue;
         }
         item.action = QStringLiteral("add");
         chosen.append(item);
     }
-    if (chosen.isEmpty()) return fail(QStringLiteral("没有可读取的模组文件"));
+    if (chosen.isEmpty()) return fail(i18n::text("mods.dependency.preview.no_readable_files"));
 
     // 3. 决定每个所选模组的动作：待添加、已存在、冲突或声明不完整。
     QMap<QString, int> chosenById;
@@ -1451,8 +1443,7 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             if (previous.info.sha1 != item.info.sha1) {
                 item.action = QStringLiteral("conflict");
                 item.blocking = true;
-                item.note = QStringLiteral("所选模组里有多个 id 为 %1 的不同版本（%2 / %3）；"
-                                           "无法确定添加哪一个")
+                item.note = i18n::text("mods.dependency.note.duplicate_ids")
                                 .arg(id, previous.info.fileName, item.info.fileName);
                 continue;
             }
@@ -1464,11 +1455,11 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             if (QFileInfo(destination).isFile()
                 && matchesFile(destination, item.info.sha1, item.info.size)) {
                 item.action = QStringLiteral("already-present");
-                item.note = QStringLiteral("实例 mods 目录已有相同文件，不重复复制");
+                item.note = i18n::text("mods.dependency.note.same_file_present");
             } else {
                 item.action = QStringLiteral("conflict");
                 item.blocking = true;
-                item.note = QStringLiteral("mods 目录已有同名文件 %1，但内容不同；不会覆盖现有文件")
+                item.note = i18n::text("mods.dependency.note.same_name_conflict")
                                 .arg(item.info.fileName);
             }
             continue;
@@ -1478,13 +1469,12 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             if (!existing.valid || existing.info.id != id) continue;
             if (existing.info.sha1 == item.info.sha1) {
                 item.action = QStringLiteral("already-present");
-                item.note = QStringLiteral("实例已安装相同模组 mods/%1，不重复添加")
+                item.note = i18n::text("mods.dependency.note.same_mod_installed")
                                 .arg(existing.info.fileName);
             } else {
                 item.action = QStringLiteral("conflict");
                 item.blocking = true;
-                item.note = QStringLiteral("实例已安装 id 为 %1 的其它版本 mods/%2（%3）；"
-                                           "不会覆盖或重复添加")
+                item.note = i18n::text("mods.dependency.note.other_version_installed")
                                 .arg(id, existing.info.fileName, existing.info.version);
             }
             handled = true;
@@ -1535,7 +1525,7 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
         fillRequirements(&entry, reqs);
         if (env.hasFabricLoader()) {
             entry.version = env.loaderVersion;
-            entry.source = QStringLiteral("实例加载器版本");
+            entry.source = i18n::text("mods.dependency.source.instance_loader_version");
             QStringList failures;
             for (const auto &requirement : reqs) {
                 if (!requirementSatisfied(requirement, env.loaderVersion))
@@ -1544,26 +1534,25 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             if (failures.isEmpty()) {
                 entry.state = QStringLiteral("satisfied");
                 entry.note = reqs.isEmpty()
-                    ? QStringLiteral("由实例的 Fabric Loader 版本提供")
-                    : QStringLiteral("实例的 Fabric Loader %1 满足声明").arg(env.loaderVersion);
+                    ? i18n::text("mods.dependency.env.loader_provided_default")
+                    : i18n::text("mods.dependency.env.loader_satisfied").arg(env.loaderVersion);
             } else {
                 entry.state = QStringLiteral("incompatible");
                 entry.blocking = true;
-                entry.note = QStringLiteral("实例的 Fabric Loader %1 不满足：%2；不会自动更换加载器")
-                                 .arg(env.loaderVersion, failures.join(QStringLiteral("；")));
+                entry.note = i18n::text("mods.dependency.env.loader_incompatible")
+                                 .arg(env.loaderVersion, failures.join(i18n::text("mods.format.semicolon_separator")));
             }
         } else if (!env.loaderName.isEmpty()) {
             entry.state = QStringLiteral("incompatible");
             entry.blocking = true;
-            entry.source = QStringLiteral("实例加载器");
-            entry.note = QStringLiteral("实例使用的是 %1；模组前置库补齐当前只支持 Fabric Loader 实例")
+            entry.source = i18n::text("mods.dependency.source.instance_loader");
+            entry.note = i18n::text("mods.dependency.env.other_loader_unsupported")
                              .arg(env.loaderName);
         } else {
             entry.state = QStringLiteral("missing");
             entry.blocking = true;
-            entry.source = QStringLiteral("实例版本未包含模组加载器");
-            entry.note = QStringLiteral("所选 Fabric 模组需要 Fabric Loader；请先为该版本安装 Fabric Loader，"
-                                        "补齐只添加模组前置库，不会自动更换加载器");
+            entry.source = i18n::text("mods.dependency.source.instance_no_loader");
+            entry.note = i18n::text("mods.dependency.env.fabric_loader_missing");
         }
         entries.append(entry);
     }
@@ -1577,10 +1566,10 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
         if (env.gameVersion.isEmpty()) {
             entry.state = QStringLiteral("missing");
             entry.blocking = true;
-            entry.note = QStringLiteral("无法确定实例的 Minecraft 版本");
+            entry.note = i18n::text("mods.dependency.env.minecraft_unknown");
         } else {
             entry.version = env.gameVersion;
-            entry.source = QStringLiteral("实例游戏版本");
+            entry.source = i18n::text("mods.dependency.source.instance_game_version");
             QStringList failures;
             for (const auto &requirement : reqs) {
                 if (!requirementSatisfied(requirement, env.gameVersion))
@@ -1588,14 +1577,14 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             }
             if (failures.isEmpty()) {
                 entry.state = QStringLiteral("satisfied");
-                entry.note = reqs.isEmpty() ? QStringLiteral("实例游戏版本")
-                                            : QStringLiteral("实例的 Minecraft %1 满足声明")
+                entry.note = reqs.isEmpty() ? i18n::text("mods.dependency.source.instance_game_version")
+                                            : i18n::text("mods.dependency.env.minecraft_satisfied")
                                                   .arg(env.gameVersion);
             } else {
                 entry.state = QStringLiteral("incompatible");
                 entry.blocking = true;
-                entry.note = QStringLiteral("实例的 Minecraft %1 不满足：%2；不会猜测或改写模组声明")
-                                 .arg(env.gameVersion, failures.join(QStringLiteral("；")));
+                entry.note = i18n::text("mods.dependency.env.minecraft_incompatible")
+                                 .arg(env.gameVersion, failures.join(i18n::text("mods.format.semicolon_separator")));
             }
         }
         entries.append(entry);
@@ -1610,7 +1599,7 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
         if (env.javaMajor > 0) {
             entry.version = env.javaVersion.isEmpty() ? QString::number(env.javaMajor)
                                                       : env.javaVersion;
-            entry.source = QStringLiteral("实例 Java 运行时");
+            entry.source = i18n::text("mods.dependency.source.instance_java");
             QStringList failures;
             for (const auto &requirement : reqs) {
                 if (!requirementSatisfied(requirement, QString::number(env.javaMajor)))
@@ -1619,20 +1608,20 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             if (failures.isEmpty()) {
                 entry.state = QStringLiteral("satisfied");
                 entry.note = reqs.isEmpty()
-                    ? QStringLiteral("实例 Java 主版本 %1").arg(env.javaMajor)
-                    : QStringLiteral("实例 Java %1 满足声明").arg(env.javaMajor);
+                    ? i18n::text("mods.dependency.env.java_major_default").arg(env.javaMajor)
+                    : i18n::text("mods.dependency.env.java_satisfied").arg(env.javaMajor);
             } else {
                 entry.state = QStringLiteral("incompatible");
                 entry.blocking = true;
-                entry.note = QStringLiteral("实例 Java %1 不满足：%2；不会自动更换 Java")
+                entry.note = i18n::text("mods.dependency.env.java_incompatible")
                                  .arg(env.javaMajor)
-                                 .arg(failures.join(QStringLiteral("；")));
+                                 .arg(failures.join(i18n::text("mods.format.semicolon_separator")));
             }
         } else {
             entry.state = QStringLiteral("unresolved");
             entry.blocking = !reqs.isEmpty();
-            entry.note = reqs.isEmpty() ? QStringLiteral("未能识别实例 Java 版本")
-                                        : QStringLiteral("所选模组声明了 Java 版本要求，但未能识别实例 Java 版本");
+            entry.note = reqs.isEmpty() ? i18n::text("mods.dependency.env.java_unknown_default")
+                                        : i18n::text("mods.dependency.env.java_required_unknown_instance");
         }
         entries.append(entry);
     }
@@ -1692,6 +1681,7 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             const auto &provider = matched.first();
             entry.version = provider.version;
             entry.source = providerSourceText(provider);
+            entry.installedSource = provider.source == QStringLiteral("installed");
             entry.fileName = provider.rootFile;
             entry.sha1 = provider.sha1;
             if (matched.size() > 1) {
@@ -1699,17 +1689,16 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
                 for (const auto &candidate : matched) files << candidate.rootFile;
                 entry.state = QStringLiteral("conflict");
                 entry.blocking = true;
-                entry.note = QStringLiteral("多个已存在的模组同时提供 %1（%2）；无法确定使用哪一个，"
-                                            "不会覆盖现有文件")
-                                 .arg(canonical, files.join(QStringLiteral("、")));
+                entry.note = i18n::text("mods.dependency.note.multiple_providers")
+                                 .arg(canonical, files.join(i18n::text("mods.format.list_separator")));
             } else {
                 const auto envFailures = environmentFailures(provider.info, env);
                 if (!envFailures.isEmpty()) {
                     entry.state = QStringLiteral("incompatible");
                     entry.blocking = true;
-                    entry.note = QStringLiteral("提供该依赖的 %1（%2）要求 %3，当前环境不满足")
+                    entry.note = i18n::text("mods.dependency.note.provider_env_incompatible")
                                      .arg(provider.rootFile, provider.info.version,
-                                          envFailures.join(QStringLiteral("；")));
+                                          envFailures.join(i18n::text("mods.format.semicolon_separator")));
                 } else {
                     QStringList failing;
                     for (const auto &requirement : reqs) {
@@ -1720,21 +1709,21 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
                         entry.state = QStringLiteral("conflict");
                         entry.blocking = true;
                         entry.note = provider.source == QStringLiteral("installed")
-                            ? QStringLiteral("实例已安装 %1（%2），但不满足 %3；不会覆盖现有文件")
+                            ? i18n::text("mods.dependency.note.installed_unsatisfied")
                                   .arg(provider.rootFile, provider.version,
-                                       failing.join(QStringLiteral("；")))
-                            : QStringLiteral("%1 提供的 %2 %3 不满足 %4；不会猜测版本或覆盖现有文件")
+                                       failing.join(i18n::text("mods.format.semicolon_separator")))
+                            : i18n::text("mods.dependency.note.provider_unsatisfied")
                                   .arg(providerSourceText(provider), canonical,
-                                       provider.version, failing.join(QStringLiteral("；")));
+                                       provider.version, failing.join(i18n::text("mods.format.semicolon_separator")));
                     } else {
                         entry.state = QStringLiteral("satisfied");
                         if (provider.source == QStringLiteral("planned")) {
-                            entry.note = QStringLiteral("由本次下载的 Fabric API 提供");
+                            entry.note = i18n::text("mods.dependency.note.planned_api_provider");
                         } else if (provider.version != provider.info.version) {
-                            entry.note = QStringLiteral("由 %1 内嵌的模块提供")
+                            entry.note = i18n::text("mods.dependency.note.nested_provider")
                                              .arg(provider.rootFile);
                         } else {
-                            entry.note = QStringLiteral("由 %1 提供").arg(provider.rootFile);
+                            entry.note = i18n::text("mods.dependency.note.provided_by").arg(provider.rootFile);
                         }
                     }
                 }
@@ -1759,23 +1748,17 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
                 entry.installable = true;
                 entry.verifyAtConfirm = true;
                 entry.version = resolution.versionNumber;
-                entry.source = QStringLiteral("Modrinth 官方 Fabric API 发布（项目 fabric-api）");
+                entry.source = i18n::text("mods.dependency.source.modrinth_fabric_api");
                 entry.fileName = resolution.fileName;
                 entry.url = resolution.url;
                 entry.sha1 = resolution.sha1;
                 entry.size = resolution.size;
                 if (resolution.pendingVerification) {
-                    entry.note = QStringLiteral(
-                                     "来自 Modrinth 官方项目 fabric-api；预览只读取官方版本元数据，"
-                                     "未下载 JAR。确认后只取得该候选并核对包身份、fabricloader/java/"
-                                     "minecraft 声明、内嵌模块与关联冲突，全部通过才写入实例");
+                    entry.note = i18n::text("mods.dependency.fabric.pending_verify_note");
                     plannedApiPending = true;
                     plannedApiVersion = resolution.versionNumber;
                 } else {
-                    entry.note = QStringLiteral(
-                                     "来自 Modrinth 官方项目 fabric-api；本地已验证缓存 JAR 的身份与"
-                                     "fabricloader/java/minecraft 声明已核对，确认时仍会再次核对"
-                                     "SHA1/大小与声明后才写入实例");
+                    entry.note = i18n::text("mods.dependency.fabric.cached_verified_note");
                     // 本地缓存 JAR 的内嵌模块是明确依据，可作为本次会提供的模块列出。
                     addProvidersFromInfo(&providers, resolution.info, QStringLiteral("planned"));
                     for (auto nested = resolution.nestedIds.begin();
@@ -1813,21 +1796,18 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
             // 保守列为待核实，由确认阶段读取候选 JAR 的内嵌模块核对。
             entry.state = QStringLiteral("verify");
             entry.verifyAtConfirm = true;
-            entry.source = QStringLiteral("待安装前核对：预计由 Fabric API %1 提供")
+            entry.source = i18n::text("mods.dependency.source.pending_verify_api")
                                .arg(plannedApiVersion);
-            entry.note = QStringLiteral(
-                             "预览未下载 Fabric API JAR，无法确认它是否提供 %1 或版本是否满足 %2；"
-                             "确认时会读取候选 JAR 的内嵌模块核对，未提供则不写入任何文件")
+            entry.note = i18n::text("mods.dependency.note.pending_verification_note")
                              .arg(canonical,
                                   entry.constraints.isEmpty()
-                                      ? QStringLiteral("所选模组声明")
-                                      : entry.constraints.join(QStringLiteral("；")));
+                                      ? i18n::text("mods.dependency.note.chosen_constraint_default")
+                                      : entry.constraints.join(i18n::text("mods.format.semicolon_separator")));
         } else {
             entry.state = QStringLiteral("unresolved");
             entry.blocking = true;
-            entry.source = QStringLiteral("未知");
-            entry.note = QStringLiteral("没有已知来源可以提供 %1；不会猜测版本或自动下载。"
-                                        "请手动取得对应的前置库后再添加模组")
+            entry.source = i18n::text("mods.dependency.source.unknown");
+            entry.note = i18n::text("mods.dependency.error.unknown_source")
                              .arg(canonical);
         }
         entries.append(entry);
@@ -1878,15 +1858,15 @@ ModDependencyPreview ModDependencyApp::preview(const ModDependencyTarget &target
                     entry.role = QStringLiteral("conflict");
                     entry.state = QStringLiteral("conflict");
                     entry.version = targetChosen->info.version;
-                    entry.source = QStringLiteral("所选模组 %1").arg(targetChosen->info.fileName);
+                    entry.source = i18n::text("mods.dependency.source.chosen").arg(targetChosen->info.fileName);
                     entry.constraints << QStringLiteral("%1: %2").arg(declarer.id, formatRanges(it.value()));
                     entry.requiredBy << declarer.id;
                     entry.fileName = targetChosen->info.fileName;
                     entry.blocking = true;
-                    entry.note = QStringLiteral("%1 声明 %2 与 %3 %4 不兼容（%5）；不会自动移除或覆盖现有文件")
+                    entry.note = i18n::text("mods.dependency.conflict.declaration")
                                      .arg(declarer.id, field.first, target, targetChosen->info.version,
-                                          declarerInstalled ? QStringLiteral("已安装模组")
-                                                            : QStringLiteral("所选模组"));
+                                          declarerInstalled ? i18n::text("mods.dependency.conflict.declarer_installed")
+                                                            : i18n::text("mods.dependency.conflict.declarer_chosen"));
                     entries.append(entry);
                 }
             }
@@ -1915,7 +1895,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
         return result;
     };
     if (!preview.ok)
-        return fail(QStringLiteral("预览未就绪：%1").arg(preview.error));
+        return fail(i18n::text("mods.dependency.confirm.preview_not_ready").arg(preview.error));
     if (preview.hasBlocking()) {
         QStringList reasons;
         for (const auto &chosen : preview.chosenMods) {
@@ -1924,13 +1904,13 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
         for (const auto &entry : preview.entries) {
             if (entry.blocking) reasons << (entry.note.isEmpty() ? entry.id : entry.note);
         }
-        return fail(QStringLiteral("存在待处理项，未添加或覆盖任何文件：%1")
-                        .arg(reasons.join(QStringLiteral("；"))));
+        return fail(i18n::text("mods.dependency.confirm.blocking_items")
+                        .arg(reasons.join(i18n::text("mods.format.semicolon_separator"))));
     }
     const auto modsDir = preview.modsDirectory;
-    if (modsDir.isEmpty()) return fail(QStringLiteral("预览没有记录 mods 目录"));
+    if (modsDir.isEmpty()) return fail(i18n::text("mods.dependency.confirm.mods_dir_missing"));
     if (QFileInfo::exists(modsDir) && !QFileInfo(modsDir).isDir())
-        return fail(QStringLiteral("mods 路径不是文件夹：%1").arg(modsDir));
+        return fail(i18n::text("mods.dependency.preview.mods_path_not_dir").arg(modsDir));
 
     struct PlannedWrite {
         QString destName;
@@ -1955,9 +1935,9 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
     // 所选模组：重新核对来源未变化、目标未被占用、已有文件未被覆盖。
     for (const auto &chosen : preview.chosenMods) {
         if (chosen.action == QStringLiteral("invalid") || chosen.action == QStringLiteral("conflict"))
-            return fail(chosen.note.isEmpty() ? QStringLiteral("所选模组存在冲突") : chosen.note);
+            return fail(chosen.note.isEmpty() ? i18n::text("mods.dependency.confirm.chosen_conflict") : chosen.note);
         if (!matchesFile(chosen.info.path, chosen.info.sha1, chosen.info.size))
-            return fail(QStringLiteral("所选模组在预览后已变化：%1").arg(chosen.info.fileName));
+            return fail(i18n::text("mods.dependency.confirm.chosen_changed").arg(chosen.info.fileName));
         const auto destination = QDir(modsDir).filePath(chosen.info.fileName);
         if (chosen.action == QStringLiteral("already-present")) {
             bool present = matchesFile(destination, chosen.info.sha1, chosen.info.size);
@@ -1972,7 +1952,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
                 }
             }
             if (!present)
-                return fail(QStringLiteral("实例模组在预览后已变化，找不到 %1").arg(chosen.info.fileName));
+                return fail(i18n::text("mods.dependency.confirm.installed_mod_changed").arg(chosen.info.fileName));
             addReused(chosen.info.fileName);
             continue;
         }
@@ -1981,7 +1961,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
                 addReused(chosen.info.fileName);
                 continue;
             }
-            return fail(QStringLiteral("mods 目录已有同名文件 %1 且内容不同，不会覆盖")
+            return fail(i18n::text("mods.dependency.confirm.name_conflict")
                             .arg(chosen.info.fileName));
         }
         // 同一 mod id 不能已有其它版本；预览之后出现的手动添加同样不能被覆盖。
@@ -1992,12 +1972,12 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
                 ModJarInfo existing;
                 if (!readModJarMetadata(QDir(modsDir).filePath(name), &existing)) continue;
                 if (existing.id != chosen.info.id || existing.sha1 == chosen.info.sha1) continue;
-                return fail(QStringLiteral("实例已安装 id 为 %1 的其它版本 mods/%2，不会覆盖或重复添加")
+                return fail(i18n::text("mods.dependency.confirm.other_version_installed")
                                 .arg(chosen.info.id, name));
             }
         }
         if (writeNames.contains(chosen.info.fileName))
-            return fail(QStringLiteral("多个写入项使用同一个文件名：%1").arg(chosen.info.fileName));
+            return fail(i18n::text("mods.dependency.confirm.duplicate_file_name").arg(chosen.info.fileName));
         writeNames.insert(chosen.info.fileName);
         writes.append(PlannedWrite{chosen.info.fileName, chosen.info.path, {}, chosen.info.sha1,
                                    chosen.info.size, chosen.info.fileName, false, -1});
@@ -2009,9 +1989,9 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
     for (int entryIndex = 0; entryIndex < preview.entries.size(); ++entryIndex) {
         const auto &entry = preview.entries.at(entryIndex);
         if (entry.state == QStringLiteral("satisfied")) {
-            if (entry.source.startsWith(QStringLiteral("已安装 mods/")) && !entry.fileName.isEmpty()) {
+            if (entry.installedSource && !entry.fileName.isEmpty()) {
                 if (!QFileInfo::exists(QDir(modsDir).filePath(entry.fileName)))
-                    return fail(QStringLiteral("实例模组在预览后已变化，找不到 %1").arg(entry.fileName));
+                    return fail(i18n::text("mods.dependency.confirm.installed_mod_changed").arg(entry.fileName));
                 addReused(entry.fileName);
             }
             continue;
@@ -2021,13 +2001,13 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
             continue;
         }
         if (entry.state != QStringLiteral("missing")) {
-            return fail(QStringLiteral("存在未处理的待处理项：%1（%2）").arg(entry.id, entry.note));
+            return fail(i18n::text("mods.dependency.confirm.unhandled_entry").arg(entry.id, entry.note));
         }
         if (!entry.installable || !validSha1(entry.sha1) || entry.size < 0
             || !safeEntryName(entry.fileName)
             || entry.url.scheme() != QStringLiteral("https")
             || entry.url.host() != kModrinthCdnHost) {
-            return fail(QStringLiteral("待下载项 %1 的来源或校验信息不完整，不会下载").arg(entry.id));
+            return fail(i18n::text("mods.dependency.confirm.download_info_incomplete").arg(entry.id));
         }
         const auto destination = QDir(modsDir).filePath(entry.fileName);
         if (QFileInfo::exists(destination)) {
@@ -2035,7 +2015,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
                 addReused(entry.fileName);
                 continue;
             }
-            return fail(QStringLiteral("mods 目录已有同名文件 %1 且内容不同，不会覆盖")
+            return fail(i18n::text("mods.dependency.confirm.name_conflict")
                             .arg(entry.fileName));
         }
         if (writeNames.contains(entry.fileName)) {
@@ -2048,7 +2028,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
                 }
             }
             if (!same)
-                return fail(QStringLiteral("多个前置库写入项使用同一个文件名但内容不同：%1")
+                return fail(i18n::text("mods.dependency.confirm.duplicate_dependency_name")
                                 .arg(entry.fileName));
             continue;
         }
@@ -2062,14 +2042,12 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
         if (write.dependency) hasDependencyWrite = true;
     }
     if (hasDependencyWrite && !sourceAllowsModrinth(config.sourcePolicy)) {
-        return fail(QStringLiteral("当前下载源为「%1」，Modrinth 官方 CDN 不在该来源的选择内；"
-                                   "不会静默改用其它来源，未写入任何文件。请切换为自动或仅官方源，"
-                                   "或手动把已验证的 Fabric API JAR 放入实例 mods 目录后重试")
+        return fail(i18n::text("mods.dependency.install.source_gated")
                         .arg(config.sourcePolicy.name()));
     }
     if (writes.isEmpty()) {
         result.ok = true;
-        result.notes << QStringLiteral("所选模组与前置库已就绪，没有需要写入的文件");
+        result.notes << i18n::text("mods.dependency.install.nothing_to_write_note");
         return result;
     }
 
@@ -2087,7 +2065,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
         QString downloadError;
         if (!ensureCachedFile(write.url, write.sha1, write.size, cacheDirectory(), config.download,
                               config.sourcePolicy, &cachedPath, &downloadError)) {
-            return fail(QStringLiteral("下载 %1 失败：%2；未写入任何文件")
+            return fail(i18n::text("mods.dependency.install.download_failed")
                             .arg(write.label, downloadError));
         }
         write.sourcePath = cachedPath;
@@ -2161,7 +2139,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
         QString metadataError;
         if (!readModJarMetadata(write.sourcePath, &info, &metadataError) || !info.metadataValid) {
             removeNewlyFetched();
-            return fail(QStringLiteral("候选 JAR %1 的声明无法核对：%2；未写入任何文件")
+            return fail(i18n::text("mods.dependency.install.candidate_metadata_failed")
                             .arg(write.destName, metadataError));
         }
         const auto canonicalEntry = canonicalDepId(entry.id);
@@ -2173,15 +2151,14 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
             || info.version == entry.version;
         if (!identityOk || !versionOk) {
             removeNewlyFetched();
-            return fail(QStringLiteral("候选 JAR %1 的包身份或版本与预览不符（期望 %2，JAR 为 %3 %4）；"
-                                       "未写入任何文件")
+            return fail(i18n::text("mods.dependency.install.candidate_identity_mismatch")
                             .arg(write.destName, entry.id, info.id, info.version));
         }
         const auto envFailures = environmentFailures(info, env);
         if (!envFailures.isEmpty()) {
             removeNewlyFetched();
-            return fail(QStringLiteral("候选 JAR %1 的内部声明与当前环境不符：%2；未写入任何文件")
-                            .arg(write.destName, envFailures.join(QStringLiteral("；"))));
+            return fail(i18n::text("mods.dependency.install.candidate_env_mismatch")
+                            .arg(write.destName, envFailures.join(i18n::text("mods.format.semicolon_separator"))));
         }
         QMap<QString, QString> nested;
         if (!info.nestedJars.isEmpty()) {
@@ -2233,7 +2210,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
             }
             if (!satisfied) {
                 removeNewlyFetched();
-                return fail(QStringLiteral("候选 JAR %1 还依赖未满足的 %2（要求 %3）；未写入任何文件")
+                return fail(i18n::text("mods.dependency.install.candidate_dependency_unmet")
                                 .arg(write.destName, it.key(), formatRanges(it.value())));
             }
         }
@@ -2247,7 +2224,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
             const auto hit = hitBreaks.isEmpty() ? hitConflicts : hitBreaks;
             if (!hit.isEmpty()) {
                 removeNewlyFetched();
-                return fail(QStringLiteral("候选 JAR %1 声明与 %2（%3）不兼容；未写入任何文件")
+                return fail(i18n::text("mods.dependency.install.candidate_incompatible_declaration")
                                 .arg(write.destName, present.info.name.isEmpty() ? present.info.fileName
                                                                                   : present.info.name,
                                      hit));
@@ -2262,7 +2239,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
             const auto hit = hitBreaks.isEmpty() ? hitConflicts : hitBreaks;
             if (!hit.isEmpty()) {
                 removeNewlyFetched();
-                return fail(QStringLiteral("%1（%2）声明与候选 JAR %3 不兼容；未写入任何文件")
+                return fail(i18n::text("mods.dependency.install.existing_incompatible_declaration")
                                 .arg(present.info.name.isEmpty() ? present.info.fileName
                                                                  : present.info.name,
                                      present.info.id, hit));
@@ -2300,36 +2277,34 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
         }
         if (!satisfied || !hadRequirement) {
             removeNewlyFetched();
-            return fail(QStringLiteral("无法核实待定依赖 %1：取得的候选 JAR 与已安装/所选模组都没有提供"
-                                       "满足 %2 的模块；未写入任何文件")
-                            .arg(entry.id, entry.constraints.join(QStringLiteral("；"))));
+            return fail(i18n::text("mods.dependency.install.pending_dependency_unverified")
+                            .arg(entry.id, entry.constraints.join(i18n::text("mods.format.semicolon_separator"))));
         }
     }
     if (!fetched.isEmpty()) {
         QStringList names;
         for (const auto &candidate : fetched)
             names << QStringLiteral("%1 %2").arg(candidate.info.name, candidate.info.version);
-        result.notes << QStringLiteral("已核对候选 JAR 的包身份、fabricloader/java/minecraft 声明、"
-                                       "内嵌模块与关联不兼容声明：%1")
-                            .arg(names.join(QStringLiteral("、")));
+        result.notes << i18n::text("mods.dependency.install.candidate_verified_note")
+                            .arg(names.join(i18n::text("mods.format.list_separator")));
     }
     if (!verifyEntries.isEmpty())
-        result.notes << QStringLiteral("已对照取得的候选 JAR 核对 %1 项待核实依赖")
+        result.notes << i18n::text("mods.dependency.install.verified_pending_note")
                             .arg(verifyEntries.size());
 
     if (!QDir().mkpath(modsDir))
-        return fail(QStringLiteral("无法创建模组目录 %1").arg(modsDir));
+        return fail(i18n::text("mods.dependency.install.mods_dir_create_failed").arg(modsDir));
 
     // 全部先暂存到目标目录下的临时目录，校验通过后再逐个改名发布；已有文件永不覆盖。
     QTemporaryDir staging(QDir(modsDir).filePath(QStringLiteral(".moddeps-staging-XXXXXX")));
     if (!staging.isValid())
-        return fail(QStringLiteral("无法创建暂存目录；未写入任何文件"));
+        return fail(i18n::text("mods.dependency.install.staging_dir_failed"));
     for (const auto &write : writes) {
         const auto staged = QDir(staging.path()).filePath(write.destName);
         if (!QFile::copy(write.sourcePath, staged))
-            return fail(QStringLiteral("无法暂存 %1；未写入任何文件").arg(write.label));
+            return fail(i18n::text("mods.dependency.install.staging_copy_failed").arg(write.label));
         if (!matchesFile(staged, write.sha1, write.size))
-            return fail(QStringLiteral("暂存内容校验失败 %1；未写入任何文件").arg(write.label));
+            return fail(i18n::text("mods.dependency.install.staging_verify_failed").arg(write.label));
     }
 
     QStringList added;
@@ -2346,13 +2321,13 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
                 continue;
             }
             rollback();
-            return fail(QStringLiteral("mods 目录已有同名文件 %1 且内容不同，不会覆盖；已撤销本次新增文件")
+            return fail(i18n::text("mods.dependency.install.name_conflict_rolled_back")
                             .arg(write.destName));
         }
         // QFile::rename 在目标存在时不会覆盖；配合上面的检查，旧文件始终受保护。
         if (!QFile::rename(staged, destination)) {
             rollback();
-            return fail(QStringLiteral("无法写入 %1；已撤销本次新增文件").arg(write.destName));
+            return fail(i18n::text("mods.dependency.install.write_failed_rolled_back").arg(write.destName));
         }
         added << write.destName;
     }
@@ -2360,7 +2335,7 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
         const auto destination = QDir(modsDir).filePath(write.destName);
         if (!matchesFile(destination, write.sha1, write.size)) {
             rollback();
-            return fail(QStringLiteral("安装结果校验失败 %1；已撤销本次新增文件").arg(write.destName));
+            return fail(i18n::text("mods.dependency.install.verify_failed_rolled_back").arg(write.destName));
         }
     }
     result.addedFiles = added;
@@ -2371,150 +2346,148 @@ ModDependencyInstallResult ModDependencyApp::confirm(const ModDependencyPreview 
 
 QString modDependencyStateLabel(const QString &state)
 {
-    if (state == QStringLiteral("satisfied")) return QStringLiteral("已满足");
-    if (state == QStringLiteral("missing")) return QStringLiteral("待下载");
-    if (state == QStringLiteral("unresolved")) return QStringLiteral("无法确认来源");
-    if (state == QStringLiteral("conflict")) return QStringLiteral("冲突");
-    if (state == QStringLiteral("incompatible")) return QStringLiteral("不兼容");
-    if (state == QStringLiteral("invalid")) return QStringLiteral("声明不完整");
-    if (state == QStringLiteral("blocked")) return QStringLiteral("受下载源限制");
-    if (state == QStringLiteral("verify")) return QStringLiteral("待核实");
+    if (state == QStringLiteral("satisfied")) return i18n::text("mods.dependency.state.satisfied");
+    if (state == QStringLiteral("missing")) return i18n::text("mods.dependency.state.missing");
+    if (state == QStringLiteral("unresolved")) return i18n::text("mods.dependency.state.unresolved");
+    if (state == QStringLiteral("conflict")) return i18n::text("mods.dependency.state.conflict");
+    if (state == QStringLiteral("incompatible")) return i18n::text("mods.dependency.state.incompatible");
+    if (state == QStringLiteral("invalid")) return i18n::text("mods.dependency.state.invalid");
+    if (state == QStringLiteral("blocked")) return i18n::text("mods.dependency.state.blocked");
+    if (state == QStringLiteral("verify")) return i18n::text("mods.dependency.state.verify");
     return state;
 }
 
 QString modChosenActionLabel(const QString &action)
 {
-    if (action == QStringLiteral("add")) return QStringLiteral("待添加");
-    if (action == QStringLiteral("already-present")) return QStringLiteral("已存在");
-    if (action == QStringLiteral("conflict")) return QStringLiteral("冲突");
-    if (action == QStringLiteral("invalid")) return QStringLiteral("声明不完整");
+    if (action == QStringLiteral("add")) return i18n::text("mods.dependency.action.add");
+    if (action == QStringLiteral("already-present")) return i18n::text("mods.dependency.action.already_present");
+    if (action == QStringLiteral("conflict")) return i18n::text("mods.dependency.action.conflict");
+    if (action == QStringLiteral("invalid")) return i18n::text("mods.dependency.action.invalid");
     return action;
 }
 
 QString modDependencyRoleLabel(const QString &role)
 {
     if (role == QStringLiteral("loader")) return QStringLiteral("Fabric Loader");
-    if (role == QStringLiteral("game")) return QStringLiteral("游戏版本");
+    if (role == QStringLiteral("game")) return i18n::text("mods.dependency.role.game");
     if (role == QStringLiteral("java")) return QStringLiteral("Java");
-    if (role == QStringLiteral("api")) return QStringLiteral("前置库（API）");
-    if (role == QStringLiteral("mod")) return QStringLiteral("前置库（模组）");
-    if (role == QStringLiteral("conflict")) return QStringLiteral("不兼容声明");
+    if (role == QStringLiteral("api")) return i18n::text("mods.dependency.role.api");
+    if (role == QStringLiteral("mod")) return i18n::text("mods.dependency.role.mod");
+    if (role == QStringLiteral("conflict")) return i18n::text("mods.dependency.role.conflict");
     return role;
 }
 
 QString modDependencyPreviewText(const ModDependencyPreview &preview)
 {
     if (!preview.ok)
-        return QStringLiteral("预览失败：%1").arg(preview.error);
+        return i18n::text("mods.dependency.text.preview_failed").arg(preview.error);
     QStringList lines;
-    QString target = QStringLiteral("目标：Minecraft %1").arg(preview.gameVersion);
+    QString target = i18n::text("mods.dependency.text.target").arg(preview.gameVersion);
     if (!preview.loaderName.isEmpty())
-        target += QStringLiteral(" · %1 %2").arg(preview.loaderName, preview.loaderVersion);
+        target += i18n::text("mods.dependency.text.target_loader_suffix").arg(preview.loaderName, preview.loaderVersion);
     else
-        target += QStringLiteral(" · 未安装模组加载器");
+        target += i18n::text("mods.dependency.text.target_no_loader");
     target += preview.javaMajor > 0
-        ? QStringLiteral(" · Java %1").arg(preview.javaVersion.isEmpty()
+        ? i18n::text("mods.dependency.text.target_java_suffix").arg(preview.javaVersion.isEmpty()
                                                ? QString::number(preview.javaMajor)
                                                : preview.javaVersion)
-        : QStringLiteral(" · Java 未知");
-    target += QStringLiteral(" · mods：%1").arg(preview.modsDirectory);
+        : i18n::text("mods.dependency.text.target_java_unknown");
+    target += i18n::text("mods.dependency.text.target_mods_suffix").arg(preview.modsDirectory);
     lines << target;
 
-    lines << QStringLiteral("所选模组：");
+    lines << i18n::text("mods.dependency.text.chosen_heading");
     for (const auto &chosen : preview.chosenMods) {
         QString line;
         if (chosen.info.id.isEmpty()) {
             line = QStringLiteral("  [%1] %2")
                        .arg(modChosenActionLabel(chosen.action), chosen.info.fileName);
         } else {
-            line = QStringLiteral("  [%1] %2（%3 %4）· %5")
+            line = i18n::text("mods.dependency.text.chosen_line")
                        .arg(modChosenActionLabel(chosen.action), chosen.info.name,
                             chosen.info.id, chosen.info.version, chosen.info.fileName);
         }
-        if (!chosen.note.isEmpty()) line += QStringLiteral(" · ") + chosen.note;
+        if (!chosen.note.isEmpty()) line += i18n::text("mods.format.inline_separator") + chosen.note;
         lines << line;
     }
-    if (preview.chosenMods.isEmpty()) lines << QStringLiteral("  （无）");
+    if (preview.chosenMods.isEmpty()) lines << i18n::text("mods.dependency.text.none_indented");
 
     if (!preview.installedMods.isEmpty()) {
-        lines << QStringLiteral("实例已有模组：");
+        lines << i18n::text("mods.dependency.text.installed_heading");
         for (const auto &existing : preview.installedMods) {
             if (existing.valid) {
-                lines << QStringLiteral("  [已安装] %1（%2 %3）· %4")
+                lines << i18n::text("mods.dependency.text.installed_line")
                              .arg(existing.info.name, existing.info.id, existing.info.version,
                                   existing.info.fileName);
             } else {
-                lines << QStringLiteral("  [声明不完整] %1 · %2")
+                lines << i18n::text("mods.dependency.text.invalid_installed_line")
                              .arg(existing.info.fileName, existing.info.error);
             }
         }
     }
 
-    lines << QStringLiteral("组件与前置库：");
+    lines << i18n::text("mods.dependency.text.entries_heading");
     for (const auto &entry : preview.entries) {
         QString line = QStringLiteral("  [%1] %2").arg(modDependencyStateLabel(entry.state),
                                                        entry.name);
-        if (entry.id != entry.name) line += QStringLiteral("（%1）").arg(entry.id);
+        if (entry.id != entry.name) line += i18n::text("mods.dependency.text.entry_id_suffix").arg(entry.id);
         if (!entry.version.isEmpty()) line += QStringLiteral(" %1").arg(entry.version);
-        if (!entry.source.isEmpty()) line += QStringLiteral(" · 来源：%1").arg(entry.source);
+        if (!entry.source.isEmpty()) line += i18n::text("mods.dependency.text.entry_source_suffix").arg(entry.source);
         if (!entry.constraints.isEmpty())
-            line += QStringLiteral(" · 要求：%1").arg(entry.constraints.join(QStringLiteral("；")));
+            line += i18n::text("mods.dependency.text.entry_constraints_suffix").arg(entry.constraints.join(i18n::text("mods.format.semicolon_separator")));
         if (entry.installable) {
-            line += QStringLiteral(" · 文件：%1（%2）").arg(entry.fileName, humanBytes(entry.size));
+            line += i18n::text("mods.dependency.text.entry_file_suffix").arg(entry.fileName, humanBytes(entry.size));
         }
-        if (!entry.note.isEmpty()) line += QStringLiteral(" · ") + entry.note;
+        if (!entry.note.isEmpty()) line += i18n::text("mods.format.inline_separator") + entry.note;
         lines << line;
     }
 
     QStringList pending;
     for (const auto &chosen : preview.chosenMods) {
         if (chosen.blocking && !chosen.note.isEmpty())
-            pending << QStringLiteral("%1：%2").arg(chosen.info.fileName, chosen.note);
+            pending << i18n::text("mods.dependency.text.pending_item").arg(chosen.info.fileName, chosen.note);
     }
     for (const auto &entry : preview.entries) {
-        if (entry.blocking) pending << QStringLiteral("%1：%2").arg(entry.id, entry.note);
+        if (entry.blocking) pending << i18n::text("mods.dependency.text.pending_item").arg(entry.id, entry.note);
     }
-    lines << (pending.isEmpty() ? QStringLiteral("待处理项：无")
-                                : QStringLiteral("待处理项：\n  - ")
-                                      + pending.join(QStringLiteral("\n  - ")));
+    lines << (pending.isEmpty() ? i18n::text("mods.dependency.text.pending_none")
+                                : i18n::text("mods.dependency.text.pending_list_prefix")
+                                      + pending.join(i18n::text("mods.format.pending_item_separator")));
     if (preview.pendingVerificationCount() > 0) {
-        lines << QStringLiteral("待安装前核对：%1 项（预览不下载 JAR；确认后只取得计划候选，"
-                                "核对包身份、fabricloader/java/minecraft 声明、内嵌模块与关联冲突，"
-                                "全部通过才写入实例）")
+        lines << i18n::text("mods.dependency.text.pending_verify_summary")
                      .arg(preview.pendingVerificationCount());
     }
 
     QStringList summary;
     if (preview.modsToAdd() > 0)
-        summary << QStringLiteral("添加 %1 个模组").arg(preview.modsToAdd());
+        summary << i18n::text("mods.dependency.text.summary_mods").arg(preview.modsToAdd());
     if (preview.dependenciesToDownload() > 0) {
-        summary << QStringLiteral("下载 %1 个前置库（%2）")
+        summary << i18n::text("mods.dependency.text.summary_dependencies")
                        .arg(preview.dependenciesToDownload())
                        .arg(humanBytes(preview.downloadBytes()));
     }
-    lines << QStringLiteral("安装清单：%1")
-                 .arg(summary.isEmpty() ? QStringLiteral("没有需要写入的文件")
-                                        : summary.join(QStringLiteral("，")));
+    lines << i18n::text("mods.dependency.text.install_plan")
+                 .arg(summary.isEmpty() ? i18n::text("mods.dependency.text.nothing_to_write")
+                                        : summary.join(i18n::text("mods.format.comma_separator")));
     if (!preview.notes.isEmpty()) {
-        lines << QStringLiteral("说明：");
-        for (const auto &note : preview.notes) lines << QStringLiteral("  · ") + note;
+        lines << i18n::text("mods.dependency.text.notes_heading");
+        for (const auto &note : preview.notes) lines << i18n::text("mods.format.note_bullet") + note;
     }
     return lines.join(QLatin1Char('\n'));
 }
 
 QString modDependencyInstallText(const ModDependencyInstallResult &result)
 {
-    if (!result.ok) return QStringLiteral("未完成：%1").arg(result.error);
+    if (!result.ok) return i18n::text("mods.dependency.text.install_failed").arg(result.error);
     QStringList lines;
     if (!result.addedFiles.isEmpty())
-        lines << QStringLiteral("已写入 mods：%1").arg(result.addedFiles.join(QStringLiteral("、")));
+        lines << i18n::text("mods.dependency.text.installed_files").arg(result.addedFiles.join(i18n::text("mods.format.list_separator")));
     if (!result.reusedFiles.isEmpty())
-        lines << QStringLiteral("已存在/复用：%1").arg(result.reusedFiles.join(QStringLiteral("、")));
-    lines << QStringLiteral("结果：新增 %1 个文件，复用/已满足 %2 个，下载前置库 %3 个（%4）")
+        lines << i18n::text("mods.dependency.text.reused_files").arg(result.reusedFiles.join(i18n::text("mods.format.list_separator")));
+    lines << i18n::text("mods.dependency.text.install_result")
                  .arg(result.added)
                  .arg(result.reused)
                  .arg(result.downloaded)
                  .arg(humanBytes(result.bytes));
-    for (const auto &note : result.notes) lines << QStringLiteral("说明：%1").arg(note);
+    for (const auto &note : result.notes) lines << i18n::text("mods.dependency.text.note_line").arg(note);
     return lines.join(QLatin1Char('\n'));
 }

@@ -11,14 +11,34 @@ InstancePane {
     objectName: "instancePane-worlds"
 
     property var worlds: []
-    property string notice: ""
-    property string errorText: ""
+    property var noticeSpec: null
+    property string noticeRaw: ""
+    // 局部提示/错误与文件服务错误快照都依赖 localeRevision 重算；语言热切换只重渲染文本，
+    // 不重读 saves/、不改世界列表或待删除项。
+    readonly property string notice: {
+        var lang = root.localeRevision
+        return root.noticeRaw.length > 0 ? root.noticeRaw : (root.noticeSpec ? root.noticeSpec() : "")
+    }
+    property var errorSpec: null
+    property string errorRaw: ""
+    readonly property string errorText: {
+        var lang = root.localeRevision
+        if (root.fileErrorSnapshot) return root.renderFileErrorSnapshot(root.fileErrorSnapshot)
+        return root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
+    }
+
+    function setNotice(spec, raw) { root.noticeSpec = spec || null; root.noticeRaw = raw || "" }
+    function setError(spec, raw, snapshot) {
+        root.errorSpec = spec || null
+        root.errorRaw = raw || ""
+        root.fileErrorSnapshot = snapshot || null
+    }
     property string pendingPath: ""
     property string pendingName: ""
 
     function refresh() {
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         if (!root.files || root.instanceId.length === 0) {
             root.worlds = []
             return
@@ -26,7 +46,7 @@ InstancePane {
         var list = root.files.worlds(root.instanceId)
         if (root.files.lastError) {
             root.worlds = []
-            root.errorText = String(root.files.lastError)
+            root.setFileError("")
             return
         }
         root.worlds = list || []
@@ -35,13 +55,13 @@ InstancePane {
     function openWorld(entry) {
         if (!root.files || !entry) return
         if (!root.files.openFolder(root.instanceId, entry.path))
-            root.errorText = root.fileError()
+            root.setFileError("")
     }
 
     function openSavesDirectory() {
         if (!root.files) return
         if (!root.files.openFolder(root.instanceId, "saves"))
-            root.errorText = root.fileError()
+            root.setFileError("")
     }
 
     function askRemove(entry) {
@@ -55,25 +75,29 @@ InstancePane {
         if (!root.files || root.pendingPath.length === 0) return
         var name = root.pendingName
         var ok = root.files.removeEntry(root.instanceId, root.pendingPath)
-        var failure = ok ? "" : root.fileError()
+        var failure = ok ? "" : root.fileErrorRaw()
+        // 先捕获快照再 refresh，失败原因在刷新清除 InstanceFiles.error 后仍可按新语言重渲染。
+        var snapshot = ok ? null : root.captureFileErrorSnapshot()
         root.pendingPath = ""
         root.pendingName = ""
         root.refresh()
         if (ok)
-            root.notice = "已删除世界 " + name
+            root.setNotice(function() { return qsTrId("files.worlds.notice.removed").arg(name) })
         else
-            root.errorText = failure.length > 0 ? failure : "删除世界失败"
+            root.setFileError(failure, snapshot)
     }
 
     function importWorldPath(path) {
         if (!root.files || root.gameRunning || !path || path.length === 0) return
         var ok = root.files.importFolder(root.instanceId, "saves", path)
-        var failure = ok ? "" : root.fileError()
+        var failure = ok ? "" : root.fileErrorRaw()
+        // 先捕获快照再 refresh，失败原因在刷新清除 InstanceFiles.error 后仍可按新语言重渲染。
+        var snapshot = ok ? null : root.captureFileErrorSnapshot()
         root.refresh()
         if (ok)
-            root.notice = "已导入世界文件夹 " + path
+            root.setNotice(function() { return qsTrId("files.worlds.notice.imported").arg(path) })
         else
-            root.errorText = failure.length > 0 ? failure : "导入世界失败"
+            root.setFileError(failure, snapshot)
     }
 
     onInstanceIdChanged: root.refresh()
@@ -91,24 +115,24 @@ InstancePane {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 2
-                text: "世界（saves/）"
+                text: qsTrId("files.worlds.heading")
             }
             QQC2.Button {
                 objectName: "worldImportButton"
-                text: "导入世界…"
+                text: qsTrId("files.worlds.import")
                 icon.name: "folder-new"
                 enabled: !root.gameRunning
                 onClicked: folderPickerLoader.active = true
             }
             QQC2.Button {
                 objectName: "worldOpenDirButton"
-                text: "打开存档目录"
+                text: qsTrId("files.worlds.openDir")
                 icon.name: "folder-open"
                 onClicked: root.openSavesDirectory()
             }
             QQC2.Button {
                 objectName: "worldRefreshButton"
-                text: "刷新"
+                text: qsTrId("files.common.refresh")
                 icon.name: "view-refresh"
                 onClicked: root.refresh()
             }
@@ -119,7 +143,7 @@ InstancePane {
             wrapMode: Text.WordWrap
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.neutralTextColor
-            text: "存档位于本实例自己的 saves/ 目录，与其他实例互不影响。删除世界会永久删除 saves/ 里的对应文件夹，无法恢复；导入会把所选世界文件夹复制进来（不会移动原文件）。"
+            text: qsTrId("files.worlds.intro")
         }
 
         QQC2.Label {
@@ -129,7 +153,7 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.neutralTextColor
             visible: root.gameRunning
-            text: "游戏运行中：结束进程后才能导入或删除世界，避免与游戏自动保存冲突。"
+            text: qsTrId("files.worlds.runningHint")
         }
 
         QQC2.Label {
@@ -141,7 +165,7 @@ InstancePane {
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.neutralTextColor
             visible: root.worlds.length === 0
-            text: "还没有世界。进入游戏新建世界后，存档会出现在这里；也可以点击「导入世界…」复制一个已有的世界文件夹。"
+            text: qsTrId("files.worlds.empty")
         }
 
         ListView {
@@ -193,6 +217,7 @@ InstancePane {
                         spacing: 0
                         QQC2.Label {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: modelData.name
                             elide: Text.ElideMiddle
                             color: Kirigami.Theme.textColor
@@ -202,19 +227,21 @@ InstancePane {
                             font: Kirigami.Theme.smallFont
                             color: modelData.hasLevel === true ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
                             elide: Text.ElideRight
-                            text: (root.formatTime(modelData.modifiedMs) || "未知时间")
-                                  + (modelData.hasLevel === true ? "" : " · 缺少 level.dat，游戏可能无法载入")
+                            text: {
+                                var time = root.formatTime(modelData.modifiedMs) || qsTrId("files.worlds.meta.unknownTime")
+                                return modelData.hasLevel === true ? time : qsTrId("files.worlds.meta.missingLevel").arg(time)
+                            }
                         }
                     }
                     QQC2.Button {
                         objectName: "worldOpen-" + index
-                        text: "打开"
+                        text: qsTrId("files.worlds.open")
                         icon.name: "folder-open"
                         onClicked: root.openWorld(modelData)
                     }
                     QQC2.Button {
                         objectName: "worldDelete-" + index
-                        text: "删除"
+                        text: qsTrId("files.common.delete")
                         enabled: !root.gameRunning
                         onClicked: root.askRemove(modelData)
                     }
@@ -229,6 +256,7 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: root.errorText.length > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
             visible: root.errorText.length > 0 || root.notice.length > 0
+            textFormat: Text.PlainText
             text: root.errorText.length > 0 ? root.errorText : root.notice
         }
     }
@@ -239,7 +267,7 @@ InstancePane {
         active: false
         source: "../FolderPicker.qml"
         onLoaded: {
-            item.title = "选择世界文件夹（包含 level.dat）"
+            item.title = Qt.binding(function() { return qsTrId("files.worlds.picker.title") })
             item.initialPath = ""
             item.directoryChosen.connect(function(path) { root.importWorldPath(path) })
             item.open()
@@ -254,7 +282,7 @@ InstancePane {
     QQC2.Dialog {
         id: removeDialog
         objectName: "worldRemoveDialog"
-        title: "删除世界"
+        title: qsTrId("files.worlds.remove.title")
         modal: true
         anchors.centerIn: QQC2.Overlay.overlay
         closePolicy: QQC2.Popup.CloseOnEscape
@@ -265,26 +293,28 @@ InstancePane {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 3
-                text: "确定删除世界「" + root.pendingName + "」？"
+                textFormat: Text.PlainText
+                text: qsTrId("files.worlds.remove.confirmTitle").arg(root.pendingName)
                 wrapMode: Text.WrapAnywhere
             }
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.negativeTextColor
-                text: "存档文件夹 saves/" + root.pendingName + " 会被永久删除，无法恢复；共享的游戏版本和其他实例不受影响。此操作不可撤销。"
+                textFormat: Text.PlainText
+                text: qsTrId("files.worlds.remove.body").arg(root.pendingName)
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     objectName: "worldRemoveCancelButton"
-                    text: "取消"
+                    text: qsTrId("files.common.cancel")
                     onClicked: removeDialog.close()
                 }
                 QQC2.Button {
                     objectName: "worldRemoveConfirmButton"
-                    text: "删除世界"
+                    text: qsTrId("files.worlds.remove.confirm")
                     highlighted: true
                     onClicked: {
                         removeDialog.close()

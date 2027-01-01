@@ -1049,7 +1049,9 @@ class PackUiTests : public QObject {
 private slots:
     void importPreviewSelectionAndComplete();
     void importCancelFailureRepairRetry();
+    void importPreviewKeepsAuthorContentLiteral();
     void exportPrepareEditAndExport();
+    void exportKeepsAuthorDescriptionLiteral();
     void exportIdentifyGuardsCancelRetry();
     void exportKeepsManualIdsAcrossRefresh();
     void exportWindowsKeepOwnTasks();
@@ -1478,6 +1480,67 @@ void PackUiTests::importCancelFailureRepairRetry()
     QCOMPARE(env.pane->property("importedInstanceId").toString(), QString("inst-99"));
 }
 
+// 作者提供的名称、作者描述与预览列表内容属于直通数据：即使文本恰好等于稳定键、包含 %1 或等号，
+// 也只按原样显示/传出，不能被语言表查找、QString::arg 参数扩展或「键=值」切分；同一界面上的
+// 固定文案仍由 zh_CN 底包渲染中文，证明语言表确实生效。
+void PackUiTests::importPreviewKeepsAuthorContentLiteral()
+{
+    PaneEnv env;
+    QVERIFY2(env.load(), "PackImportPane 未加载");
+    QTRY_VERIFY(enabledOf(env.root, "packInspectButton"));
+    // 选一个同界面确实会渲染的稳定键：按钮文案「开始导入」就是该键的 zh_CN 值。
+    const QString keyLike = QStringLiteral("pack.import.import.start");
+    const QString percentAndEquals = QStringLiteral("作者说明 %1 = 原样保留");
+    QTRY_COMPARE(textOf(env.root, "packImportButton"), QStringLiteral("开始导入"));
+    QObject::connect(env.pane, SIGNAL(suggested(QString,QString)), &env.fake, SLOT(noteSuggested(QString,QString)));
+
+    findDeep(env.root, "packSourceField")->setProperty("text", QStringLiteral("/tmp/literal-content.7z"));
+    QVERIFY(click(findDeep(env.root, "packInspectButton")));
+    QCOMPARE(env.fake.inspectCalls.size(), 1);
+    QVariantMap preview = adventurePreview();
+    preview.insert("name", keyLike);                                     // 名称等于稳定键
+    preview.insert("version", QStringLiteral("1.2.0=%1"));               // 版本含 = 与 %1
+    preview.insert("description", keyLike + QStringLiteral(" ") + percentAndEquals); // 描述含键、%1 与 =
+    preview.insert("warnings", QVariantList{keyLike, percentAndEquals});  // 警告项等于键、含 %1 与 =
+    env.fake.m_preview = preview;
+    auto localConfig = importEntry(QStringLiteral("mods/%1 = 原样.jar"), QString(), true, true, true, 1234);
+    auto titledConfig = importEntry(QStringLiteral("config/author.txt"), keyLike, true, true, true, 100);
+    auto remote = importEntry(QStringLiteral("mods/remote.jar"), QStringLiteral("远程 %1 = 原样"), true, true, false, 2048);
+    remote.platform = keyLike;
+    remote.projectId = QStringLiteral("proj%1");
+    remote.versionId = QStringLiteral("ver=1");
+    env.fake.m_entries = {localConfig, titledConfig, remote};
+    env.fake.reindex();
+    env.fake.finishInspect();
+
+    QTRY_VERIFY(visibleOf(env.root, "packPreviewCard"));
+    QCOMPARE(env.fake.suggestedName, keyLike); // 建议实例名也原样传出，不查表
+    QCOMPARE(textOf(env.root, "packPreviewName"), keyLike);
+    QCOMPARE(textOf(env.root, "packPreviewVersion"), QStringLiteral("版本 1.2.0=%1"));
+    QCOMPARE(textOf(env.root, "packPreviewDescription"), keyLike + QStringLiteral(" ") + percentAndEquals);
+    // 警告模板本身仍是中文；只有作者内容原样拼入，且不会被二次展开。
+    QCOMPARE(textOf(env.root, "packPreviewWarnings"),
+             QStringLiteral("注意：") + keyLike + QStringLiteral("；") + percentAndEquals);
+    QTRY_VERIFY(visibleOf(env.root, "packEntryList"));
+    QTRY_VERIFY(findDeep(env.root, "packEntryTitle-0") != nullptr);
+    // 标题缺省回退到包内路径；标题/平台/项目/版本即使等于键或含 %1、=，也原样显示。
+    QCOMPARE(textOf(env.root, "packEntryTitle-0"), QStringLiteral("mods/%1 = 原样.jar"));
+    QCOMPARE(textOf(env.root, "packEntryTitle-1"), keyLike);
+    QCOMPARE(textOf(env.root, "packEntryTitle-2"), QStringLiteral("远程 %1 = 原样"));
+    QCOMPARE(textOf(env.root, "packEntryState-0"), QStringLiteral("包内文件"));
+    QCOMPARE(textOf(env.root, "packEntryState-2"), QStringLiteral("远程下载"));
+    QCOMPARE(textOf(env.root, "packEntryDetail-2"),
+             QStringLiteral("平台 ") + keyLike + QStringLiteral(" · 项目 proj%1 · 版本 ver=1；导入时联网获取。"));
+    QVERIFY(textOf(env.root, "packEntriesHeader").contains(QStringLiteral("已选 3 / 3 项")));
+    QVERIFY(enabledOf(env.root, "packImportButton"));
+
+    // 作者描述本身恰好等于稳定键时也不查表：仍是键原文，而不是「开始导入」。
+    preview.insert("description", keyLike);
+    env.fake.m_preview = preview;
+    env.fake.finishInspect();
+    QTRY_COMPARE(textOf(env.root, "packPreviewDescription"), keyLike);
+}
+
 void PackUiTests::exportPrepareEditAndExport()
 {
     ExportEnv env;
@@ -1574,6 +1637,43 @@ void PackUiTests::exportPrepareEditAndExport()
     QTRY_VERIFY(!env.fake.busy());
     QVERIFY(!visibleOf(env.win.data(), "packExportCancelButton"));
     QVERIFY(enabledOf(env.win.data(), "packExportStartButton"));
+}
+
+// 作者描述（导出窗口回填的原始描述）同样是直通数据：编辑框与导出传参都保持原串，
+// 等号、%1 与稳定键原文不会被语言表查找或参数扩展。
+void PackUiTests::exportKeepsAuthorDescriptionLiteral()
+{
+    ExportEnv env;
+    QVERIFY2(env.create(), "PackExportWindow 未加载");
+    env.show();
+    QTRY_COMPARE(env.fake.prepareCalls.size(), 1);
+    // 选一个同窗口固定按钮会渲染的稳定键：「开始导出…」是该键的 zh_CN 值。
+    const QString keyLike = QStringLiteral("pack.export.export.start");
+    const QString authorDescription = QStringLiteral("pack.export.export.start %1 = 原作者描述");
+    QVariantMap info = exportInfoMap();
+    info.insert("name", keyLike);
+    info.insert("version", QStringLiteral("2.0.0=%1"));
+    info.insert("description", authorDescription);
+    env.fake.m_exportInfo = info;
+    env.fake.m_exportItems = {
+        exportDir("config", true),
+        exportMod("alpha.jar", true, "modrinth", "pA", "vA"),
+    };
+    env.fake.reindex();
+    env.fake.finishPrepare();
+    QTRY_VERIFY(visibleOf(env.win.data(), "packExportList"));
+    QTRY_COMPARE(textOf(env.win.data(), "packExportStartButton"), QStringLiteral("开始导出…"));
+    // 原描述与预填字段原样显示：不查表、不展开 %1、不按 = 切分。
+    QCOMPARE(findDeep(env.win.data(), "packExportNameField")->property("text").toString(), keyLike);
+    QCOMPARE(findDeep(env.win.data(), "packExportVersionField")->property("text").toString(), QStringLiteral("2.0.0=%1"));
+    QCOMPARE(findDeep(env.win.data(), "packExportDescription")->property("text").toString(), authorDescription);
+    QVERIFY(enabledOf(env.win.data(), "packExportStartButton"));
+    // 不改描述直接导出：传给控制器的仍是原串（内容等于键、含 %1 与 =）。
+    QVERIFY(invokeVariant(env.win.data(), "exportTo", QVariant(QStringLiteral("file:///tmp/literal.7z"))));
+    QTRY_COMPARE(env.fake.exportCalls, 1);
+    QCOMPARE(env.fake.lastExportName, keyLike);
+    QCOMPARE(env.fake.lastExportVersion, QStringLiteral("2.0.0=%1"));
+    QCOMPARE(env.fake.lastExportDescription, authorDescription);
 }
 
 void PackUiTests::exportIdentifyGuardsCancelRetry()

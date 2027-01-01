@@ -1,5 +1,6 @@
 #include "instancefiles.h"
 
+#include "i18n.h"
 #include "instances.h"
 
 #include <QBuffer>
@@ -33,7 +34,15 @@ constexpr int kMaxServerTextLength = 512;
 
 const QString kDisabledSuffix = QStringLiteral(".disabled");
 
-void assignError(QString *error, const QString &text)
+using ErrorText = instancefiles_detail::ErrorText;
+
+// 稳定键错误：保存键与原始参数（路径 / 文件名 / 计数 / 系统诊断），渲染时才按当前语言替换。
+ErrorText keyed(const char *key, const QVariantList &args = QVariantList())
+{
+    return ErrorText(i18n::message(key, args));
+}
+
+void assignError(ErrorText *error, const ErrorText &text)
 {
     if (error) *error = text;
 }
@@ -88,21 +97,21 @@ bool cleanRelative(const QString &relative, QString *clean)
 }
 
 // 解析一个必须已存在的实例内路径：逐段检查符号链接与规范化结果，最后一段同样不允许是符号链接。
-bool resolveExistingPath(const QString &root, const QString &relative, QString *absolute, QString *error)
+bool resolveExistingPath(const QString &root, const QString &relative, QString *absolute, ErrorText *error)
 {
     QString clean;
-    if (!cleanRelative(relative, &clean)) { assignError(error, QStringLiteral("路径无效")); return false; }
+    if (!cleanRelative(relative, &clean)) { assignError(error, keyed("imports.files.error.invalid_path")); return false; }
     if (clean.isEmpty()) { *absolute = root; return true; }
     QString current = root;
     const QStringList parts = clean.split(QLatin1Char('/'));
     for (const QString &part : parts) {
         current += QLatin1Char('/') + part;
         const QFileInfo info(current);
-        if (info.isSymLink()) { assignError(error, QStringLiteral("拒绝访问符号链接")); return false; }
-        if (!info.exists()) { assignError(error, QStringLiteral("文件或目录不存在：%1").arg(part)); return false; }
+        if (info.isSymLink()) { assignError(error, keyed("imports.files.error.symlink_denied")); return false; }
+        if (!info.exists()) { assignError(error, keyed("imports.files.error.entry_missing", {part})); return false; }
         const QString canonical = info.canonicalFilePath();
         if (canonical.isEmpty() || !(canonical == root || canonical.startsWith(root + QLatin1Char('/')))) {
-            assignError(error, QStringLiteral("路径超出实例目录"));
+            assignError(error, keyed("imports.files.error.path_outside_instance"));
             return false;
         }
     }
@@ -111,20 +120,20 @@ bool resolveExistingPath(const QString &root, const QString &relative, QString *
 }
 
 // 解析一个将要写入的实例内路径：父目录必须存在且真实位于实例内，路径各段都不能是符号链接。
-bool resolveTargetPath(const QString &root, const QString &relative, QString *absolute, QString *error)
+bool resolveTargetPath(const QString &root, const QString &relative, QString *absolute, ErrorText *error)
 {
     QString clean;
-    if (!cleanRelative(relative, &clean) || clean.isEmpty()) { assignError(error, QStringLiteral("路径无效")); return false; }
+    if (!cleanRelative(relative, &clean) || clean.isEmpty()) { assignError(error, keyed("imports.files.error.invalid_path")); return false; }
     const QStringList parts = clean.split(QLatin1Char('/'));
     QString current = root;
     for (int i = 0; i < parts.size(); ++i) {
         current += QLatin1Char('/') + parts.at(i);
         const QFileInfo info(current);
-        if (info.isSymLink()) { assignError(error, QStringLiteral("拒绝访问符号链接")); return false; }
+        if (info.isSymLink()) { assignError(error, keyed("imports.files.error.symlink_denied")); return false; }
         if (i + 1 < parts.size()) {
-            if (!info.exists()) { assignError(error, QStringLiteral("目录不存在：%1").arg(parts.at(i))); return false; }
-            if (!info.isDir()) { assignError(error, QStringLiteral("路径不是目录：%1").arg(parts.at(i))); return false; }
-            if (info.canonicalFilePath() != current) { assignError(error, QStringLiteral("路径超出实例目录")); return false; }
+            if (!info.exists()) { assignError(error, keyed("imports.files.error.directory_missing", {parts.at(i)})); return false; }
+            if (!info.isDir()) { assignError(error, keyed("imports.files.error.not_directory", {parts.at(i)})); return false; }
+            if (info.canonicalFilePath() != current) { assignError(error, keyed("imports.files.error.path_outside_instance")); return false; }
         }
     }
     *absolute = current;
@@ -148,35 +157,35 @@ bool removableFolder(const QString &folder)
         || folder == QStringLiteral("screenshots");
 }
 
-bool readWholeFile(const QString &path, qint64 limit, QByteArray *out, QString *error)
+bool readWholeFile(const QString &path, qint64 limit, QByteArray *out, ErrorText *error)
 {
     const QFileInfo info(path);
-    if (info.isSymLink() || !info.isFile()) { assignError(error, QStringLiteral("不是普通文件")); return false; }
-    if (info.size() > limit) { assignError(error, QStringLiteral("文件过大")); return false; }
+    if (info.isSymLink() || !info.isFile()) { assignError(error, keyed("imports.files.error.not_regular_file")); return false; }
+    if (info.size() > limit) { assignError(error, keyed("imports.files.error.file_too_large")); return false; }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        assignError(error, QStringLiteral("无法读取文件：%1").arg(file.errorString()));
+        assignError(error, keyed("imports.files.error.read_file_failed", {file.errorString()}));
         return false;
     }
     *out = file.readAll();
     if (file.error() != QFile::NoError) {
-        assignError(error, QStringLiteral("读取失败：%1").arg(file.errorString()));
+        assignError(error, keyed("imports.files.error.read_failed", {file.errorString()}));
         return false;
     }
     return true;
 }
 
 // 先写到目标目录内的临时文件，成功后再原子替换；避免复制中断时留下半个文件或丢掉旧文件。
-bool copyFileAtomic(const QString &source, const QString &target, QString *error)
+bool copyFileAtomic(const QString &source, const QString &target, ErrorText *error)
 {
     QFile input(source);
     if (!input.open(QIODevice::ReadOnly)) {
-        assignError(error, QStringLiteral("无法读取来源文件：%1").arg(source));
+        assignError(error, keyed("imports.files.error.source_open_failed", {source}));
         return false;
     }
     QSaveFile output(target);
     if (!output.open(QIODevice::WriteOnly)) {
-        assignError(error, QStringLiteral("无法写入目标文件：%1").arg(output.errorString()));
+        assignError(error, keyed("imports.files.error.target_open_failed", {output.errorString()}));
         return false;
     }
     char buffer[65536];
@@ -184,26 +193,26 @@ bool copyFileAtomic(const QString &source, const QString &target, QString *error
         const qint64 got = input.read(buffer, sizeof(buffer));
         if (got < 0) {
             output.cancelWriting();
-            assignError(error, QStringLiteral("读取来源文件失败：%1").arg(source));
+            assignError(error, keyed("imports.files.error.source_read_failed", {source}));
             return false;
         }
         if (got == 0) break;
         if (output.write(buffer, got) != got) {
             output.cancelWriting();
-            assignError(error, QStringLiteral("写入目标文件失败：%1").arg(output.errorString()));
+            assignError(error, keyed("imports.files.error.target_write_failed", {output.errorString()}));
             return false;
         }
     }
     input.close();
     if (!output.commit()) {
-        assignError(error, QStringLiteral("保存目标文件失败：%1").arg(output.errorString()));
+        assignError(error, keyed("imports.files.error.target_commit_failed", {output.errorString()}));
         return false;
     }
     return true;
 }
 
 // 递归复制目录：跳过符号链接（不把实例外的内容带进来），保留目录结构。
-bool copyTree(const QString &sourceRoot, const QString &targetRoot, QString *error)
+bool copyTree(const QString &sourceRoot, const QString &targetRoot, ErrorText *error)
 {
     QDirIterator iterator(sourceRoot,
                           QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
@@ -218,12 +227,12 @@ bool copyTree(const QString &sourceRoot, const QString &targetRoot, QString *err
         const QString target = targetRoot + QLatin1Char('/') + relative;
         if (info.isDir()) {
             if (!QDir().mkpath(target)) {
-                assignError(error, QStringLiteral("无法创建目录：%1").arg(relative));
+                assignError(error, keyed("imports.files.error.create_dir_failed", {relative}));
                 return false;
             }
         } else if (info.isFile()) {
             if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
-                assignError(error, QStringLiteral("无法创建目录：%1").arg(QFileInfo(relative).path()));
+                assignError(error, keyed("imports.files.error.create_dir_failed", {QFileInfo(relative).path()}));
                 return false;
             }
             if (!copyFileAtomic(info.absoluteFilePath(), target, error)) return false;
@@ -234,10 +243,10 @@ bool copyTree(const QString &sourceRoot, const QString &targetRoot, QString *err
 
 // ---- gzip：历史日志压缩；旧版 gzip servers.dat 兼容读取（新写入一律为 raw NBT） ----
 
-bool gzipInflate(const QByteArray &input, QByteArray *output, qint64 limit, QString *error)
+bool gzipInflate(const QByteArray &input, QByteArray *output, qint64 limit, ErrorText *error)
 {
     z_stream stream{};
-    if (inflateInit2(&stream, 15 + 16) != Z_OK) { assignError(error, QStringLiteral("无法解压")); return false; }
+    if (inflateInit2(&stream, 15 + 16) != Z_OK) { assignError(error, keyed("imports.files.gzip.unavailable")); return false; }
     stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(input.constData()));
     stream.avail_in = static_cast<uInt>(input.size());
     output->clear();
@@ -249,20 +258,20 @@ bool gzipInflate(const QByteArray &input, QByteArray *output, qint64 limit, QStr
         status = inflate(&stream, Z_NO_FLUSH);
         if (status != Z_OK && status != Z_STREAM_END) {
             inflateEnd(&stream);
-            assignError(error, QStringLiteral("压缩数据损坏"));
+            assignError(error, keyed("imports.files.gzip.corrupt"));
             return false;
         }
         const qint64 produced = static_cast<qint64>(sizeof(buffer) - stream.avail_out);
         if (output->size() + produced > limit) {
             inflateEnd(&stream);
-            assignError(error, QStringLiteral("解压后内容过大"));
+            assignError(error, keyed("imports.files.gzip.too_large"));
             return false;
         }
         output->append(buffer, static_cast<int>(produced));
         if (status == Z_STREAM_END) break;
         if (stream.avail_in == 0 && produced == 0) {
             inflateEnd(&stream);
-            assignError(error, QStringLiteral("压缩数据不完整"));
+            assignError(error, keyed("imports.files.gzip.truncated"));
             return false;
         }
     }
@@ -541,17 +550,17 @@ bool numericNbtType(quint8 type)
     return type >= 1 && type <= 4;
 }
 
-bool parseServersNbt(const QByteArray &nbt, ServersNbt *out, QString *error)
+bool parseServersNbt(const QByteArray &nbt, ServersNbt *out, ErrorText *error)
 {
     NbtReader reader(nbt);
     NbtValue root;
     if (!reader.readRoot(&root)) {
-        assignError(error, QStringLiteral("servers.dat 内容无法解析"));
+        assignError(error, keyed("imports.files.servers.corrupt"));
         return false;
     }
     // 严格按单个根 compound 解析：根结束标记之后还有多余字节视为损坏，避免误覆盖无法确认的文件。
     if (reader.pos != nbt.size()) {
-        assignError(error, QStringLiteral("servers.dat 内容无法解析"));
+        assignError(error, keyed("imports.files.servers.corrupt"));
         return false;
     }
     out->rootPrefix = root.raw;
@@ -563,9 +572,9 @@ bool parseServersNbt(const QByteArray &nbt, ServersNbt *out, QString *error)
         if (!list && field.first == QStringLiteral("servers")) list = &field.second;
     }
     if (!list) return true;
-    if (list->type != 9) { assignError(error, QStringLiteral("servers.dat 的 servers 字段不是列表")); return false; }
+    if (list->type != 9) { assignError(error, keyed("imports.files.servers.list_invalid")); return false; }
     for (const NbtValue &item : list->items) {
-        if (item.type != 10) { assignError(error, QStringLiteral("servers.dat 的服务器条目无效")); return false; }
+        if (item.type != 10) { assignError(error, keyed("imports.files.servers.entry_invalid")); return false; }
         ServerEntry entry;
         entry.fields.reserve(item.fields.size());
         for (const auto &field : item.fields) entry.fields.append(NbtField{field.first, field.second.raw});
@@ -701,16 +710,20 @@ int serverAcceptTexturesFromVariant(const QVariant &value)
 }
 
 // 读取 servers.dat：Java 版写未压缩 raw NBT；旧版 gzip 兼容读取；校验失败返回 false 并说明原因。
-bool loadServersNbtFile(const QString &path, ServersNbt *out, QString *error)
+bool loadServersNbtFile(const QString &path, ServersNbt *out, ErrorText *error)
 {
     QByteArray fileBytes;
     if (!readWholeFile(path, kMaxNbtBytes, &fileBytes, error)) return false;
     QByteArray nbt;
     if (fileBytes.size() >= 2 && static_cast<uchar>(fileBytes.at(0)) == 0x1f
         && static_cast<uchar>(fileBytes.at(1)) == 0x8b) {
-        QString gzipError;
+        ErrorText gzipError;
         if (!gzipInflate(fileBytes, &nbt, kMaxNbtBytes, &gzipError)) {
-            assignError(error, QStringLiteral("servers.dat 解压失败：%1").arg(gzipError));
+            // 嵌套键文案：外层模板与 gzip 原因都在渲染时按当前语言求值；原始数据不查表。
+            assignError(error, ErrorText::dynamicText([gzipError] {
+                return i18n::translate("imports.files.servers.gzip_failed",
+                                       QVariantList{gzipError.render()});
+            }));
             return false;
         }
     } else {
@@ -784,38 +797,73 @@ InstanceFiles::InstanceFiles(QString instancesFile, QString instancesRoot, QObje
     , m_instancesFile(std::move(instancesFile))
     , m_instancesRoot(std::move(instancesRoot))
 {
+    // 语言热切换：按当前语言重新渲染已保存的错误并通知界面；不重跑文件操作、不改错误内容/归属/
+    // 快照 token，也不读写磁盘。
+    if (I18n *context = I18n::instance()) {
+        connect(context, &I18n::languageChanged, this, [this] { emit errorChanged(); });
+    }
 }
 
-void InstanceFiles::setError(const QString &text)
+QVariantMap InstanceFiles::errorMessage() const
 {
-    if (m_error == text) return;
+    if (m_errorToken == 0 || m_error.isEmpty()) return {};
+    return {{QStringLiteral("token"), m_errorToken}, {QStringLiteral("text"), m_error.render()}};
+}
+
+QString InstanceFiles::messageText(qint64 token) const
+{
+    const auto found = m_retainedMessages.constFind(token);
+    return found == m_retainedMessages.constEnd() ? QString() : found->render();
+}
+
+qint64 InstanceFiles::retainMessage(const ErrorText &value)
+{
+    if (value.isEmpty()) return 0;
+    const qint64 token = m_nextMessageToken++;
+    m_retainedMessages.insert(token, value);
+    while (m_retainedMessages.size() > 128) m_retainedMessages.erase(m_retainedMessages.begin());
+    return token;
+}
+
+void InstanceFiles::setError(const ErrorText &text)
+{
+    if (text.isEmpty()) {
+        if (m_error.isEmpty() && m_errorToken == 0) return;
+        m_error = ErrorText();
+        m_errorToken = 0;
+        emit errorChanged();
+        return;
+    }
+    // 每次失败都保留一份稳定消息快照：界面可在刷新清除当前错误前按 token 捕获，
+    // 清除后仍能经 messageText(token) 按当前语言重渲染。
     m_error = text;
+    m_errorToken = retainMessage(text);
     emit errorChanged();
 }
 
-bool InstanceFiles::resolveInstance(const QString &instanceId, QString *root, QString *error) const
+bool InstanceFiles::resolveInstance(const QString &instanceId, QString *root, ErrorText *error) const
 {
-    if (instanceId.isEmpty()) { assignError(error, QStringLiteral("实例标识为空")); return false; }
+    if (instanceId.isEmpty()) { assignError(error, keyed("imports.files.error.instance_id_empty")); return false; }
     // 每次调用都重新读取索引：实例被删除、改名或移动后立刻以最新状态为准。
     const InstanceStore store(m_instancesFile, m_instancesRoot);
     const GameInstance instance = store.instance(instanceId);
     if (!instance.isValid() || instance.directory.isEmpty()) {
-        assignError(error, QStringLiteral("实例不存在或已被删除"));
+        assignError(error, keyed("imports.files.error.instance_missing"));
         return false;
     }
     const QFileInfo directoryInfo(instance.directory);
     if (directoryInfo.isSymLink() || !directoryInfo.exists() || !directoryInfo.isDir()) {
-        assignError(error, QStringLiteral("实例目录不可用"));
+        assignError(error, keyed("imports.files.error.instance_dir_unavailable"));
         return false;
     }
     const QString canonical = directoryInfo.canonicalFilePath();
     const QString storeRoot = QFileInfo(store.instancesRoot()).canonicalFilePath();
     if (canonical.isEmpty() || storeRoot.isEmpty()) {
-        assignError(error, QStringLiteral("实例目录不可用"));
+        assignError(error, keyed("imports.files.error.instance_dir_unavailable"));
         return false;
     }
     if (canonical != storeRoot + QLatin1Char('/') + instanceId) {
-        assignError(error, QStringLiteral("实例目录不在实例根目录内"));
+        assignError(error, keyed("imports.files.error.instance_dir_outside_root"));
         return false;
     }
     *root = canonical;
@@ -823,29 +871,29 @@ bool InstanceFiles::resolveInstance(const QString &instanceId, QString *root, QS
 }
 
 bool InstanceFiles::resolveFolder(const QString &instanceId, const QString &folder, bool create, QString *root,
-                                  QString *absolute, QString *error) const
+                                  QString *absolute, ErrorText *error) const
 {
     QString base;
     if (!resolveInstance(instanceId, &base, error)) return false;
-    if (!editableFolder(folder)) { assignError(error, QStringLiteral("不支持的目录")); return false; }
+    if (!editableFolder(folder)) { assignError(error, keyed("imports.files.error.unsupported_folder")); return false; }
     QString dir;
     if (create) {
         if (!resolveTargetPath(base, folder, &dir, error)) return false;
         const QFileInfo info(dir);
         if (info.exists()) {
             if (info.isSymLink() || !info.isDir() || info.canonicalFilePath() != dir) {
-                assignError(error, QStringLiteral("目录不可用"));
+                assignError(error, keyed("imports.files.error.folder_unavailable"));
                 return false;
             }
         } else if (!QDir().mkpath(dir)) {
-            assignError(error, QStringLiteral("无法创建目录：%1").arg(folder));
+            assignError(error, keyed("imports.files.error.create_dir_failed", {folder}));
             return false;
         }
     } else {
         if (!resolveExistingPath(base, folder, &dir, error)) return false;
         const QFileInfo info(dir);
         if (info.isSymLink() || !info.isDir() || info.canonicalFilePath() != dir) {
-            assignError(error, QStringLiteral("目录不可用：%1").arg(folder));
+            assignError(error, keyed("imports.files.error.folder_unavailable_named", {folder}));
             return false;
         }
     }
@@ -856,16 +904,16 @@ bool InstanceFiles::resolveFolder(const QString &instanceId, const QString &fold
 
 QVariantList InstanceFiles::entries(const QString &instanceId, const QString &folder)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return {}; }
-    if (!editableFolder(folder)) { setError(QStringLiteral("不支持的目录")); return {}; }
+    if (!editableFolder(folder)) { setError(keyed("imports.files.error.unsupported_folder")); return {}; }
     const QString dirPath = base + QLatin1Char('/') + folder;
     const QFileInfo dirInfo(dirPath);
     if (!dirInfo.exists()) return {};
-    if (dirInfo.isSymLink() || !dirInfo.isDir()) { setError(QStringLiteral("目录不可用")); return {}; }
-    if (dirInfo.canonicalFilePath() != dirPath) { setError(QStringLiteral("目录不可用")); return {}; }
+    if (dirInfo.isSymLink() || !dirInfo.isDir()) { setError(keyed("imports.files.error.folder_unavailable")); return {}; }
+    if (dirInfo.canonicalFilePath() != dirPath) { setError(keyed("imports.files.error.folder_unavailable")); return {}; }
     const QFileInfoList infos = QDir(dirPath).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
                                                             QDir::Name | QDir::IgnoreCase);
     QVariantList out;
@@ -891,12 +939,12 @@ QVariantList InstanceFiles::entries(const QString &instanceId, const QString &fo
 
 bool InstanceFiles::addFiles(const QString &instanceId, const QString &folder, const QVariantList &urls)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
     QString dir;
-    QString error;
+    ErrorText error;
     if (!resolveFolder(instanceId, folder, true, &base, &dir, &error)) { setError(error); return false; }
-    if (urls.isEmpty()) { setError(QStringLiteral("没有选择要添加的文件")); return false; }
+    if (urls.isEmpty()) { setError(keyed("imports.files.add.no_files_selected")); return false; }
     struct Pending { QString source; QString target; QString name; };
     QList<Pending> pending;
     QSet<QString> names;
@@ -904,30 +952,30 @@ bool InstanceFiles::addFiles(const QString &instanceId, const QString &folder, c
         const QString source = localFromVariant(value);
         const QFileInfo info(source);
         if (source.isEmpty() || !info.exists() || !info.isFile() || info.isSymLink()) {
-            setError(QStringLiteral("只能添加本地普通文件：%1").arg(info.fileName().isEmpty() ? source : info.fileName()));
+            setError(keyed("imports.files.add.only_local_files", {info.fileName().isEmpty() ? source : info.fileName()}));
             return false;
         }
         const QString canonical = info.canonicalFilePath();
         if (canonical.isEmpty() || canonical == base || canonical.startsWith(base + QLatin1Char('/'))) {
-            setError(QStringLiteral("不能添加实例目录内的文件：%1").arg(info.fileName()));
+            setError(keyed("imports.files.add.inside_instance", {info.fileName()}));
             return false;
         }
         const QString name = info.fileName();
         if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral("..")
             || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')) || name.contains(QChar())
             || name.startsWith(QLatin1Char('.'))) {
-            setError(QStringLiteral("文件名无效：%1").arg(name));
+            setError(keyed("imports.files.add.invalid_file_name", {name}));
             return false;
         }
-        if (names.contains(name)) { setError(QStringLiteral("同一批里有同名文件：%1").arg(name)); return false; }
+        if (names.contains(name)) { setError(keyed("imports.files.add.duplicate_name", {name})); return false; }
         names.insert(name);
         QString target;
         const QString relative = folder + QLatin1Char('/') + name;
         if (!resolveTargetPath(base, relative, &target, &error)) { setError(error); return false; }
         const QFileInfo targetInfo(target);
-        if (targetInfo.isSymLink()) { setError(QStringLiteral("拒绝访问符号链接")); return false; }
+        if (targetInfo.isSymLink()) { setError(keyed("imports.files.error.symlink_denied")); return false; }
         if (targetInfo.exists() && !targetInfo.isFile()) {
-            setError(QStringLiteral("目标位置已有同名文件夹：%1").arg(name));
+            setError(keyed("imports.files.add.target_folder_exists", {name}));
             return false;
         }
         pending.append({source, target, name});
@@ -935,7 +983,16 @@ bool InstanceFiles::addFiles(const QString &instanceId, const QString &folder, c
     int done = 0;
     for (const Pending &item : pending) {
         if (!copyFileAtomic(item.source, item.target, &error)) {
-            setError(done > 0 ? QStringLiteral("已添加 %1 个，但 %2 失败：%3").arg(done).arg(item.name, error) : error);
+            if (done > 0) {
+                // 嵌套键文案：外层模板与内层失败原因都在渲染时按当前语言求值；文件名保持原始值。
+                const ErrorText failure = error;
+                setError(ErrorText::dynamicText([done, name = item.name, failure] {
+                    return i18n::translate("imports.files.add.partial_failure",
+                                           QVariantList{done, name, failure.render()});
+                }));
+            } else {
+                setError(error);
+            }
             return false;
         }
         ++done;
@@ -945,30 +1002,30 @@ bool InstanceFiles::addFiles(const QString &instanceId, const QString &folder, c
 
 bool InstanceFiles::importFolder(const QString &instanceId, const QString &folder, const QString &sourcePath)
 {
-    setError(QString());
+    setError(ErrorText());
     if (!packFolder(folder) && folder != QStringLiteral("saves")) {
-        setError(QStringLiteral("不支持导入到该目录"));
+        setError(keyed("imports.files.folder_import.unsupported_folder"));
         return false;
     }
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     const QString source = localFromString(sourcePath);
     const QFileInfo sourceInfo(source);
     if (source.isEmpty() || !sourceInfo.exists() || !sourceInfo.isDir() || sourceInfo.isSymLink()) {
-        setError(QStringLiteral("请选择本地文件夹"));
+        setError(keyed("imports.files.folder_import.select_local_folder"));
         return false;
     }
     const QString sourceCanonical = sourceInfo.canonicalFilePath();
     if (sourceCanonical.isEmpty() || sourceCanonical == base || sourceCanonical.startsWith(base + QLatin1Char('/'))) {
-        setError(QStringLiteral("不能导入实例目录内的文件夹"));
+        setError(keyed("imports.files.folder_import.inside_instance"));
         return false;
     }
     const QString name = sourceInfo.fileName();
     if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral("..")
         || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')) || name.contains(QChar())
         || name.startsWith(QLatin1Char('.'))) {
-        setError(QStringLiteral("文件夹名称无效：%1").arg(name));
+        setError(keyed("imports.files.folder_import.invalid_folder_name", {name}));
         return false;
     }
     // 内容校验：只接受真正的世界/资源包/光影包文件夹。
@@ -977,17 +1034,17 @@ bool InstanceFiles::importFolder(const QString &instanceId, const QString &folde
     const QFileInfo shadersInfo(sourceCanonical + QStringLiteral("/shaders"));
     if (folder == QStringLiteral("saves")) {
         if (levelInfo.isSymLink() || !levelInfo.isFile()) {
-            setError(QStringLiteral("所选文件夹不是世界存档（缺少 level.dat）"));
+            setError(keyed("imports.files.folder_import.not_world"));
             return false;
         }
     } else if (folder == QStringLiteral("resourcepacks")) {
         if (metaInfo.isSymLink() || !metaInfo.isFile()) {
-            setError(QStringLiteral("所选文件夹不是资源包（缺少 pack.mcmeta）"));
+            setError(keyed("imports.files.folder_import.not_resource_pack"));
             return false;
         }
     } else if (folder == QStringLiteral("shaderpacks")) {
         if (shadersInfo.isSymLink() || !shadersInfo.isDir()) {
-            setError(QStringLiteral("所选文件夹不是光影包（缺少 shaders 目录）"));
+            setError(keyed("imports.files.folder_import.not_shader_pack"));
             return false;
         }
     }
@@ -997,11 +1054,11 @@ bool InstanceFiles::importFolder(const QString &instanceId, const QString &folde
         const QFileInfo savesInfo(savesPath);
         if (savesInfo.exists()) {
             if (savesInfo.isSymLink() || !savesInfo.isDir() || savesInfo.canonicalFilePath() != savesPath) {
-                setError(QStringLiteral("saves 目录不可用"));
+                setError(keyed("imports.files.error.saves_unavailable"));
                 return false;
             }
         } else if (!QDir().mkpath(savesPath)) {
-            setError(QStringLiteral("无法创建 saves 目录"));
+            setError(keyed("imports.files.error.create_saves_failed"));
             return false;
         }
     } else {
@@ -1012,12 +1069,12 @@ bool InstanceFiles::importFolder(const QString &instanceId, const QString &folde
     QString target;
     if (!resolveTargetPath(base, relative, &target, &error)) { setError(error); return false; }
     const QFileInfo targetInfo(target);
-    if (targetInfo.isSymLink()) { setError(QStringLiteral("拒绝访问符号链接")); return false; }
+    if (targetInfo.isSymLink()) { setError(keyed("imports.files.error.symlink_denied")); return false; }
     if (targetInfo.exists()) {
-        setError(QStringLiteral("目标位置已存在同名文件夹：%1（请先删除或改名）").arg(name));
+        setError(keyed("imports.files.folder_import.target_exists", {name}));
         return false;
     }
-    if (!QDir().mkpath(target)) { setError(QStringLiteral("无法创建目标文件夹")); return false; }
+    if (!QDir().mkpath(target)) { setError(keyed("imports.files.folder_import.create_target_failed")); return false; }
     if (!copyTree(sourceCanonical, target, &error)) {
         QDir(target).removeRecursively();
         setError(error);
@@ -1028,41 +1085,47 @@ bool InstanceFiles::importFolder(const QString &instanceId, const QString &folde
 
 bool InstanceFiles::setEnabled(const QString &instanceId, const QString &folder, const QString &path, bool enabled)
 {
-    setError(QString());
-    if (!editableFolder(folder)) { setError(QStringLiteral("不支持的目录")); return false; }
+    setError(ErrorText());
+    if (!editableFolder(folder)) { setError(keyed("imports.files.error.unsupported_folder")); return false; }
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     QString clean;
     if (!cleanRelative(path, &clean) || !clean.startsWith(folder + QLatin1Char('/'))) {
-        setError(QStringLiteral("路径无效"));
+        setError(keyed("imports.files.error.invalid_path"));
         return false;
     }
     const QStringList parts = clean.split(QLatin1Char('/'));
-    if (parts.size() != 2) { setError(QStringLiteral("路径无效")); return false; }
+    if (parts.size() != 2) { setError(keyed("imports.files.error.invalid_path")); return false; }
     QString absolute;
     if (!resolveExistingPath(base, clean, &absolute, &error)) { setError(error); return false; }
     const QFileInfo info(absolute);
     if (info.isSymLink() || (!info.isFile() && !info.isDir())) {
-        setError(QStringLiteral("条目不可用"));
+        setError(keyed("imports.files.error.entry_unavailable"));
         return false;
     }
     const QString name = info.fileName();
     const bool currentlyEnabled = !name.endsWith(kDisabledSuffix, Qt::CaseInsensitive);
     if (currentlyEnabled == enabled) return true;
     const QString baseName = stripDisabled(name);
-    if (baseName.isEmpty()) { setError(QStringLiteral("条目名称无效")); return false; }
+    if (baseName.isEmpty()) { setError(keyed("imports.files.error.entry_name_invalid")); return false; }
     const QString newName = enabled ? baseName : (baseName + kDisabledSuffix);
     const QString target = base + QLatin1Char('/') + folder + QLatin1Char('/') + newName;
     const QFileInfo targetInfo(target);
-    if (targetInfo.isSymLink()) { setError(QStringLiteral("拒绝访问符号链接")); return false; }
+    if (targetInfo.isSymLink()) { setError(keyed("imports.files.error.symlink_denied")); return false; }
     if (targetInfo.exists()) {
-        setError(QStringLiteral("无法%1 %2：已存在同名条目 %3").arg(enabled ? QStringLiteral("启用") : QStringLiteral("禁用"),
-                                                                         name, newName));
+        // 嵌套键文案：动作键与外层模板都在渲染时按当前语言求值；文件名保持原始值。
+        const bool enableAction = enabled;
+        setError(ErrorText::dynamicText([enableAction, name, newName] {
+            return i18n::translate("imports.files.error.toggle_conflict",
+                                   QVariantList{i18n::translate(enableAction ? "imports.files.action.enable"
+                                                                             : "imports.files.action.disable"),
+                                                name, newName});
+        }));
         return false;
     }
     if (!QDir(base + QLatin1Char('/') + folder).rename(name, newName)) {
-        setError(QStringLiteral("无法重命名条目：%1").arg(name));
+        setError(keyed("imports.files.error.rename_failed", {name}));
         return false;
     }
     return true;
@@ -1070,28 +1133,28 @@ bool InstanceFiles::setEnabled(const QString &instanceId, const QString &folder,
 
 bool InstanceFiles::removeEntry(const QString &instanceId, const QString &path)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     QString clean;
-    if (!cleanRelative(path, &clean) || clean.isEmpty()) { setError(QStringLiteral("路径无效")); return false; }
+    if (!cleanRelative(path, &clean) || clean.isEmpty()) { setError(keyed("imports.files.error.invalid_path")); return false; }
     const QStringList parts = clean.split(QLatin1Char('/'));
     if (parts.size() != 2 || !removableFolder(parts.at(0))) {
-        setError(QStringLiteral("只能删除实例目录里的直接子项"));
+        setError(keyed("imports.files.error.delete_direct_child_only"));
         return false;
     }
     QString absolute;
     if (!resolveExistingPath(base, clean, &absolute, &error)) { setError(error); return false; }
     const QFileInfo info(absolute);
-    if (info.isSymLink()) { setError(QStringLiteral("拒绝访问符号链接")); return false; }
+    if (info.isSymLink()) { setError(keyed("imports.files.error.symlink_denied")); return false; }
     if (info.isDir()) {
         QDir dir(absolute);
-        if (!dir.removeRecursively()) { setError(QStringLiteral("删除文件夹失败：%1").arg(info.fileName())); return false; }
+        if (!dir.removeRecursively()) { setError(keyed("imports.files.error.delete_folder_failed", {info.fileName()})); return false; }
     } else if (info.isFile()) {
-        if (!QFile::remove(absolute)) { setError(QStringLiteral("删除文件失败：%1").arg(info.fileName())); return false; }
+        if (!QFile::remove(absolute)) { setError(keyed("imports.files.error.delete_file_failed", {info.fileName()})); return false; }
     } else {
-        setError(QStringLiteral("条目不可用"));
+        setError(keyed("imports.files.error.entry_unavailable"));
         return false;
     }
     return true;
@@ -1099,15 +1162,15 @@ bool InstanceFiles::removeEntry(const QString &instanceId, const QString &path)
 
 QVariantList InstanceFiles::worlds(const QString &instanceId)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return {}; }
     const QString dirPath = base + QStringLiteral("/saves");
     const QFileInfo dirInfo(dirPath);
     if (!dirInfo.exists()) return {};
     if (dirInfo.isSymLink() || !dirInfo.isDir() || dirInfo.canonicalFilePath() != dirPath) {
-        setError(QStringLiteral("saves 目录不可用"));
+        setError(keyed("imports.files.error.saves_unavailable"));
         return {};
     }
     struct World { QString name; QString path; bool hasLevel = false; QString iconUrl; qint64 modifiedMs = 0; };
@@ -1147,15 +1210,15 @@ QVariantList InstanceFiles::worlds(const QString &instanceId)
 
 QVariantList InstanceFiles::screenshots(const QString &instanceId)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return {}; }
     const QString dirPath = base + QStringLiteral("/screenshots");
     const QFileInfo dirInfo(dirPath);
     if (!dirInfo.exists()) return {};
     if (dirInfo.isSymLink() || !dirInfo.isDir() || dirInfo.canonicalFilePath() != dirPath) {
-        setError(QStringLiteral("screenshots 目录不可用"));
+        setError(keyed("imports.files.error.screenshots_unavailable"));
         return {};
     }
     struct Shot { QString name; QString url; qint64 size = 0; qint64 modifiedMs = 0; int width = 0; int height = 0; };
@@ -1200,12 +1263,12 @@ QVariantList InstanceFiles::screenshots(const QString &instanceId)
 
 QVariantList InstanceFiles::logs(const QString &instanceId, const QString &group)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return {}; }
     if (group != QStringLiteral("game") && group != QStringLiteral("other")) {
-        setError(QStringLiteral("不支持的日志分组"));
+        setError(keyed("imports.files.logs.unsupported_group"));
         return {};
     }
     struct LogFile { QString name; QString label; QString path; QString kind; qint64 size = 0; qint64 modifiedMs = 0; bool compressed = false; };
@@ -1215,7 +1278,7 @@ QVariantList InstanceFiles::logs(const QString &instanceId, const QString &group
         const QFileInfo dirInfo(dirPath);
         if (!dirInfo.exists()) return true;
         if (dirInfo.isSymLink() || !dirInfo.isDir() || dirInfo.canonicalFilePath() != dirPath) {
-            setError(QStringLiteral("%1 目录不可用").arg(relative));
+            setError(keyed("imports.files.error.directory_unavailable_named", {relative}));
             return false;
         }
         const QFileInfoList infos = QDir(dirPath).entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
@@ -1236,13 +1299,13 @@ QVariantList InstanceFiles::logs(const QString &instanceId, const QString &group
             entry.compressed = compressed;
             if (kind == QStringLiteral("crash")) {
                 entry.kind = QStringLiteral("crash");
-                entry.label = QStringLiteral("崩溃报告 · ") + name;
+                entry.label = i18n::text("imports.files.logs.label_crash") + name;
             } else if (name.startsWith(QStringLiteral("launcher-"), Qt::CaseInsensitive)) {
                 entry.kind = QStringLiteral("launcher");
-                entry.label = QStringLiteral("启动日志 · ") + name;
+                entry.label = i18n::text("imports.files.logs.label_launcher") + name;
             } else if (compressed) {
                 entry.kind = QStringLiteral("archive");
-                entry.label = QStringLiteral("历史日志 · ") + name;
+                entry.label = i18n::text("imports.files.logs.label_archive") + name;
             } else {
                 entry.kind = QStringLiteral("game");
                 entry.label = name;
@@ -1298,7 +1361,7 @@ QVariantList InstanceFiles::logs(const QString &instanceId, const QString &group
 
 QVariantMap InstanceFiles::readLog(const QString &instanceId, const QString &path, int maxBytes)
 {
-    setError(QString());
+    setError(ErrorText());
     QVariantMap result;
     result.insert(QStringLiteral("ok"), false);
     result.insert(QStringLiteral("text"), QString());
@@ -1306,28 +1369,30 @@ QVariantMap InstanceFiles::readLog(const QString &instanceId, const QString &pat
     result.insert(QStringLiteral("loadedBytes"), 0);
     result.insert(QStringLiteral("truncated"), false);
     result.insert(QStringLiteral("compressed"), false);
-    const auto fail = [&](const QString &message) {
-        result.insert(QStringLiteral("error"), message);
+    const auto fail = [&](const ErrorText &message) {
+        result.insert(QStringLiteral("error"), message.render());
         setError(message);
+        // 同一失败原因的稳定消息快照；当前错误被清除后界面仍可按当前语言重渲染。
+        result.insert(QStringLiteral("errorMessage"), errorMessage());
         return result;
     };
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) return fail(error);
     QString clean;
-    if (!cleanRelative(path, &clean) || clean.isEmpty()) return fail(QStringLiteral("日志路径无效"));
+    if (!cleanRelative(path, &clean) || clean.isEmpty()) return fail(keyed("imports.files.logs.invalid_path"));
     const QStringList parts = clean.split(QLatin1Char('/'));
     if (parts.size() != 2 || (parts.at(0) != QStringLiteral("logs") && parts.at(0) != QStringLiteral("crash-reports")))
-        return fail(QStringLiteral("只能读取 logs 或 crash-reports 下的日志"));
+        return fail(keyed("imports.files.logs.read_scope_only"));
     const QString lower = clean.toLower();
     const bool compressed = lower.endsWith(QStringLiteral(".gz"));
     const bool allowedSuffix = lower.endsWith(QStringLiteral(".log")) || lower.endsWith(QStringLiteral(".txt"))
         || lower.endsWith(QStringLiteral(".log.gz")) || lower.endsWith(QStringLiteral(".txt.gz"));
-    if (!allowedSuffix) return fail(QStringLiteral("只能读取日志或文本文件"));
+    if (!allowedSuffix) return fail(keyed("imports.files.logs.read_type_only"));
     QString absolute;
     if (!resolveExistingPath(base, clean, &absolute, &error)) return fail(error);
     const QFileInfo info(absolute);
-    if (info.isSymLink() || !info.isFile()) return fail(QStringLiteral("日志文件不可用"));
+    if (info.isSymLink() || !info.isFile()) return fail(keyed("imports.files.logs.file_unavailable"));
     const qint64 limit = maxBytes <= 0
         ? kDefaultLogBytes
         : qBound<qint64>(qint64(4096), qint64(maxBytes), kMaxLogBytes);
@@ -1352,9 +1417,9 @@ QVariantMap InstanceFiles::readLog(const QString &instanceId, const QString &pat
     } else {
         total = info.size();
         QFile file(absolute);
-        if (!file.open(QIODevice::ReadOnly)) return fail(QStringLiteral("无法读取日志：%1").arg(file.errorString()));
+        if (!file.open(QIODevice::ReadOnly)) return fail(keyed("imports.files.logs.read_failed", {file.errorString()}));
         if (total > limit) {
-            if (!file.seek(total - limit)) return fail(QStringLiteral("无法定位日志末尾"));
+            if (!file.seek(total - limit)) return fail(keyed("imports.files.logs.seek_end_failed"));
             raw = file.read(limit);
             truncated = true;
             const int cut = raw.indexOf('\n');
@@ -1362,7 +1427,7 @@ QVariantMap InstanceFiles::readLog(const QString &instanceId, const QString &pat
         } else {
             raw = file.readAll();
         }
-        if (file.error() != QFile::NoError) return fail(QStringLiteral("读取日志失败：%1").arg(file.errorString()));
+        if (file.error() != QFile::NoError) return fail(keyed("imports.files.logs.read_error", {file.errorString()}));
     }
     QString text = QString::fromUtf8(raw);
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
@@ -1378,31 +1443,31 @@ QVariantMap InstanceFiles::readLog(const QString &instanceId, const QString &pat
 
 bool InstanceFiles::exportLog(const QString &instanceId, const QString &path, const QString &targetPath)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     QString clean;
-    if (!cleanRelative(path, &clean) || clean.isEmpty()) { setError(QStringLiteral("日志路径无效")); return false; }
+    if (!cleanRelative(path, &clean) || clean.isEmpty()) { setError(keyed("imports.files.logs.invalid_path")); return false; }
     const QStringList parts = clean.split(QLatin1Char('/'));
     if (parts.size() != 2 || (parts.at(0) != QStringLiteral("logs") && parts.at(0) != QStringLiteral("crash-reports"))) {
-        setError(QStringLiteral("只能导出 logs 或 crash-reports 下的日志"));
+        setError(keyed("imports.files.logs.export_scope_only"));
         return false;
     }
     const QString lower = clean.toLower();
     const bool compressed = lower.endsWith(QStringLiteral(".gz"));
     const bool allowedSuffix = lower.endsWith(QStringLiteral(".log")) || lower.endsWith(QStringLiteral(".txt"))
         || lower.endsWith(QStringLiteral(".log.gz")) || lower.endsWith(QStringLiteral(".txt.gz"));
-    if (!allowedSuffix) { setError(QStringLiteral("只能导出日志或文本文件")); return false; }
+    if (!allowedSuffix) { setError(keyed("imports.files.logs.export_type_only")); return false; }
     QString absolute;
     if (!resolveExistingPath(base, clean, &absolute, &error)) { setError(error); return false; }
     const QFileInfo info(absolute);
-    if (info.isSymLink() || !info.isFile()) { setError(QStringLiteral("日志文件不可用")); return false; }
+    if (info.isSymLink() || !info.isFile()) { setError(keyed("imports.files.logs.file_unavailable")); return false; }
     const QString target = localFromString(targetPath);
-    if (target.isEmpty() || !QDir::isAbsolutePath(target)) { setError(QStringLiteral("导出位置无效")); return false; }
+    if (target.isEmpty() || !QDir::isAbsolutePath(target)) { setError(keyed("imports.files.logs.export_target_invalid")); return false; }
     const QFileInfo targetInfo(target);
-    if (targetInfo.exists() && targetInfo.isDir()) { setError(QStringLiteral("导出位置是文件夹")); return false; }
-    if (!QFileInfo(targetInfo.absolutePath()).isDir()) { setError(QStringLiteral("导出位置的文件夹不存在")); return false; }
+    if (targetInfo.exists() && targetInfo.isDir()) { setError(keyed("imports.files.logs.export_target_is_dir")); return false; }
+    if (!QFileInfo(targetInfo.absolutePath()).isDir()) { setError(keyed("imports.files.logs.export_parent_missing")); return false; }
     QByteArray data;
     if (compressed) {
         QByteArray compressedBytes;
@@ -1413,16 +1478,16 @@ bool InstanceFiles::exportLog(const QString &instanceId, const QString &path, co
     }
     QSaveFile output(target);
     if (!output.open(QIODevice::WriteOnly)) {
-        setError(QStringLiteral("无法写入导出文件：%1").arg(output.errorString()));
+        setError(keyed("imports.files.logs.export_open_failed", {output.errorString()}));
         return false;
     }
     if (output.write(data) != data.size()) {
         output.cancelWriting();
-        setError(QStringLiteral("写入导出文件失败：%1").arg(output.errorString()));
+        setError(keyed("imports.files.logs.export_write_failed", {output.errorString()}));
         return false;
     }
     if (!output.commit()) {
-        setError(QStringLiteral("保存导出文件失败：%1").arg(output.errorString()));
+        setError(keyed("imports.files.logs.export_commit_failed", {output.errorString()}));
         return false;
     }
     return true;
@@ -1430,23 +1495,25 @@ bool InstanceFiles::exportLog(const QString &instanceId, const QString &path, co
 
 QVariantMap InstanceFiles::servers(const QString &instanceId)
 {
-    setError(QString());
+    setError(ErrorText());
     QVariantMap result;
     result.insert(QStringLiteral("ok"), false);
     result.insert(QStringLiteral("exists"), false);
     result.insert(QStringLiteral("servers"), QVariantList());
-    const auto fail = [&](const QString &message) {
-        result.insert(QStringLiteral("error"), message);
+    const auto fail = [&](const ErrorText &message) {
+        result.insert(QStringLiteral("error"), message.render());
         setError(message);
+        // 同一失败原因的稳定消息快照；当前错误被清除后界面仍可按当前语言重渲染。
+        result.insert(QStringLiteral("errorMessage"), errorMessage());
         return result;
     };
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) return fail(error);
     const QString path = base + QStringLiteral("/servers.dat");
     const QFileInfo info(path);
     if (!info.exists()) { result.insert(QStringLiteral("ok"), true); return result; }
-    if (info.isSymLink() || !info.isFile()) return fail(QStringLiteral("servers.dat 不是普通文件"));
+    if (info.isSymLink() || !info.isFile()) return fail(keyed("imports.files.servers.not_regular_file"));
     ServersNbt document;
     if (!loadServersNbtFile(path, &document, &error)) return fail(error);
     QVariantList list;
@@ -1471,21 +1538,21 @@ QVariantMap InstanceFiles::servers(const QString &instanceId)
 
 bool InstanceFiles::saveServers(const QString &instanceId, const QVariantList &serversList)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     const QString path = base + QStringLiteral("/servers.dat");
     const QFileInfo info(path);
-    if (info.isSymLink()) { setError(QStringLiteral("拒绝访问符号链接")); return false; }
-    if (info.exists() && !info.isFile()) { setError(QStringLiteral("servers.dat 不是普通文件")); return false; }
+    if (info.isSymLink()) { setError(keyed("imports.files.error.symlink_denied")); return false; }
+    if (info.exists() && !info.isFile()) { setError(keyed("imports.files.servers.not_regular_file")); return false; }
     // 现有文件无法解析时拒绝覆盖：避免把还能手动修复的内容直接抹掉（raw NBT 与旧 gzip 都要能解析）。
     ServersNbt existingDocument;
     const ServersNbt *existing = nullptr;
     if (info.exists()) {
-        QString existingError;
+        ErrorText existingError;
         if (!loadServersNbtFile(path, &existingDocument, &existingError)) {
-            setError(QStringLiteral("现有 servers.dat 无法解析，未写入；请先备份或删除该文件"));
+            setError(keyed("imports.files.servers.existing_unreadable"));
             return false;
         }
         existing = &existingDocument;
@@ -1493,28 +1560,28 @@ bool InstanceFiles::saveServers(const QString &instanceId, const QVariantList &s
     QList<ServerEntry> incoming;
     for (const QVariant &value : serversList) {
         const QVariantMap item = value.toMap();
-        if (item.isEmpty()) { setError(QStringLiteral("服务器条目无效")); return false; }
+        if (item.isEmpty()) { setError(keyed("imports.files.servers.invalid_entry")); return false; }
         ServerEntry entry;
         entry.ip = item.value(QStringLiteral("ip")).toString().trimmed();
         entry.name = item.value(QStringLiteral("name")).toString().trimmed();
         entry.icon = item.value(QStringLiteral("icon")).toString().trimmed();
         entry.acceptTextures = serverAcceptTexturesFromVariant(item.value(QStringLiteral("acceptTextures")));
-        if (entry.ip.isEmpty()) { setError(QStringLiteral("服务器地址不能为空")); return false; }
+        if (entry.ip.isEmpty()) { setError(keyed("imports.files.servers.address_required")); return false; }
         if (entry.name.isEmpty()) entry.name = entry.ip;
         if (entry.ip.size() > kMaxServerTextLength || entry.name.size() > kMaxServerTextLength) {
-            setError(QStringLiteral("服务器名称或地址过长"));
+            setError(keyed("imports.files.servers.text_too_long"));
             return false;
         }
-        if (entry.icon.size() > kMaxServerIconBytes) { setError(QStringLiteral("服务器图标过大")); return false; }
+        if (entry.icon.size() > kMaxServerIconBytes) { setError(keyed("imports.files.servers.icon_too_large")); return false; }
         for (const QChar character : entry.ip) {
             if (character.unicode() < 0x20 || character.unicode() == 0x7F) {
-                setError(QStringLiteral("服务器地址包含控制字符"));
+                setError(keyed("imports.files.servers.address_control_chars"));
                 return false;
             }
         }
         for (const QChar character : entry.name) {
             if (character.unicode() < 0x20 && character != QLatin1Char('\t')) {
-                setError(QStringLiteral("服务器名称包含控制字符"));
+                setError(keyed("imports.files.servers.name_control_chars"));
                 return false;
             }
         }
@@ -1525,16 +1592,16 @@ bool InstanceFiles::saveServers(const QString &instanceId, const QVariantList &s
     const QByteArray nbt = buildServersNbt(existing, entries);
     QSaveFile output(path);
     if (!output.open(QIODevice::WriteOnly)) {
-        setError(QStringLiteral("无法写入 servers.dat：%1").arg(output.errorString()));
+        setError(keyed("imports.files.servers.open_failed", {output.errorString()}));
         return false;
     }
     if (output.write(nbt) != nbt.size()) {
         output.cancelWriting();
-        setError(QStringLiteral("写入 servers.dat 失败：%1").arg(output.errorString()));
+        setError(keyed("imports.files.servers.write_failed", {output.errorString()}));
         return false;
     }
     if (!output.commit()) {
-        setError(QStringLiteral("保存 servers.dat 失败：%1").arg(output.errorString()));
+        setError(keyed("imports.files.servers.commit_failed", {output.errorString()}));
         return false;
     }
     return true;
@@ -1542,16 +1609,16 @@ bool InstanceFiles::saveServers(const QString &instanceId, const QVariantList &s
 
 bool InstanceFiles::openFolder(const QString &instanceId, const QString &path)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     QString absolute;
     if (!resolveExistingPath(base, path, &absolute, &error)) { setError(error); return false; }
     const QFileInfo info(absolute);
-    if (info.isSymLink() || !info.isDir()) { setError(QStringLiteral("目录不可用")); return false; }
+    if (info.isSymLink() || !info.isDir()) { setError(keyed("imports.files.error.folder_unavailable")); return false; }
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(absolute))) {
-        setError(QStringLiteral("无法打开文件管理器"));
+        setError(keyed("imports.files.error.open_folder_failed"));
         return false;
     }
     return true;
@@ -1559,16 +1626,16 @@ bool InstanceFiles::openFolder(const QString &instanceId, const QString &path)
 
 bool InstanceFiles::openPath(const QString &instanceId, const QString &path)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     QString absolute;
     if (!resolveExistingPath(base, path, &absolute, &error)) { setError(error); return false; }
     const QFileInfo info(absolute);
-    if (info.isSymLink() || !info.isFile()) { setError(QStringLiteral("文件不可用")); return false; }
+    if (info.isSymLink() || !info.isFile()) { setError(keyed("imports.files.error.file_unavailable")); return false; }
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(absolute))) {
-        setError(QStringLiteral("无法打开文件"));
+        setError(keyed("imports.files.error.open_file_failed"));
         return false;
     }
     return true;
@@ -1576,20 +1643,20 @@ bool InstanceFiles::openPath(const QString &instanceId, const QString &path)
 
 bool InstanceFiles::openVersionFolder(const QString &instanceId)
 {
-    setError(QString());
+    setError(ErrorText());
     QString base;
-    QString error;
+    ErrorText error;
     if (!resolveInstance(instanceId, &base, &error)) { setError(error); return false; }
     const InstanceStore store(m_instancesFile, m_instancesRoot);
     const GameInstance instance = store.instance(instanceId);
     if (!instance.isValid() || instance.versionDirectory.isEmpty()) {
-        setError(QStringLiteral("实例没有记录版本目录"));
+        setError(keyed("imports.files.error.instance_version_dir_unset"));
         return false;
     }
     const QFileInfo info(instance.versionDirectory);
-    if (!info.exists() || !info.isDir()) { setError(QStringLiteral("版本目录不存在")); return false; }
+    if (!info.exists() || !info.isDir()) { setError(keyed("imports.files.error.version_dir_missing")); return false; }
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(info.canonicalFilePath()))) {
-        setError(QStringLiteral("无法打开文件管理器"));
+        setError(keyed("imports.files.error.open_folder_failed"));
         return false;
     }
     return true;
@@ -1602,13 +1669,13 @@ QString InstanceFiles::localPath(const QUrl &url) const
 
 bool InstanceFiles::copyText(const QString &text)
 {
-    setError(QString());
+    setError(ErrorText());
     if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
-        setError(QStringLiteral("剪贴板不可用"));
+        setError(keyed("imports.files.error.clipboard_unavailable"));
         return false;
     }
     QClipboard *clipboard = QGuiApplication::clipboard();
-    if (!clipboard) { setError(QStringLiteral("剪贴板不可用")); return false; }
+    if (!clipboard) { setError(keyed("imports.files.error.clipboard_unavailable")); return false; }
     clipboard->setText(text);
     return true;
 }

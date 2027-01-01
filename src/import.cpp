@@ -1,5 +1,6 @@
 #include "import.h"
 
+#include "i18n.h"
 #include "install.h"
 #include "versionmeta.h"
 #include "zip.h"
@@ -105,17 +106,17 @@ void collectVersionContent(const QString &versionDirectory, ImportPreview *previ
     addItem(preview, "versions/" + folder + '/' + folder + ".json", base + ".json",
             ImportItemKind::VersionJson, false);
     if (data.contains(QStringLiteral("inheritsFrom")))
-        preview->problems << QStringLiteral("暂不支持导入继承版本（%1 需要父版本内容）")
+        preview->problems << i18n::text("imports.preview.inherited_unsupported")
                                  .arg(data.value(QStringLiteral("inheritsFrom")).toString());
 
     const auto client = data.value(QStringLiteral("downloads")).toObject()
                             .value(QStringLiteral("client")).toObject();
     const auto jar = base + ".jar";
     if (!QFileInfo(jar).isFile()) {
-        preview->problems << QStringLiteral("缺少客户端 %1.jar").arg(folder);
+        preview->problems << i18n::text("imports.preview.missing_client_jar").arg(folder);
     } else if (client.contains(QStringLiteral("size"))
                && QFileInfo(jar).size() != client.value(QStringLiteral("size")).toInteger(-1)) {
-        preview->problems << QStringLiteral("客户端大小不符 %1.jar").arg(folder);
+        preview->problems << i18n::text("imports.preview.client_jar_size_mismatch").arg(folder);
     } else {
         addItem(preview, "versions/" + folder + '/' + folder + ".jar", jar,
                 ImportItemKind::VersionJar, false);
@@ -134,17 +135,17 @@ void collectVersionContent(const QString &versionDirectory, ImportPreview *previ
         if (!mcmeta::matchesThisArchitecture(library.value(QStringLiteral("name")).toString(), path))
             continue;
         if (!mcmeta::safeRelative(path)) {
-            preview->problems << QStringLiteral("无效的依赖库路径 %1").arg(path);
+            preview->problems << i18n::text("imports.preview.invalid_library_path").arg(path);
             continue;
         }
         const auto file = root.filePath("libraries/" + path);
         if (!QFileInfo(file).isFile()) {
-            preview->problems << QStringLiteral("缺少依赖库 %1").arg(path);
+            preview->problems << i18n::text("imports.preview.missing_library").arg(path);
             continue;
         }
         if (artifact.contains(QStringLiteral("size"))
             && QFileInfo(file).size() != artifact.value(QStringLiteral("size")).toInteger(-1)) {
-            preview->problems << QStringLiteral("依赖库大小不符 %1").arg(path);
+            preview->problems << i18n::text("imports.preview.library_size_mismatch").arg(path);
             continue;
         }
         addItem(preview, "libraries/" + path, file, ImportItemKind::Library, false);
@@ -156,11 +157,11 @@ void collectVersionContent(const QString &versionDirectory, ImportPreview *previ
                               .value(QStringLiteral("file")).toObject();
         const auto id = file.value(QStringLiteral("id")).toString();
         if (!mcmeta::safeRelative(id) || id.contains('/')) {
-            preview->problems << QStringLiteral("日志配置文件名无效");
+            preview->problems << i18n::text("imports.preview.invalid_log_config_name");
         } else {
             const auto path = root.filePath("assets/log_configs/" + id);
             if (!QFileInfo(path).isFile())
-                preview->problems << QStringLiteral("缺少日志配置 %1").arg(id);
+                preview->problems << i18n::text("imports.preview.missing_log_config").arg(id);
             else
                 addItem(preview, "assets/log_configs/" + id, path, ImportItemKind::LogConfig, false);
         }
@@ -169,7 +170,7 @@ void collectVersionContent(const QString &versionDirectory, ImportPreview *previ
     const auto index = data.value(QStringLiteral("assetIndex")).toObject();
     const auto id = index.value(QStringLiteral("id")).toString();
     if (!mcmeta::safeRelative(id) || id.contains('/')) {
-        preview->problems << QStringLiteral("资源索引标识缺失或无效");
+        preview->problems << i18n::text("imports.preview.invalid_asset_index_id");
         return;
     }
     const auto indexPath = root.filePath("assets/indexes/" + id + ".json");
@@ -177,12 +178,12 @@ void collectVersionContent(const QString &versionDirectory, ImportPreview *previ
     QString indexError;
     if (!QFileInfo(indexPath).isFile()
         || !mcmeta::readObject(indexPath, &indexData, &indexError)) {
-        preview->problems << QStringLiteral("缺少资源索引 %1.json").arg(id);
+        preview->problems << i18n::text("imports.preview.missing_asset_index").arg(id);
         return;
     }
     if (index.contains(QStringLiteral("size"))
         && QFileInfo(indexPath).size() != index.value(QStringLiteral("size")).toInteger(-1)) {
-        preview->problems << QStringLiteral("资源索引大小不符 %1.json").arg(id);
+        preview->problems << i18n::text("imports.preview.asset_index_size_mismatch").arg(id);
         return;
     }
     addItem(preview, "assets/indexes/" + id + ".json", indexPath, ImportItemKind::AssetIndex, false);
@@ -192,12 +193,12 @@ void collectVersionContent(const QString &versionDirectory, ImportPreview *previ
     for (auto it = objects.constBegin(); it != objects.constEnd(); ++it) {
         const auto hash = it.value().toObject().value(QStringLiteral("hash")).toString();
         if (!validHash.match(hash).hasMatch()) {
-            preview->problems << QStringLiteral("资源校验值无效 %1").arg(it.key());
+            preview->problems << i18n::text("imports.preview.invalid_asset_hash").arg(it.key());
             continue;
         }
         const auto path = root.filePath("assets/objects/" + hash.left(2) + '/' + hash);
         if (!QFileInfo(path).isFile()) {
-            preview->problems << QStringLiteral("缺少资源 %1（%2）").arg(it.key(), hash);
+            preview->problems << i18n::text("imports.preview.missing_asset").arg(it.key(), hash);
             continue;
         }
         addItem(preview, "assets/objects/" + hash.left(2) + '/' + hash, path,
@@ -235,7 +236,7 @@ void capProblems(QStringList *problems)
     if (problems->size() <= maxProblems) return;
     const int extra = problems->size() - maxProblems;
     *problems = problems->mid(0, maxProblems);
-    problems->append(QStringLiteral("…另有 %1 项待处理").arg(extra));
+    problems->append(i18n::text("imports.problems.more").arg(extra));
 }
 
 // 把来源内容复制到临时目录：逐个文件推进进度，返回 false 表示取消或失败。
@@ -249,7 +250,7 @@ public:
         const QFileInfo info(source);
         if (info.isDir()) {
             if (!QDir().mkpath(destination)) {
-                error = QStringLiteral("无法创建临时目录 %1").arg(destination);
+                error = i18n::text("imports.error.create_temp_dir").arg(destination);
                 return false;
             }
             const QDir directory(source);
@@ -261,21 +262,21 @@ public:
             return true;
         }
         if (!info.isFile()) {
-            error = QStringLiteral("无法读取 %1").arg(source);
+            error = i18n::text("imports.copy.read_failed").arg(source);
             return false;
         }
         if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-            error = QStringLiteral("无法创建临时目录 %1").arg(destination);
+            error = i18n::text("imports.error.create_temp_dir").arg(destination);
             return false;
         }
         if (QFileInfo::exists(destination) || !QFile::copy(source, destination)) {
-            error = QStringLiteral("无法复制 %1").arg(source);
+            error = i18n::text("imports.copy.copy_failed").arg(source);
             return false;
         }
         ++copied;
         if (progress && !progress(copied, total)) {
             canceled = true;
-            error = QStringLiteral("已取消导入，原件和已有实例保持原样。");
+            error = i18n::text("imports.copy.canceled");
             return false;
         }
         return true;
@@ -358,14 +359,14 @@ QList<ArchiveCandidate> archiveCandidates(const QList<ZipEntry> &entries)
 
 QString sizeHint(qint64 size)
 {
-    return size < 0 ? QString() : QStringLiteral("（%1）").arg(importSizeText(size));
+    return size < 0 ? QString() : i18n::text("imports.hint.size").arg(importSizeText(size));
 }
 
 // 描述声明的官方地址：包内与复用来源都没有时，这是可展示的补齐来源。
 QString sourceHint(const QJsonObject &declaration)
 {
     const auto url = declaration.value(QStringLiteral("url")).toString();
-    return url.isEmpty() ? QString() : QStringLiteral("，官方地址 %1").arg(url);
+    return url.isEmpty() ? QString() : i18n::text("imports.hint.source_url").arg(url);
 }
 
 QString archiveEntryPath(const QString &archive, const QString &entry)
@@ -432,7 +433,7 @@ bool readArchiveDescriptor(const QString &archive, const QString &entry, QByteAr
     bool found = false;
     if (!readZipEntry(archive, entry, body, &found, error, limits)) return false;
     if (!found) {
-        if (error) *error = QStringLiteral("压缩包里没有 %1").arg(entry);
+        if (error) *error = i18n::text("imports.archive.entry_missing").arg(entry);
         return false;
     }
     return true;
@@ -468,7 +469,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     plan->reuseRoot = reuseRoot;
     const auto candidates = archiveCandidates(entries);
     if (candidates.isEmpty()) {
-        *error = QStringLiteral("压缩包里没有可识别的版本描述（versions/<版本>/<版本>.json）");
+        *error = i18n::text("imports.archive.descriptor_missing");
         return false;
     }
     auto chosen = candidates.first();
@@ -490,7 +491,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     plan->descriptor = body;
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isObject()) {
-        plan->problems << QStringLiteral("无法解析版本描述 %1").arg(chosen.entry);
+        plan->problems << i18n::text("imports.archive.descriptor_invalid").arg(chosen.entry);
         plan->id = chosen.folder;
         return true;
     }
@@ -498,7 +499,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     auto id = data.value(QStringLiteral("id")).toString().trimmed();
     if (id.isEmpty()) id = chosen.folder;
     if (!safeComponent(id)) {
-        plan->problems << QStringLiteral("版本标识 %1 不能用作目录名").arg(id);
+        plan->problems << i18n::text("imports.archive.version_id_unusable").arg(id);
         return true;
     }
     plan->id = id;
@@ -513,9 +514,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     if (!inheritedFrom.isEmpty()) {
         plan->inheritedFrom = inheritedFrom;
         if (!haveReuse) {
-            plan->problems << QStringLiteral(
-                                  "继承版本 %1 需要父版本 %2，但没有可复用的游戏目录："
-                                  "请选择包含 %2 的游戏目录作为复用来源（暂不支持只靠继承描述启动）")
+            plan->problems << i18n::text("imports.archive.inherited_needs_reuse")
                                   .arg(id, inheritedFrom);
         } else {
             QJsonObject merged;
@@ -526,7 +525,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
                 plan->data = data;
                 plan->descriptor = QJsonDocument(data).toJson(QJsonDocument::Indented);
             } else {
-                plan->problems << QStringLiteral("继承版本 %1 无法按父版本 %2 补齐：%3")
+                plan->problems << i18n::text("imports.archive.inherited_resolve_failed")
                                       .arg(id, inheritedFrom, reason);
             }
         }
@@ -536,7 +535,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     plan->data = data;
     plan->descriptor = QJsonDocument(data).toJson(QJsonDocument::Indented);
     if (data.value(QStringLiteral("mainClass")).toString().trimmed().isEmpty())
-        plan->problems << QStringLiteral("版本描述缺少主类（mainClass），无法启动");
+        plan->problems << i18n::text("imports.archive.main_class_missing");
 
     const auto managedVersion = QStringLiteral("versions/%1/%1").arg(id);
     const auto descriptorTarget = managedVersion + ".json";
@@ -572,15 +571,13 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
                                       QFileInfo(source).size(), false};
             jarReady = true;
         } else if (!source.isEmpty()) {
-            plan->pending << QStringLiteral("复用来源里的客户端 %1%2与版本描述声明的大小不符%3")
+            plan->pending << i18n::text("imports.archive.reused_client_size_mismatch")
                                  .arg(source, sizeHint(QFileInfo(source).size()),
                                       sourceHint(client));
         }
     }
     if (!jarReady) {
-        plan->pending << QStringLiteral(
-                             "缺少客户端 %1：包内没有，复用来源里也没有%2；"
-                             "可按版本描述声明的下载地址补齐%3")
+        plan->pending << i18n::text("imports.archive.client_missing")
                              .arg(jarTarget, sizeHint(jarSize), sourceHint(client));
     }
 
@@ -596,7 +593,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
                                              path))
             continue;
         if (!mcmeta::safeRelative(path)) {
-            plan->problems << QStringLiteral("版本描述里的依赖库路径无效 %1").arg(path);
+            plan->problems << i18n::text("imports.archive.invalid_library_path").arg(path);
             continue;
         }
         const qint64 size = artifact.contains(QStringLiteral("size"))
@@ -617,8 +614,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
                                       QFileInfo(reused).size(), false};
             continue;
         }
-        plan->pending << QStringLiteral("缺少依赖库 %1：包内与复用来源都没有%2；"
-                                        "可按版本描述声明的下载地址补齐%3")
+        plan->pending << i18n::text("imports.archive.library_missing")
                              .arg(path, sizeHint(size), sourceHint(artifact));
     }
 
@@ -628,7 +624,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     bool packageAssets = false;
     if (!indexId.isEmpty()) {
         if (!safeComponent(indexId)) {
-            plan->problems << QStringLiteral("版本描述里的资源索引标识无效 %1").arg(indexId);
+            plan->problems << i18n::text("imports.archive.invalid_asset_index_id").arg(indexId);
         } else {
             const qint64 size = index.contains(QStringLiteral("size"))
                 ? index.value(QStringLiteral("size")).toInteger(-1)
@@ -645,8 +641,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
                 plan->items << ImportItem{relative, reused, ImportItemKind::AssetIndex,
                                           QFileInfo(reused).size(), false};
             } else {
-                plan->pending << QStringLiteral("缺少资源索引 %1：包内与复用来源都没有%2；"
-                                                "可按版本描述声明的下载地址补齐%3")
+                plan->pending << i18n::text("imports.archive.asset_index_missing")
                                      .arg(QStringLiteral("%1.json").arg(indexId), sizeHint(size),
                                           sourceHint(index));
             }
@@ -658,7 +653,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     const auto loggingId = loggingFile.value(QStringLiteral("id")).toString();
     if (!loggingId.isEmpty()) {
         if (!safeComponent(loggingId)) {
-            plan->problems << QStringLiteral("版本描述里的日志配置文件名无效 %1").arg(loggingId);
+            plan->problems << i18n::text("imports.archive.invalid_log_config_name").arg(loggingId);
         } else {
             const auto relative = QStringLiteral("assets/log_configs/") + loggingId;
             const auto reused = reuseRoot + '/' + relative;
@@ -675,9 +670,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
                 plan->items << ImportItem{relative, reused, ImportItemKind::LogConfig,
                                           QFileInfo(reused).size(), false};
             } else {
-                plan->pending << QStringLiteral("缺少日志配置 %1：包内与复用来源都没有；"
-                                                "可按版本描述声明的下载地址补齐")
-                                     .arg(loggingId);
+                plan->pending << i18n::text("imports.archive.log_config_missing").arg(loggingId);
             }
         }
     }
@@ -689,8 +682,7 @@ bool analyzeArchive(const QString &archivePath, const QString &reuseRoot,
     if (!packageLibraries && haveReuse && QFileInfo(reuseRoot + "/libraries").isDir())
         plan->reuseDirs << QStringLiteral("libraries");
     if (!packageAssets && plan->reuseDirs.isEmpty())
-        plan->pending << QStringLiteral("缺少资源文件 assets：包内与复用来源都没有；"
-                                        "可指定含有该版本资源的游戏目录作为复用来源");
+        plan->pending << i18n::text("imports.archive.assets_missing");
 
     capProblems(&plan->pending);
     return true;
@@ -703,13 +695,13 @@ bool linkReuse(const QString &source, const QString &link, QString *error)
     // 复用来源可能就是托管目录本身（再次导入同一版本时）：内容已在原位，不需要也不该重建链接。
     if (QFileInfo(source).absoluteFilePath() == QFileInfo(link).absoluteFilePath()) return true;
     if (!QFileInfo(source).isFile() && !QFileInfo(source).isDir()) {
-        *error = QStringLiteral("找不到要复用的文件 %1").arg(source);
+        *error = i18n::text("imports.reuse.source_missing").arg(source);
         return false;
     }
     if (QFileInfo(link).isSymLink() || QFileInfo::exists(link)) QFile::remove(link);
     if (!QFile::link(source, link) || !QFileInfo(link).isSymLink()) {
         QFile::remove(link);
-        *error = QStringLiteral("当前系统无法创建指向 %1 的链接").arg(source);
+        *error = i18n::text("imports.reuse.link_unsupported").arg(source);
         return false;
     }
     return true;
@@ -758,14 +750,14 @@ bool seedManagedTree(const QString &source, const QString &target, QString *erro
             linkTarget = QDir(info.absolutePath()).filePath(linkTarget);
         if (!QDir().mkpath(QFileInfo(target).absolutePath())
             || !QFile::link(linkTarget, target) || !QFileInfo(target).isSymLink()) {
-            *error = QStringLiteral("无法复用已有链接 %1").arg(source);
+            *error = i18n::text("imports.reuse.recreate_link_failed").arg(source);
             return false;
         }
         return true;
     }
     if (info.isDir()) {
         if (!QDir().mkpath(target)) {
-            *error = QStringLiteral("无法建立目录 %1").arg(target);
+            *error = i18n::text("imports.reuse.create_dir_failed").arg(target);
             return false;
         }
         const QDir dir(info.absoluteFilePath());
@@ -779,7 +771,7 @@ bool seedManagedTree(const QString &source, const QString &target, QString *erro
     }
     if (info.isFile()) {
         if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
-            *error = QStringLiteral("无法建立目录 %1").arg(QFileInfo(target).absolutePath());
+            *error = i18n::text("imports.reuse.create_dir_failed").arg(QFileInfo(target).absolutePath());
             return false;
         }
 #ifdef Q_OS_UNIX
@@ -789,7 +781,7 @@ bool seedManagedTree(const QString &source, const QString &target, QString *erro
 #endif
         QFile::remove(target);
         if (!QFile::copy(info.absoluteFilePath(), target)) {
-            *error = QStringLiteral("无法复制已有文件 %1").arg(source);
+            *error = i18n::text("imports.reuse.copy_failed").arg(source);
             return false;
         }
         return true;
@@ -811,7 +803,7 @@ struct ManagedTreeSwap {
         if (managedPathExists(managedRoot)) {
             backupRoot = uniqueManagedSibling(managedRoot, QStringLiteral("import-backup"));
             if (!QDir().rename(managedRoot, backupRoot)) {
-                *error = QStringLiteral("无法暂存已有托管内容 %1").arg(managedRoot);
+                *error = i18n::text("imports.swap.stash_failed").arg(managedRoot);
                 return false;
             }
             hadExisting = true;
@@ -819,7 +811,7 @@ struct ManagedTreeSwap {
         if (!QDir().rename(workRoot, managedRoot)) {
             if (hadExisting) QDir().rename(backupRoot, managedRoot);
             hadExisting = false;
-            *error = QStringLiteral("无法把导入内容放进托管目录 %1").arg(managedRoot);
+            *error = i18n::text("imports.swap.commit_failed").arg(managedRoot);
             return false;
         }
         swapped = true;
@@ -869,7 +861,7 @@ bool mergeDirectory(const QString &from, const QString &to, QString *error)
         }
         if (QFileInfo::exists(dst) || QFileInfo(dst).isSymLink()) removeManaged(dst);
         if (!QFile::copy(src, dst)) {
-            *error = QStringLiteral("无法写入 %1").arg(dst);
+            *error = i18n::text("imports.error.write_failed").arg(dst);
             return false;
         }
     }
@@ -884,13 +876,13 @@ bool resolveInheritedDescriptor(const QString &id, const QByteArray &childBody,
 {
     QTemporaryDir staging;
     if (!staging.isValid()) {
-        *error = QStringLiteral("无法创建解析继承版本的临时目录");
+        *error = i18n::text("imports.archive.inherited_temp_dir_failed");
         return false;
     }
     const auto versions = staging.path() + QStringLiteral("/versions");
     const auto profile = versions + '/' + id;
     if (!QDir().mkpath(profile) || !writeBytes(profile + '/' + id + ".json", childBody)) {
-        *error = QStringLiteral("无法写入临时版本描述");
+        *error = i18n::text("imports.archive.inherited_descriptor_write_failed");
         return false;
     }
     const QDir reuseVersions(reuseRoot + QStringLiteral("/versions"));
@@ -951,7 +943,7 @@ CatalogFetch packageMetadataFetch(const ArchivePlan &plan, const ImportSetup &se
             }
         }
         if (setup.fetch) return setup.fetch(url, body, error);
-        if (error) *error = QStringLiteral("需要联网获取 %1").arg(url.toString());
+        if (error) *error = i18n::text("imports.archive.metadata_needs_network").arg(url.toString());
         return false;
     };
 }
@@ -990,10 +982,10 @@ ImportApp::Result prepareArchivePlan(InstanceStore *store, const ImportPreview &
         QString seedError;
         if (!seedManagedTree(managedRoot, workRoot, &seedError)) {
             removeManaged(workRoot);
-            return fail(QStringLiteral("无法暂存已有托管内容：%1").arg(seedError));
+            return fail(i18n::text("imports.prepare.stash_failed").arg(seedError));
         }
     } else if (!QDir().mkpath(workRoot)) {
-        return fail(QStringLiteral("无法创建托管目录 %1").arg(workRoot));
+        return fail(i18n::text("imports.prepare.create_work_dir_failed").arg(workRoot));
     }
     auto rollback = [&workRoot, staging] {
         QDir(staging).removeRecursively();
@@ -1014,20 +1006,20 @@ ImportApp::Result prepareArchivePlan(InstanceStore *store, const ImportPreview &
                 || !found) {
                 rollback();
                 return fail(readError.isEmpty()
-                                ? QStringLiteral("压缩包里没有 %1").arg(item.first)
+                                ? i18n::text("imports.archive.entry_missing").arg(item.first)
                                 : readError);
             }
         }
         const auto target = workRoot + '/' + item.second;
         if (!QDir().mkpath(QFileInfo(target).absolutePath()) || !writeBytes(target, content)) {
             rollback();
-            return fail(QStringLiteral("无法写入 %1").arg(target));
+            return fail(i18n::text("imports.error.write_failed").arg(target));
         }
         ++copied;
         if (progress && !progress(copied, total)) {
             rollback();
             result.canceled = true;
-            result.error = QStringLiteral("已取消导入，压缩包和其他实例保持原样。");
+            result.error = i18n::text("imports.prepare.canceled");
             return result;
         }
     }
@@ -1060,12 +1052,12 @@ ImportApp::Result prepareArchivePlan(InstanceStore *store, const ImportPreview &
     if (cancelRequested) {
         rollback();
         result.canceled = true;
-        result.error = QStringLiteral("已取消导入，压缩包和其他实例保持原样。");
+        result.error = i18n::text("imports.prepare.canceled");
         return result;
     }
     if (!installed.ok) {
         rollback();
-        return fail(QStringLiteral("准备实验版文件失败：%1").arg(installed.error));
+        return fail(i18n::text("imports.prepare.failed").arg(installed.error));
     }
 
     // 3. 整体切换到正式托管位置，再建立实例；任何一步失败都恢复旧托管根与本轮选择。
@@ -1083,7 +1075,7 @@ ImportApp::Result prepareArchivePlan(InstanceStore *store, const ImportPreview &
         if (!previous.isEmpty()) store->select(previous);
         swap.rollback();
         rollback();
-        return fail(createError.isEmpty() ? QStringLiteral("无法建立游戏实例") : createError);
+        return fail(createError.isEmpty() ? i18n::text("imports.execute.create_instance_failed") : createError);
     }
     swap.finish();
     QDir(staging).removeRecursively();
@@ -1096,15 +1088,15 @@ ImportApp::Result prepareArchivePlan(InstanceStore *store, const ImportPreview &
 QString importItemKindName(ImportItemKind kind)
 {
     switch (kind) {
-    case ImportItemKind::VersionJson: return QStringLiteral("版本描述");
-    case ImportItemKind::VersionJar: return QStringLiteral("客户端 JAR");
-    case ImportItemKind::Library: return QStringLiteral("依赖库");
-    case ImportItemKind::AssetIndex: return QStringLiteral("资源索引");
-    case ImportItemKind::AssetObject: return QStringLiteral("资源文件");
-    case ImportItemKind::LogConfig: return QStringLiteral("日志配置");
-    case ImportItemKind::Save: return QStringLiteral("存档");
-    case ImportItemKind::Mod: return QStringLiteral("模组");
-    case ImportItemKind::Config: return QStringLiteral("配置");
+    case ImportItemKind::VersionJson: return i18n::text("imports.item_kind.version_json");
+    case ImportItemKind::VersionJar: return i18n::text("imports.item_kind.version_jar");
+    case ImportItemKind::Library: return i18n::text("imports.item_kind.library");
+    case ImportItemKind::AssetIndex: return i18n::text("imports.item_kind.asset_index");
+    case ImportItemKind::AssetObject: return i18n::text("imports.item_kind.asset_object");
+    case ImportItemKind::LogConfig: return i18n::text("imports.item_kind.log_config");
+    case ImportItemKind::Save: return i18n::text("imports.item_kind.save");
+    case ImportItemKind::Mod: return i18n::text("imports.item_kind.mod");
+    case ImportItemKind::Config: return i18n::text("imports.item_kind.config");
     }
     return {};
 }
@@ -1147,7 +1139,7 @@ bool ImportApp::previewArchive(const QString &archive, const ImportPreviewOption
     preview.source = archive;
     preview.archivePath = archive;
     if (!store) {
-        preview.problems << QStringLiteral("没有可写入的实例存储");
+        preview.problems << i18n::text("imports.error.storage_unavailable");
         return finish(false);
     }
 
@@ -1158,7 +1150,7 @@ bool ImportApp::previewArchive(const QString &archive, const ImportPreviewOption
         : QFileInfo(QDir::fromNativeSeparators(requested)).absoluteFilePath();
     if (!reuse.isEmpty() && !QFileInfo(reuse).isDir()) {
         if (!requested.isEmpty()) {
-            preview.problems << QStringLiteral("无法读取用于复用的游戏目录 %1").arg(reuse);
+            preview.problems << i18n::text("imports.preview.reuse_root_unreadable").arg(reuse);
             return finish(false);
         }
         reuse.clear();
@@ -1174,7 +1166,7 @@ bool ImportApp::previewArchive(const QString &archive, const ImportPreviewOption
     preview.version = plan.id;
     preview.managedRoot = managedRootFor(plan.id);
     if (preview.managedRoot.isEmpty()) {
-        preview.problems << QStringLiteral("没有可写入的实例存储");
+        preview.problems << i18n::text("imports.error.storage_unavailable");
         return finish(false);
     }
     preview.versionDirectory = preview.managedRoot + QStringLiteral("/versions/") + plan.id;
@@ -1210,7 +1202,7 @@ bool ImportApp::previewArchive(const QString &archive, const ImportPreviewOption
                     continue;
                 }
                 if (item.url.isEmpty()) {
-                    cannot << QStringLiteral("无法准备 %1：版本描述没有声明下载地址")
+                    cannot << i18n::text("imports.preview.no_download_url")
                                   .arg(item.label.isEmpty() ? item.relativePath : item.label);
                     continue;
                 }
@@ -1236,12 +1228,12 @@ bool ImportApp::preview(const QString &source, const ImportPreviewOptions &optio
     };
     const auto trimmed = source.trimmed();
     if (trimmed.isEmpty()) {
-        preview.problems << QStringLiteral("请选择版本文件夹、游戏目录或实验版压缩包");
+        preview.problems << i18n::text("imports.preview.source_required");
         return finish(false);
     }
     const QFileInfo info(QDir::fromNativeSeparators(trimmed));
     if (!info.exists()) {
-        preview.problems << QStringLiteral("无法读取来源 %1：找不到这个位置").arg(trimmed);
+        preview.problems << i18n::text("imports.preview.source_not_found").arg(trimmed);
         return finish(false);
     }
     preview.source = info.absoluteFilePath();
@@ -1251,7 +1243,7 @@ bool ImportApp::preview(const QString &source, const ImportPreviewOptions &optio
         if (looksLikeArchive(info)) return previewArchive(info.absoluteFilePath(), options, result, error);
         // 版本描述文件：与版本目录同名才算可识别。
         if (info.fileName() != info.dir().dirName() + ".json") {
-            preview.problems << QStringLiteral("无法读取来源 %1：请选择版本文件夹、游戏目录或实验版压缩包")
+            preview.problems << i18n::text("imports.preview.source_invalid_type")
                                     .arg(trimmed);
             return finish(false);
         }
@@ -1263,7 +1255,7 @@ bool ImportApp::preview(const QString &source, const ImportPreviewOptions &optio
         } else {
             preview.versions = versionFoldersIn(directory);
             if (preview.versions.isEmpty()) {
-                preview.problems << QStringLiteral("无法读取来源 %1：这里不是版本文件夹，也不包含 versions")
+                preview.problems << i18n::text("imports.preview.source_not_version_folder")
                                         .arg(trimmed);
                 return finish(false);
             }
@@ -1277,7 +1269,7 @@ bool ImportApp::preview(const QString &source, const ImportPreviewOptions &optio
     if (!preview.versions.contains(chosen)) {
         const auto absolute = QFileInfo(chosen).absoluteFilePath();
         if (!preview.versions.contains(absolute)) {
-            preview.problems << QStringLiteral("来源里没有版本 %1").arg(options.versionDirectory);
+            preview.problems << i18n::text("imports.preview.version_not_in_source").arg(options.versionDirectory);
             return finish(false);
         }
         chosen = absolute;
@@ -1285,7 +1277,7 @@ bool ImportApp::preview(const QString &source, const ImportPreviewOptions &optio
     preview.versionDirectory = chosen;
     preview.gameRoot = mcmeta::gameRootFor(chosen);
     if (preview.gameRoot.isEmpty())
-        preview.problems << QStringLiteral("无法确定游戏根目录：请选择 versions 目录下的版本文件夹或完整游戏目录");
+        preview.problems << i18n::text("imports.preview.game_root_unknown");
     collectVersionContent(chosen, &preview);
     collectWritableContent(&preview);
     return finish(true);
@@ -1303,16 +1295,17 @@ ImportApp::Result ImportApp::importSelected(const ImportPreview &preview,
         result.error = text;
         return result;
     };
-    if (!store) return fail(QStringLiteral("没有可写入的实例存储"));
-    if (!preview.valid()) return fail(QStringLiteral("请先预览来源，确认要导入的版本"));
+    if (!store) return fail(i18n::text("imports.error.storage_unavailable"));
+    if (!preview.valid()) return fail(i18n::text("imports.execute.preview_required"));
     if (!preview.problems.isEmpty())
-        return fail(QStringLiteral("还有待处理项：") + preview.problems.join(QStringLiteral("；")));
+        return fail(i18n::text("imports.execute.pending_items")
+                        .arg(preview.problems.join(i18n::text("imports.list_separator"))));
     if (!QFileInfo(preview.versionDirectory).isDir())
-        return fail(QStringLiteral("来源已变化：找不到版本目录 %1").arg(preview.versionDirectory));
+        return fail(i18n::text("imports.execute.version_dir_missing").arg(preview.versionDirectory));
 
     const auto java = QFileInfo(javaExecutable).absoluteFilePath();
     if (!QFileInfo(java).isFile())
-        return fail(QStringLiteral("找不到 Java 运行时 %1").arg(javaExecutable));
+        return fail(i18n::text("imports.error.java_missing").arg(javaExecutable));
 
     // 来源要仍在原位：只读内容复用原件，可写内容按预览时的大小核对，不冒充文件齐备。
     QStringList writable;
@@ -1322,24 +1315,24 @@ ImportApp::Result ImportApp::importSelected(const ImportPreview &preview,
             continue;
         }
         if (!QFileInfo(item.sourcePath).isFile())
-            return fail(QStringLiteral("来源已变化，缺少 %1").arg(item.relativePath));
+            return fail(i18n::text("imports.execute.source_entry_missing").arg(item.relativePath));
     }
     for (const auto &path : selected) {
         if (!writable.contains(path))
-            return fail(QStringLiteral("选中的导入项不在预览结果里：%1").arg(path));
+            return fail(i18n::text("imports.execute.unknown_item").arg(path));
     }
     for (const auto &item : preview.items) {
         if (!item.writable || !selected.contains(item.relativePath)) continue;
         if (entrySize(item.sourcePath) != item.size)
-            return fail(QStringLiteral("来源已变化，内容已改变 %1").arg(item.relativePath));
+            return fail(i18n::text("imports.execute.source_entry_changed").arg(item.relativePath));
     }
 
     // 复制到临时目录：全部成功后才建立实例，取消或失败不留半成品。
     const auto staging = stagingDirectory();
-    if (staging.isEmpty()) return fail(QStringLiteral("没有可写入的实例存储"));
+    if (staging.isEmpty()) return fail(i18n::text("imports.error.storage_unavailable"));
     QDir(staging).removeRecursively();
     if (!QDir().mkpath(staging))
-        return fail(QStringLiteral("无法创建临时目录 %1").arg(staging));
+        return fail(i18n::text("imports.error.create_temp_dir").arg(staging));
     auto cleanup = [&staging] { QDir(staging).removeRecursively(); };
 
     Copier copier(progress);
@@ -1363,7 +1356,7 @@ ImportApp::Result ImportApp::importSelected(const ImportPreview &preview,
     const auto created = store->create({preview.versionDirectory, name, java}, &createError);
     if (!created.isValid()) {
         cleanup();
-        return fail(createError.isEmpty() ? QStringLiteral("无法建立游戏实例") : createError);
+        return fail(createError.isEmpty() ? i18n::text("imports.execute.create_instance_failed") : createError);
     }
     for (const auto &sub : {QStringLiteral("saves"), QStringLiteral("mods"),
                             QStringLiteral("config")}) {
@@ -1376,7 +1369,7 @@ ImportApp::Result ImportApp::importSelected(const ImportPreview &preview,
             store->remove(created.id, &removeError);
             if (!previous.isEmpty()) store->select(previous);
             cleanup();
-            return fail(QStringLiteral("无法把导入内容放进实例目录 %1").arg(destination));
+            return fail(i18n::text("imports.execute.move_staging_failed").arg(destination));
         }
     }
     cleanup();
@@ -1409,16 +1402,17 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
         result.error = text;
         return result;
     };
-    if (!store) return fail(QStringLiteral("没有可写入的实例存储"));
-    if (!preview.valid()) return fail(QStringLiteral("请先预览来源，确认要导入的版本"));
+    if (!store) return fail(i18n::text("imports.error.storage_unavailable"));
+    if (!preview.valid()) return fail(i18n::text("imports.execute.preview_required"));
     if (!preview.problems.isEmpty())
-        return fail(QStringLiteral("还有待处理项：") + preview.problems.join(QStringLiteral("；")));
+        return fail(i18n::text("imports.execute.pending_items")
+                        .arg(preview.problems.join(i18n::text("imports.list_separator"))));
     if (!QFileInfo(preview.archivePath).isFile())
-        return fail(QStringLiteral("来源已变化：找不到压缩包 %1").arg(preview.archivePath));
+        return fail(i18n::text("imports.execute.archive_missing").arg(preview.archivePath));
 
     const auto java = QFileInfo(javaExecutable).absoluteFilePath();
     if (!QFileInfo(java).isFile())
-        return fail(QStringLiteral("找不到 Java 运行时 %1").arg(javaExecutable));
+        return fail(i18n::text("imports.error.java_missing").arg(javaExecutable));
 
     // 重新分析一次：导入与预览之间压缩包可能被换掉，按当前内容准备。
     ArchivePlan plan;
@@ -1426,17 +1420,18 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
     if (!analyzeArchive(preview.archivePath, preview.reuseRoot, preview.version, &plan, &detail))
         return fail(detail);
     if (!plan.problems.isEmpty())
-        return fail(QStringLiteral("还有待处理项：") + plan.problems.join(QStringLiteral("；")));
+        return fail(i18n::text("imports.execute.pending_items")
+                        .arg(plan.problems.join(i18n::text("imports.list_separator"))));
     if (plan.id != preview.version)
-        return fail(QStringLiteral("来源已变化：压缩包里的版本标识是 %1").arg(plan.id));
+        return fail(i18n::text("imports.execute.archive_version_changed").arg(plan.id));
 
     const auto managedRoot = managedRootFor(plan.id);
     const auto staging = stagingDirectory();
     if (managedRoot.isEmpty() || staging.isEmpty())
-        return fail(QStringLiteral("没有可写入的实例存储"));
+        return fail(i18n::text("imports.error.storage_unavailable"));
     QDir(staging).removeRecursively();
     if (!QDir().mkpath(staging))
-        return fail(QStringLiteral("无法创建临时目录 %1").arg(staging));
+        return fail(i18n::text("imports.error.create_temp_dir").arg(staging));
     auto cleanup = [&staging] { QDir(staging).removeRecursively(); };
 
     // 有下载实现时按版本描述声明的地址准备缺失文件，导入结果因此可以直接启动。
@@ -1459,20 +1454,20 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
                 || !found) {
                 cleanup();
                 return fail(readError.isEmpty()
-                                ? QStringLiteral("压缩包里没有 %1").arg(item.first)
+                                ? i18n::text("imports.archive.entry_missing").arg(item.first)
                                 : readError);
             }
         }
         const auto target = staging + '/' + item.second;
         if (!QDir().mkpath(QFileInfo(target).absolutePath()) || !writeBytes(target, content)) {
             cleanup();
-            return fail(QStringLiteral("无法写入临时文件 %1").arg(target));
+            return fail(i18n::text("imports.execute.write_staging_failed").arg(target));
         }
         ++copied;
         if (progress && !progress(copied, total)) {
             cleanup();
             result.canceled = true;
-            result.error = QStringLiteral("已取消导入，压缩包和其他实例保持原样。");
+            result.error = i18n::text("imports.prepare.canceled");
             return result;
         }
     }
@@ -1487,11 +1482,11 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
         if (!seedManagedTree(managedRoot, workRoot, &seedError)) {
             removeManaged(workRoot);
             cleanup();
-            return fail(QStringLiteral("无法暂存已有托管内容：%1").arg(seedError));
+            return fail(i18n::text("imports.prepare.stash_failed").arg(seedError));
         }
     } else if (!QDir().mkpath(workRoot)) {
         cleanup();
-        return fail(QStringLiteral("无法创建托管目录 %1").arg(workRoot));
+        return fail(i18n::text("imports.prepare.create_work_dir_failed").arg(workRoot));
     }
     auto rollback = [&] {
         cleanup();
@@ -1506,7 +1501,7 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
                 : !QDir().rename(stagedVersion, workVersion))) {
         rollback();
         return fail(mergeError.isEmpty()
-                        ? QStringLiteral("无法把版本内容放进托管目录 %1").arg(workVersion)
+                        ? i18n::text("imports.execute.move_version_failed").arg(workVersion)
                         : mergeError);
     }
     for (const auto &sub : {QStringLiteral("assets"), QStringLiteral("libraries")}) {
@@ -1516,7 +1511,7 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
         removeManaged(to);
         if (!QDir().rename(from, to)) {
             rollback();
-            return fail(QStringLiteral("无法把 %1 放进托管目录 %2").arg(sub, workRoot));
+            return fail(i18n::text("imports.execute.move_dir_failed").arg(sub, workRoot));
         }
     }
     for (const auto &sub : plan.reuseDirs) {
@@ -1525,7 +1520,7 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
         QString linkError;
         if (!linkReuse(preview.reuseRoot + '/' + sub, to, &linkError)) {
             rollback();
-            return fail(QStringLiteral("无法复用已有内容：%1").arg(linkError));
+            return fail(i18n::text("imports.execute.reuse_dir_failed").arg(linkError));
         }
     }
     for (const auto &link : plan.links) {
@@ -1533,12 +1528,12 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
         if (managedPathExists(to)) continue;
         if (!QDir().mkpath(QFileInfo(to).absolutePath())) {
             rollback();
-            return fail(QStringLiteral("无法创建目录 %1").arg(QFileInfo(to).absolutePath()));
+            return fail(i18n::text("imports.execute.create_parent_dir_failed").arg(QFileInfo(to).absolutePath()));
         }
         QString linkError;
         if (!linkReuse(link.second, to, &linkError)) {
             rollback();
-            return fail(QStringLiteral("无法复用已有文件：%1").arg(linkError));
+            return fail(i18n::text("imports.execute.reuse_file_failed").arg(linkError));
         }
     }
 
@@ -1557,7 +1552,7 @@ ImportApp::Result ImportApp::importArchive(const ImportPreview &preview, const Q
         if (!previous.isEmpty()) store->select(previous);
         swap.rollback();
         cleanup();
-        return fail(createError.isEmpty() ? QStringLiteral("无法建立游戏实例") : createError);
+        return fail(createError.isEmpty() ? i18n::text("imports.execute.create_instance_failed") : createError);
     }
     swap.finish();
     cleanup();

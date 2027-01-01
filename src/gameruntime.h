@@ -44,6 +44,9 @@ enum class GameRuntimeChoice {
 
 QString gameRuntimeChoiceName(GameRuntimeChoice choice);
 
+// 机器与证据用固定简中原值（不受当前语言影响）；展示用 gameRuntimeChoiceName。
+QString gameRuntimeChoiceSource(GameRuntimeChoice choice);
+
 // 已经核实的原生兼容库：family 为 group:artifact:version，classifier 明确写出。
 // url/sha1/size 来自允许来源的产物元数据；没有核实依据的库不会登记，也不猜分类器。
 struct NativeFallbackArtifact {

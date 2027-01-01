@@ -13,6 +13,10 @@
 
 enum class LaunchPhase { Preparing, Starting, Running, Failed, Exited };
 
+// 启动失败的稳定类别：供界面把恢复建议与随语言变化的文案、日志内容解耦。
+// None 表示不是 GameLauncher 自身判定的失败（如外部准备错误），界面沿用原因文本兜底匹配。
+enum class LaunchFailureKind { None, ExitedEarly, Crashed, JavaStartFailed };
+
 struct LaunchRequest {
     QString versionDirectory;
     QString javaExecutable;
@@ -96,6 +100,10 @@ public:
     QString commandLine() const { return command; }
     QString logPath() const { return logFilePath; }
 
+    // 最近一次由 GameLauncher 自身判定的失败类别：在失败时供界面映射恢复建议，
+    // 不依赖随界面语言变化的文案，也不受日志内容影响；外部准备错误保持 None。
+    LaunchFailureKind failureKind() const { return lastFailureKind; }
+
     // 最近一次输出，已脱敏；用于在界面显示启动失败时的日志片段。
     QString logExcerpt() const;
 
@@ -134,7 +142,7 @@ private:
     void handleStarted();
     void emitStartingOnce();
     void handleFinished(int exitCode, QProcess::ExitStatus status);
-    void fail(const QString &detail);
+    void fail(const QString &detail, LaunchFailureKind kind);
     // 按行缓冲后再脱敏写盘：令牌可能被输出块的边界切断，整行处理才不会漏掉。
     void appendOutput(const QByteArray &bytes);
     void flushLog();
@@ -158,4 +166,5 @@ private:
     QString plannedArchitecture;
     QString runtimeChoiceName;
     bool translatedLaunch = false;
+    LaunchFailureKind lastFailureKind = LaunchFailureKind::None;
 };

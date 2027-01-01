@@ -56,13 +56,16 @@ class ComponentManager : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString activeId READ activeId NOTIFY activeIdChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(QVariantMap errorMessage READ errorMessage NOTIFY errorChanged)
     Q_PROPERTY(QString errorOwnerId READ errorOwnerId NOTIFY errorOwnerIdChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap statusMessage READ statusMessage NOTIFY statusChanged)
     Q_PROPERTY(QString statusOwnerId READ statusOwnerId NOTIFY statusOwnerIdChanged)
     Q_PROPERTY(QVariantList alternatives READ alternatives NOTIFY alternativesChanged)
     Q_PROPERTY(QString alternativesOwnerId READ alternativesOwnerId NOTIFY alternativesOwnerIdChanged)
     Q_PROPERTY(QString conflictOwnerId READ conflictOwnerId NOTIFY conflictOwnerIdChanged)
     Q_PROPERTY(QString conflictReason READ conflictReason NOTIFY conflictReasonChanged)
+    Q_PROPERTY(QVariantMap conflictReasonMessage READ conflictReasonMessage NOTIFY conflictReasonChanged)
 
 public:
     // 默认构造：自持一个使用默认应用数据目录的 InstanceStore（与主实例列表同一份
@@ -82,15 +85,25 @@ public:
 
     bool busy() const;
     QString activeId() const;
+    // 状态/错误/冲突原因按当前界面语言渲染；QML 用 *Message 快照 + messageText(token)
+    // 保留所属操作的稳定绑定，语言切换后重新渲染，不靠业务信号冒充翻译通知。
     QString error() const;
+    QVariantMap errorMessage() const;
+    Q_INVOKABLE QString messageText(qint64 token) const;
     QString errorOwnerId() const;
     QString status() const;
+    QVariantMap statusMessage() const;
     QString statusOwnerId() const;
     QVariantList alternatives() const;
     QString alternativesOwnerId() const;
     // 当前待处理冲突的发起实例与原因（只有冲突所有者能清除/采用自己的冲突）。
     QString conflictOwnerId() const;
     QString conflictReason() const;
+    QVariantMap conflictReasonMessage() const;
+
+    // 语言热切换：按当前语言重渲染已保存的状态/冲突/候选并只读通知界面；
+    // 不重跑安装、不重置选择、不改变实例归属或快照 token，也不写实例/索引。
+    void retranslate();
 
     // 实例的组件信息与可操作行；未知实例返回空 map。只读，不写磁盘。
     // 字段：id, name, minecraft, loader, loaderVersion, optiFine, lwjgl, hasRollback,
@@ -130,6 +143,8 @@ signals:
     void alternativesOwnerIdChanged();
     void conflictOwnerIdChanged();
     void conflictReasonChanged();
+    // 语言切换后发出：界面可据此重取 info() 中已渲染的行与标题；不是业务状态变化。
+    void retranslated();
     // 在途安装被取消并回到终态时发出。
     void cancelled();
 

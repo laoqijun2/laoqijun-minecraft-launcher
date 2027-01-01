@@ -2,6 +2,7 @@
 
 #include "appcontroller.h"
 #include "downloadsupport.h"
+#include "i18n.h"
 #include "java.h"
 #include "onboarding.h"
 #include "versionmeta.h"
@@ -16,7 +17,7 @@ namespace {
 
 QString humanBytes(qint64 bytes)
 {
-    if (bytes < 0) return "未知大小";
+    if (bytes < 0) return i18n::text("mods.size.unknown");
     if (bytes < 1024) return QString("%1 B").arg(bytes);
     if (bytes < 1024 * 1024) return QString("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
     return QString("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
@@ -44,10 +45,10 @@ QString javaExecutableFor(const GameInstance &instance, const QString &setupJava
         if (majorOut) *majorOut = runtime.major;
         if (versionText) {
             *versionText = runtime.version.isEmpty() ? QString("Java %1").arg(runtime.major)
-                                                     : QString("Java %1（%2）").arg(runtime.major).arg(runtime.version);
+                                                     : i18n::text("mods.controller.java.version_label").arg(runtime.major).arg(runtime.version);
         }
     } else if (versionText) {
-        *versionText = "Java 版本未识别";
+        *versionText = i18n::text("mods.controller.java.version_unknown");
     }
     return executable;
 }
@@ -65,6 +66,24 @@ ModsController::ModsController(const ModDependencySetup &setup, AppController *a
             &ModsController::previewFinished);
     connect(&m_installWatcher, &QFutureWatcher<ModDependencyInstallResult>::finished, this,
             &ModsController::installFinished);
+    // 语言热切换：状态文案（i18n::Message）在 getter 重新渲染；按稳定状态数据重算摘要/清单，
+    // 并通知绑定刷新。只读重算，不重读实例、不改选择。
+    if (I18n *context = I18n::instance()) {
+        connect(context, &I18n::languageChanged, this, [this] {
+            recomputeTarget();
+            if (m_preview.ok) {
+                m_previewItems = buildPreviewItems(m_preview);
+                m_previewNotes = m_preview.notes;
+                m_previewSummary = buildPreviewSummary(m_preview);
+                m_previewText = modDependencyPreviewText(m_preview);
+            }
+            emit instancesChanged();
+            emit currentInstanceChanged();
+            emit stateChanged();
+            emit resultChanged();
+            emit statusChanged();
+        });
+    }
     refresh();
 }
 
@@ -95,7 +114,7 @@ void ModsController::setSourcePolicy(const DownloadSourcePolicy &policy)
     // 丢弃旧预览，提示玩家重新查询。
     if (m_state != "idle") {
         resetPreview();
-        setStatus("下载源已变更，请重新查询前置库。");
+        setStatus(i18n::message("mods.controller.status.source_policy_changed"));
     }
 }
 
@@ -117,19 +136,19 @@ ModsController::InstanceInfo ModsController::describeInstance(const GameInstance
         QString error;
         if (mcmeta::resolveVersion(instance.versionDirectory, &layered, &error)) {
             info.loaderName = layered.loaderName;
-            if (info.loaderName.isEmpty()) info.loaderName = "原版（无加载器）";
+            if (info.loaderName.isEmpty()) info.loaderName = i18n::text("mods.controller.instance.loader_none");
             if (info.gameVersion.isEmpty()) info.gameVersion = layered.baseId;
         } else {
-            info.loaderName = "加载器未知";
+            info.loaderName = i18n::text("mods.controller.instance.loader_unknown");
         }
     } else {
-        info.loaderName = "加载器未知";
+        info.loaderName = i18n::text("mods.controller.instance.loader_unknown");
     }
     const QString setupJava = loadOnboardingSettings().javaPath;
     int major = 0;
     QString javaVersionText;
     javaExecutableFor(instance, setupJava, &javaVersionText, &major);
-    info.javaText = major > 0 ? javaVersionText : QString("Java 未识别");
+    info.javaText = major > 0 ? javaVersionText : i18n::text("mods.controller.java.unrecognized");
     return info;
 }
 
@@ -138,8 +157,8 @@ QVariantList ModsController::instanceOptions() const
     QVariantList options;
     for (const auto &instance : m_instances) {
         const InstanceInfo info = describeInstance(instance);
-        QString label = info.name + " · " + info.gameVersion;
-        if (!info.loaderName.isEmpty()) label += " · " + info.loaderName;
+        QString label = info.name + i18n::text("mods.format.inline_separator") + info.gameVersion;
+        if (!info.loaderName.isEmpty()) label += i18n::text("mods.format.inline_separator") + info.loaderName;
         QVariantMap item;
         item.insert("id", info.id);
         item.insert("label", label);
@@ -225,7 +244,7 @@ bool ModsController::selectInstance(const QString &id)
 {
     if (m_shuttingDown || id.isEmpty()) return false;
     if (busy()) {
-        setStatus("正在查询或补齐，请稍候再切换实例。");
+        setStatus(i18n::message("mods.controller.status.busy_switch_instance"));
         return false;
     }
     const GameInstance *found = nullptr;
@@ -236,7 +255,7 @@ bool ModsController::selectInstance(const QString &id)
         }
     }
     if (!found) {
-        setStatus("没有找到这个游戏实例。");
+        setStatus(i18n::message("mods.controller.status.instance_not_found"));
         return false;
     }
     if (id == m_currentInstanceId) return true;
@@ -248,7 +267,7 @@ bool ModsController::selectInstance(const QString &id)
     resetPreview();
     emit currentInstanceChanged();
     emit stateChanged();
-    setStatus(QString("已选择实例 %1；请选择要添加的模组文件后查询前置库。").arg(m_currentInstanceName));
+    setStatus(i18n::message("mods.controller.status.instance_selected", {m_currentInstanceName}));
     return true;
 }
 
@@ -365,9 +384,9 @@ bool ModsController::busy() const
 
 QString ModsController::progressText() const
 {
-    if (m_state == "querying") return "正在读取模组声明并查询 Modrinth 官方 Fabric API 版本…";
-    if (m_state == "installing") return "正在核对来源、下载缺少的前置库并写入实例 mods 目录…";
-    if (m_state == "cancelling") return "正在取消…";
+    if (m_state == "querying") return i18n::text("mods.controller.progress.querying");
+    if (m_state == "installing") return i18n::text("mods.controller.progress.installing");
+    if (m_state == "cancelling") return i18n::text("mods.controller.progress.cancelling");
     return {};
 }
 
@@ -384,22 +403,22 @@ bool ModsController::canInstall() const
 QString ModsController::installBlockedReason() const
 {
     if (m_state == "querying" || m_state == "installing" || m_state == "cancelling") return {};
-    if (m_currentInstanceId.isEmpty() || !currentInstance()) return "请先选择游戏实例。";
-    if (m_currentInstanceId.isEmpty()) return "请先选择游戏实例。";
-    if (m_modFiles.isEmpty()) return "请先选择要添加的模组文件（.jar）。";
-    if (m_state == "idle") return "选择模组文件后点击「查询前置库」。";
-    if (m_state == "error") return m_errorText;
+    if (m_currentInstanceId.isEmpty() || !currentInstance()) return i18n::text("mods.controller.error.no_instance");
+    if (m_currentInstanceId.isEmpty()) return i18n::text("mods.controller.error.no_instance");
+    if (m_modFiles.isEmpty()) return i18n::text("mods.controller.error.no_files");
+    if (m_state == "idle") return i18n::text("mods.controller.status.idle");
+    if (m_state == "error") return m_errorText.render();
     if (m_state == "preview") {
-        if (m_preview.hasBlocking()) return "存在待处理项：请先按说明处理，当前不会写入任何文件。";
-        if (!m_preview.installable()) return "当前预览没有可补齐的内容。";
+        if (m_preview.hasBlocking()) return i18n::text("mods.controller.error.pending_items");
+        if (!m_preview.installable()) return i18n::text("mods.controller.error.nothing_to_install");
         return {};
     }
     if (m_state == "ready") {
-        if (m_preview.hasBlocking()) return "存在待处理项：请先按说明处理，当前不会写入任何文件。";
-        return "所选模组与前置库已就绪，没有需要写入的文件。";
+        if (m_preview.hasBlocking()) return i18n::text("mods.controller.error.pending_items");
+        return i18n::text("mods.controller.error.ready_nothing_to_write");
     }
-    if (m_state == "done") return "本次补齐已完成；如需继续添加，请重新选择模组并查询。";
-    if (m_state == "cancelled") return "已取消；可点击「重试」重新执行。";
+    if (m_state == "done") return i18n::text("mods.controller.status.done");
+    if (m_state == "cancelled") return i18n::text("mods.controller.status.cancelled");
     return {};
 }
 
@@ -417,13 +436,13 @@ QVariantList ModsController::buildPreviewItems(const ModDependencyPreview &previ
         item.insert("version", entry.version);
         item.insert("source", entry.source);
         item.insert("constraints", entry.constraints);
-        item.insert("constraintsText", entry.constraints.join("；"));
+        item.insert("constraintsText", entry.constraints.join(i18n::text("mods.format.semicolon_separator")));
         item.insert("requiredBy", entry.requiredBy);
-        item.insert("requiredByText", entry.requiredBy.join("、"));
+        item.insert("requiredByText", entry.requiredBy.join(i18n::text("mods.format.list_separator")));
         item.insert("fileName", entry.fileName);
         item.insert("size", entry.size);
         item.insert("sizeText", entry.size >= 0 ? humanBytes(entry.size)
-                                                : (entry.installable ? "未知大小" : QString()));
+                                                : (entry.installable ? i18n::text("mods.size.unknown") : QString()));
         item.insert("note", entry.note);
         item.insert("blocking", entry.blocking);
         item.insert("installable", entry.installable);
@@ -440,12 +459,12 @@ QString ModsController::buildPreviewSummary(const ModDependencyPreview &preview)
     const int deps = preview.dependenciesToDownload();
     const qint64 bytes = preview.downloadBytes();
     QStringList parts;
-    parts << QString("待写入 %1 个所选模组").arg(modsToAdd);
-    parts << QString("需下载 %1 个前置库").arg(deps);
-    if (bytes > 0) parts << QString("预计下载 %1").arg(humanBytes(bytes));
+    parts << i18n::text("mods.controller.summary.mods_to_add").arg(modsToAdd);
+    parts << i18n::text("mods.controller.summary.dependencies_to_download").arg(deps);
+    if (bytes > 0) parts << i18n::text("mods.controller.summary.estimated_download").arg(humanBytes(bytes));
     if (preview.pendingVerificationCount() > 0)
-        parts << QString("%1 项待确认").arg(preview.pendingVerificationCount());
-    return parts.join(" · ");
+        parts << i18n::text("mods.controller.summary.pending_verification").arg(preview.pendingVerificationCount());
+    return parts.join(i18n::text("mods.format.inline_separator"));
 }
 
 QVariantMap ModsController::installResult() const
@@ -471,13 +490,13 @@ ModDependencySetup ModsController::workerSetup(const std::shared_ptr<DownloadCan
         const auto fetch = m_setup.fetch;
         setup.fetch = [fetch, token](const QUrl &url, QByteArray *body, QString *error) {
             if (token && token->isCancelled()) {
-                if (error) *error = "已取消";
+                if (error) *error = i18n::text("mods.controller.error.cancelled");
                 return false;
             }
             MetadataCancelScope scope(token);
             const bool ok = fetch(url, body, error);
             if (token && token->isCancelled()) {
-                if (error) *error = "已取消";
+                if (error) *error = i18n::text("mods.controller.error.cancelled");
                 return false;
             }
             return ok;
@@ -488,14 +507,14 @@ ModDependencySetup ModsController::workerSetup(const std::shared_ptr<DownloadCan
         setup.download = [download, token](const QUrl &url, const DownloadResume &resume,
                                            DownloadResponse *response, QString *error) {
             if (token && token->isCancelled()) {
-                if (error) *error = "已取消";
+                if (error) *error = i18n::text("mods.controller.error.cancelled");
                 return false;
             }
             DownloadResume scoped = resume;
             scoped.cancel = token;
             const bool ok = download(url, scoped, response, error);
             if (token && token->isCancelled()) {
-                if (error) *error = "已取消";
+                if (error) *error = i18n::text("mods.controller.error.cancelled");
                 return false;
             }
             return ok;
@@ -511,9 +530,9 @@ void ModsController::clearTask()
     m_taskId.clear();
 }
 
-void ModsController::setStatus(const QString &text)
+void ModsController::setStatus(const i18n::Message &text)
 {
-    if (m_statusText == text) return;
+    if (m_statusText.render() == text.render()) return;
     m_statusText = text;
     emit statusChanged();
 }
@@ -526,11 +545,11 @@ void ModsController::clearError()
     emit stateChanged();
 }
 
-void ModsController::setError(const QString &reason, const QString &suggestion,
-                              const QString &status)
+void ModsController::setError(const i18n::Message &reason, const i18n::Message &suggestion,
+                              const i18n::Message &status)
 {
     m_state = "error";
-    m_errorText = reason.isEmpty() ? QString("操作没有完成。") : reason;
+    m_errorText = reason.isEmpty() ? i18n::message("mods.controller.error.generic_failure") : reason;
     m_errorSuggestion = suggestion;
     if (!status.isEmpty()) setStatus(status);
     emit stateChanged();
@@ -556,22 +575,22 @@ void ModsController::query()
 {
     if (m_shuttingDown) return;
     if (busy()) {
-        setStatus("正在处理，请稍候。");
+        setStatus(i18n::message("mods.controller.status.busy"));
         return;
     }
     const GameInstance *chosen = currentInstance();
     if (m_currentInstanceId.isEmpty() || !chosen) {
         m_preview = ModDependencyPreview{};
         m_previewItems.clear();
-        setError("请先选择游戏实例。", "在「首页」或「实例」页创建或导入实例后再回来。",
-                 "无法查询前置库。");
+        setError(i18n::message("mods.controller.error.no_instance"), i18n::message("mods.controller.suggestion.create_instance"),
+                 i18n::message("mods.controller.error.query_failed_status"));
         return;
     }
     if (m_modFiles.isEmpty()) {
         m_preview = ModDependencyPreview{};
         m_previewItems.clear();
-        setError("请先选择要添加的模组文件。", "点击「选择模组文件」挑选要添加的 .jar。",
-                 "无法查询前置库。");
+        setError(i18n::message("mods.controller.error.no_files_selected"), i18n::message("mods.controller.suggestion.choose_files"),
+                 i18n::message("mods.controller.error.query_failed_status"));
         return;
     }
     const ModDependencyTarget target = buildTarget(*chosen);
@@ -579,10 +598,10 @@ void ModsController::query()
         m_preview = ModDependencyPreview{};
         m_previewItems.clear();
         setError(target.modsDirectory.isEmpty()
-                     ? "当前实例缺少 mods 目录信息，无法补齐前置库。"
-                     : "当前实例缺少游戏版本目录，无法确定加载器与游戏版本。",
-                 "请在「实例」页重新创建该实例或指派 Java 后重试。",
-                 "无法查询前置库。");
+                     ? i18n::message("mods.controller.error.instance_mods_dir_missing")
+                     : i18n::message("mods.controller.error.instance_version_dir_missing"),
+                 i18n::message("mods.controller.suggestion.recreate_instance"),
+                 i18n::message("mods.controller.error.query_failed_status"));
         return;
     }
     m_errorText.clear();
@@ -601,10 +620,10 @@ void ModsController::query()
     m_state = "querying";
     emit stateChanged();
     emit resultChanged();
-    setStatus("正在读取模组声明并查询 Modrinth 官方 Fabric API 版本…");
+    setStatus(i18n::message("mods.controller.progress.querying"));
     if (m_app) {
         QPointer<ModsController> guard(this);
-        m_taskId = m_app->registerCancelable("mods", "模组前置库", [guard] {
+        m_taskId = m_app->registerCancelableMessage("mods", i18n::message("mods.controller.task.label"), [guard] {
             if (guard) guard->cancel();
         });
     }
@@ -619,33 +638,33 @@ void ModsController::start()
 {
     if (m_shuttingDown) return;
     if (busy()) {
-        setStatus("正在处理，请稍候。");
+        setStatus(i18n::message("mods.controller.status.busy"));
         return;
     }
     if (m_state == "done") {
-        setStatus("本次补齐已完成；如需继续添加，请重新选择模组并查询前置库。");
+        setStatus(i18n::message("mods.controller.status.done_requery"));
         return;
     }
     if (m_state == "ready") {
-        setStatus("所选模组与前置库已就绪，没有需要写入的文件。");
+        setStatus(i18n::message("mods.controller.error.ready_nothing_to_write"));
         return;
     }
     if (m_state == "idle") {
-        setStatus("请先点击「查询前置库」查看将补齐的内容。");
+        setStatus(i18n::message("mods.controller.status.need_query_preview"));
         return;
     }
     if (!m_preview.ok) {
-        setStatus("请先重新查询前置库并确认预览后再补齐。");
+        setStatus(i18n::message("mods.controller.status.requery_preview"));
         return;
     }
     if (m_preview.hasBlocking()) {
-        setError("存在待处理项：请先按说明处理，当前不会写入任何文件。",
-                 "按预览说明处理冲突/不兼容项后重新查询。", "无法补齐到实例。");
+        setError(i18n::message("mods.controller.error.pending_items"),
+                 i18n::message("mods.controller.suggestion.resolve_pending"), i18n::message("mods.controller.error.install_failed_status"));
         return;
     }
     if (!previewInstallable()) {
-        setError("当前预览没有可补齐的内容。", "重新选择模组并查询前置库后再试。",
-                 "无法补齐到实例。");
+        setError(i18n::message("mods.controller.error.nothing_to_install"), i18n::message("mods.controller.suggestion.reselect_and_query"),
+                 i18n::message("mods.controller.error.install_failed_status"));
         return;
     }
     m_errorText.clear();
@@ -659,10 +678,10 @@ void ModsController::start()
     m_addedFiles.clear();
     emit stateChanged();
     emit resultChanged();
-    setStatus("正在核对来源、下载缺少的前置库并写入实例 mods 目录…");
+    setStatus(i18n::message("mods.controller.progress.installing"));
     if (m_app) {
         QPointer<ModsController> guard(this);
-        m_taskId = m_app->registerCancelable("mods", "模组前置库", [guard] {
+        m_taskId = m_app->registerCancelableMessage("mods", i18n::message("mods.controller.task.label"), [guard] {
             if (guard) guard->cancel();
         });
     }
@@ -681,7 +700,7 @@ void ModsController::cancel()
     if (m_cancelToken) m_cancelToken->cancel();
     m_state = "cancelling";
     emit stateChanged();
-    setStatus("正在取消…");
+    setStatus(i18n::message("mods.controller.progress.cancelling"));
 }
 
 void ModsController::retry()
@@ -711,7 +730,7 @@ void ModsController::previewFinished()
         m_previewNotes.clear();
         m_previewSummary.clear();
         m_previewText.clear();
-        setStatus("已取消查询前置库；实例与已选模组保持不变。");
+        setStatus(i18n::message("mods.controller.status.cancelled_query"));
         emit stateChanged();
         return;
     }
@@ -722,9 +741,9 @@ void ModsController::previewFinished()
     m_previewText = modDependencyPreviewText(result);
     if (!result.ok) {
         m_state = "error";
-        m_errorText = result.error.isEmpty() ? QString("查询前置库失败。") : result.error;
-        m_errorSuggestion = "可以点击「重试」重新查询；若提示下载源受限，请在设置中改用自动或仅官方源。";
-        setStatus("查询前置库失败。");
+        m_errorText = result.error.isEmpty() ? i18n::message("mods.controller.error.query_failed") : i18n::Message::raw(result.error);
+        m_errorSuggestion = i18n::message("mods.controller.suggestion.query_retry");
+        setStatus(i18n::message("mods.controller.error.query_failed"));
         emit stateChanged();
         return;
     }
@@ -732,14 +751,14 @@ void ModsController::previewFinished()
     m_errorSuggestion.clear();
     if (!result.hasBlocking() && !result.hasChanges()) {
         m_state = "ready";
-        setStatus("所选模组与前置库已就绪，没有需要写入的文件；实例保持不变。");
+        setStatus(i18n::message("mods.controller.status.ready_unchanged"));
     } else {
         // 存在待处理项时即使没有可下载项也停留在 preview：界面按清单展示冲突/受限项，
         // canInstall 为 false，installBlockedReason 说明原因。
         m_state = "preview";
         setStatus(result.hasBlocking()
-                      ? "预览完成，但存在待处理项：请先按说明处理，当前不会写入任何文件。"
-                      : "预览完成。确认后会按清单添加所选模组并补齐缺少的前置库。");
+                      ? i18n::message("mods.controller.status.preview_with_pending")
+                      : i18n::message("mods.controller.status.preview_ready"));
     }
     emit stateChanged();
 }
@@ -755,7 +774,7 @@ void ModsController::installFinished()
     if (cancelled) {
         m_state = "cancelled";
         m_installResult = result;
-        m_resultText = "已取消补齐；本次没有写入新文件（实例 mods 目录保持原样）。";
+        m_resultText = i18n::message("mods.controller.result.cancelled");
         m_errorText.clear();
         m_errorSuggestion.clear();
         setStatus(m_resultText);
@@ -770,20 +789,18 @@ void ModsController::installFinished()
         m_errorText.clear();
         m_errorSuggestion.clear();
         if (result.added == 0) {
-            m_resultText = "所选模组与前置库已就绪，没有需要写入的文件；实例保持不变。";
+            m_resultText = i18n::message("mods.controller.status.ready_unchanged");
         } else {
-            m_resultText = QString("已向实例 %1 写入 %2 个文件（下载前置库 %3 个）：%4")
-                               .arg(m_currentInstanceName)
-                               .arg(result.added)
-                               .arg(result.downloaded)
-                               .arg(result.addedFiles.join("、"));
+            m_resultText = i18n::message("mods.controller.result.installed",
+                              {m_currentInstanceName, result.added, result.downloaded,
+                               result.addedFiles.join(i18n::text("mods.format.list_separator"))});
         }
         setStatus(m_resultText);
     } else {
         m_state = "error";
-        m_errorText = result.error.isEmpty() ? QString("补齐到实例失败。") : result.error;
-        m_errorSuggestion = "可以点击「重试」再次补齐；若仍失败，请重新查询前置库或检查实例 mods 目录写入权限。";
-        setStatus("补齐到实例失败；本次新增的文件已回滚。");
+        m_errorText = result.error.isEmpty() ? i18n::message("mods.controller.error.install_failed") : i18n::Message::raw(result.error);
+        m_errorSuggestion = i18n::message("mods.controller.suggestion.install_retry");
+        setStatus(i18n::message("mods.controller.status.install_failed_rolled_back"));
     }
     emit stateChanged();
     emit resultChanged();

@@ -1,5 +1,6 @@
 #include "forgeinstall.h"
 
+#include "i18n.h"
 #include "install.h"
 #include "java.h"
 #include "loader.h"
@@ -47,12 +48,12 @@ QString timestampKey()
 bool writeFile(const QString &path, const QByteArray &body, QString *error)
 {
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
-        *error = QStringLiteral("无法建立目录 %1").arg(QFileInfo(path).absolutePath());
+        *error = i18n::text("forge.common.error.mkdir_failed").arg(QFileInfo(path).absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(body) != body.size() || !file.commit()) {
-        *error = QStringLiteral("无法写入 %1：%2").arg(path, file.errorString());
+        *error = i18n::text("forge.common.error.write_failed").arg(path, file.errorString());
         return false;
     }
     return true;
@@ -61,12 +62,12 @@ bool writeFile(const QString &path, const QByteArray &body, QString *error)
 bool copyFile(const QString &source, const QString &target, QString *error)
 {
     if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
-        *error = QStringLiteral("无法建立目录 %1").arg(QFileInfo(target).absolutePath());
+        *error = i18n::text("forge.common.error.mkdir_failed").arg(QFileInfo(target).absolutePath());
         return false;
     }
     QFile::remove(target);
     if (!QFile::copy(source, target)) {
-        *error = QStringLiteral("无法复制 %1 到 %2").arg(source, target);
+        *error = i18n::text("forge.install.error.copy_failed").arg(source, target);
         return false;
     }
     return true;
@@ -107,20 +108,20 @@ bool verifyForgeLayer(const QString &profilePath, const QString &expectedGameVer
     }
     if (profile) *profile = data;
     if (data.value(QStringLiteral("mainClass")).toString().trimmed().isEmpty())
-        addIssue(issues, QStringLiteral("版本描述缺少主类"));
+        addIssue(issues, i18n::text("forge.install.issue.missing_main_class"));
     const auto inherits = data.value(QStringLiteral("inheritsFrom")).toString();
     if (inherits.isEmpty())
-        addIssue(issues, QStringLiteral("Forge 版本描述没有继承原版游戏版本"));
+        addIssue(issues, i18n::text("forge.install.issue.forge_no_inherits"));
     else if (!expectedGameVersion.isEmpty() && inherits != expectedGameVersion)
-        addIssue(issues, QStringLiteral("Forge 版本描述继承 %1，与目标游戏版本 %2 不匹配")
+        addIssue(issues, i18n::text("forge.install.issue.inherits_mismatch")
                              .arg(inherits, expectedGameVersion));
     const auto arguments = data.value(QStringLiteral("arguments")).toObject();
     if (!arguments.value(QStringLiteral("game")).isArray()
         || !arguments.value(QStringLiteral("jvm")).isArray())
-        addIssue(issues, QStringLiteral("版本描述缺少游戏或 JVM 启动参数"));
+        addIssue(issues, i18n::text("forge.install.issue.missing_launch_arguments"));
     const auto libraries = data.value(QStringLiteral("libraries")).toArray();
     if (libraries.isEmpty())
-        addIssue(issues, QStringLiteral("版本描述没有依赖库"));
+        addIssue(issues, i18n::text("forge.install.issue.no_libraries"));
     for (const auto &entry : libraries) {
         const auto library = entry.toObject();
         if (!mcmeta::appliesToThisPlatform(library)) continue;
@@ -128,18 +129,18 @@ bool verifyForgeLayer(const QString &profilePath, const QString &expectedGameVer
                                   .value(QStringLiteral("artifact")).toObject();
         const auto path = artifact.value(QStringLiteral("path")).toString();
         if (path.isEmpty() || !mcmeta::safeRelative(path)) {
-            addIssue(issues, QStringLiteral("依赖库 %1 的路径无效")
+            addIssue(issues, i18n::text("forge.install.issue.invalid_library_path")
                                  .arg(library.value(QStringLiteral("name")).toString()));
             continue;
         }
         const auto full = QDir(librariesRoot).filePath(path);
         if (!QFileInfo(full).isFile()) {
-            addIssue(issues, QStringLiteral("缺少依赖库 %1").arg(path));
+            addIssue(issues, i18n::text("forge.install.issue.missing_library").arg(path));
             continue;
         }
         if (!fileMatches(full, artifact.value(QStringLiteral("sha1")).toString(),
                          artifact.value(QStringLiteral("size")).toInteger(-1)))
-            addIssue(issues, QStringLiteral("依赖库内容校验未通过 %1").arg(path));
+            addIssue(issues, i18n::text("forge.install.issue.library_hash_mismatch").arg(path));
     }
     return issues->isEmpty();
 }
@@ -162,7 +163,7 @@ bool promoteStagedVersion(const QString &staging, const QString &gameRoot,
     const auto markerDir = root.filePath(QStringLiteral(".launcher/")
                                          + loaderKindKey(kind));
     if (!QDir().mkpath(markerDir)) {
-        *error = QStringLiteral("无法建立安装标记目录 %1").arg(markerDir);
+        *error = i18n::text("forge.install.error.marker_dir_failed").arg(markerDir);
         return false;
     }
     const auto marker = QDir(markerDir).filePath(profileId + QStringLiteral(".promoting"));
@@ -189,7 +190,7 @@ bool promoteStagedVersion(const QString &staging, const QString &gameRoot,
             it.next();
             const auto relative = QDir(stagedLibraries).relativeFilePath(it.filePath());
             if (relative.isEmpty() || !mcmeta::safeRelative(relative)) {
-                *error = QStringLiteral("安装器写出的依赖库路径无效：%1").arg(relative);
+                *error = i18n::text("forge.install.error.invalid_staged_library_path").arg(relative);
                 return false;
             }
             if (seen.contains(relative)) continue;
@@ -197,21 +198,21 @@ bool promoteStagedVersion(const QString &staging, const QString &gameRoot,
             const auto source = QDir(stagedLibraries).filePath(relative);
             QByteArray expected;
             if (!sha1OfFile(source, &expected)) {
-                *error = QStringLiteral("无法读取暂存依赖库 %1").arg(relative);
+                *error = i18n::text("forge.install.error.staged_library_unreadable").arg(relative);
                 return false;
             }
             const auto target = QDir(targetLibraries).filePath(relative);
             bool reuse = false;
             if (QFileInfo::exists(target) || QFileInfo(target).isSymLink()) {
                 if (!QFileInfo(target).isFile()) {
-                    *error = QStringLiteral("共享依赖库路径已存在且不是普通文件，未覆盖：%1")
+                    *error = i18n::text("forge.install.error.shared_library_not_regular")
                                  .arg(relative);
                     return false;
                 }
                 QByteArray actual;
                 if (!sha1OfFile(target, &actual)
                     || actual.compare(expected, Qt::CaseInsensitive) != 0) {
-                    *error = QStringLiteral("共享依赖库已存在且内容不同，未覆盖：%1").arg(relative);
+                    *error = i18n::text("forge.install.error.shared_library_conflict").arg(relative);
                     return false;
                 }
                 reuse = true;
@@ -230,14 +231,14 @@ bool promoteStagedVersion(const QString &staging, const QString &gameRoot,
         backup = QDir(markerDir).filePath(profileId + QStringLiteral(".old-") + timestampKey());
         if (!QDir().rename(targetVersion, backup)) {
             QFile::remove(marker);
-            *error = QStringLiteral("无法替换已有的版本目录 %1").arg(targetVersion);
+            *error = i18n::text("forge.install.error.replace_version_dir_failed").arg(targetVersion);
             return false;
         }
     }
     if (!QDir().rename(stagedVersion, targetVersion)) {
         if (!backup.isEmpty()) QDir().rename(backup, targetVersion);
         QFile::remove(marker);
-        *error = QStringLiteral("无法发布版本目录 %1").arg(targetVersion);
+        *error = i18n::text("forge.install.error.publish_version_dir_failed").arg(targetVersion);
         return false;
     }
 
@@ -249,7 +250,7 @@ bool promoteStagedVersion(const QString &staging, const QString &gameRoot,
         if (library.reuse) {
             // 预检后内容又被改动时同样不能覆盖未知库；保持旧库并安全失败。
             if (!fileMatches(target, QString::fromLatin1(library.sha1), library.size)) {
-                moveError = QStringLiteral("共享依赖库已存在且内容不同，未覆盖：%1")
+                moveError = i18n::text("forge.install.error.shared_library_conflict")
                                 .arg(library.relative);
                 break;
             }
@@ -258,12 +259,12 @@ bool promoteStagedVersion(const QString &staging, const QString &gameRoot,
         }
         if (!QDir().mkpath(QFileInfo(target).absolutePath())
             || !QFile::rename(source, target)) {
-            moveError = QStringLiteral("无法发布依赖库 %1").arg(library.relative);
+            moveError = i18n::text("forge.install.error.publish_library_failed").arg(library.relative);
             break;
         }
         published << library.relative;
         if (!fileMatches(target, QString::fromLatin1(library.sha1), library.size)) {
-            moveError = QStringLiteral("已发布依赖库校验未通过 %1").arg(library.relative);
+            moveError = i18n::text("forge.install.error.published_library_hash_mismatch").arg(library.relative);
             break;
         }
     }
@@ -313,7 +314,7 @@ ForgeInstallerRunner forgeProcessRunner()
                              + extraArguments);
         process.setWorkingDirectory(stagingDirectory);
         process.setProcessChannelMode(QProcess::MergedChannels);
-        if (phase) phase(QStringLiteral("正在运行官方 Forge 安装器…"));
+        if (phase) phase(i18n::text("forge.install.status.running_installer"));
         process.start();
         if (!process.waitForStarted(15000)) {
             run.started = false;
@@ -331,7 +332,7 @@ ForgeInstallerRunner forgeProcessRunner()
                 output += process.readAllStandardOutput();
                 run.exitCode = -1;
                 run.output = output.right(kOutputTailBytes);
-                run.error = QStringLiteral("安装器运行超过 %1 分钟，已停止")
+                run.error = i18n::text("forge.install.error.installer_timeout")
                                 .arg(kInstallerTimeoutMs / 60000);
                 return run;
             }
@@ -345,7 +346,7 @@ ForgeInstallerRunner forgeProcessRunner()
                                       .trimmed();
                 if (!line.isEmpty() && line != lastLine && line.size() < 200) {
                     lastLine = line;
-                    phase(QStringLiteral("官方安装器：%1").arg(line));
+                    phase(i18n::text("forge.install.status.installer_line").arg(line));
                 }
             }
         }
@@ -369,25 +370,25 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
     if (error) error->clear();
 
     if (build.kind != LoaderKind::Forge && build.kind != LoaderKind::NeoForge)
-        return fail(QStringLiteral("不是 Forge 或 NeoForge 的安装器构建，无法安装"));
+        return fail(i18n::text("forge.install.error.not_forge_or_neoforge_build"));
     const auto family = loaderKindName(build.kind);
-    if (!build.isValid()) return fail(QStringLiteral("%1 构建信息不完整，无法安装").arg(family));
+    if (!build.isValid()) return fail(i18n::text("forge.install.error.build_incomplete").arg(family));
     if (!build.modernInstaller)
-        return fail(QStringLiteral("%1 %2 使用旧版安装流程（1.12.2 及更早），当前版本尚未验证")
+        return fail(i18n::text("forge.install.error.legacy_installer_unverified")
                         .arg(family, build.mavenVersion));
     if (!forgeInstallerUrlTrusted(build.installerUrl, build.kind, build.gameVersion))
-        return fail(QStringLiteral("只接受 %1 官方 Maven 提供的安装器，已拒绝：%2")
+        return fail(i18n::text("forge.install.error.untrusted_installer_url")
                         .arg(family, build.installerUrl.toString()));
     QString sha1Error;
     const auto declaredSha1 = parseForgeInstallerSha1(build.installerSha1.toLatin1(), &sha1Error);
     if (declaredSha1.isEmpty() && build.kind == LoaderKind::Forge)
-        return fail(QStringLiteral("官方 %1 安装器缺少可用的 SHA1 校验值：%2")
+        return fail(i18n::text("forge.install.error.missing_sha1")
                         .arg(family, sha1Error));
     if (declaredSha1.isEmpty() && !build.installerSha1.trimmed().isEmpty())
-        return fail(QStringLiteral("%1 安装器提供了格式无效的 SHA1 校验值：%2")
+        return fail(i18n::text("forge.install.error.invalid_sha1")
                         .arg(family, sha1Error));
-    if (setup.gameRoot.isEmpty()) return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
-    if (!setup.download) return fail(QStringLiteral("未配置下载实现"));
+    if (setup.gameRoot.isEmpty()) return fail(i18n::text("forge.common.error.game_root_missing"));
+    if (!setup.download) return fail(i18n::text("forge.common.no_download"));
 
     const QDir root(setup.gameRoot);
     const auto vanillaJson = root.filePath(QStringLiteral("versions/") + build.gameVersion
@@ -397,18 +398,18 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
                                           + QLatin1Char('/') + build.gameVersion
                                           + QStringLiteral(".jar"));
     if (!QFileInfo(vanillaJson).isFile())
-        return fail(QStringLiteral("安装 %1 前需要先准备好原版 %2：缺少版本描述 %3")
+        return fail(i18n::text("forge.install.error.vanilla_profile_missing")
                         .arg(family, build.gameVersion, vanillaJson));
     if (!QFileInfo(vanillaJar).isFile())
-        return fail(QStringLiteral("安装 %1 前需要先准备好原版 %2：缺少客户端文件 %3")
+        return fail(i18n::text("forge.install.error.vanilla_client_missing")
                         .arg(family, build.gameVersion, vanillaJar));
     {
         QJsonObject vanilla;
         QString vanillaError;
         if (!mcmeta::readObject(vanillaJson, &vanilla, &vanillaError))
-            return fail(QStringLiteral("原版版本描述不可用：%1").arg(vanillaError));
+            return fail(i18n::text("forge.install.error.vanilla_profile_unusable").arg(vanillaError));
         if (vanilla.value(QStringLiteral("id")).toString() != build.gameVersion)
-            return fail(QStringLiteral("原版版本描述与目标游戏版本不一致：%1")
+            return fail(i18n::text("forge.install.error.vanilla_version_mismatch")
                             .arg(vanillaJson));
     }
 
@@ -417,7 +418,7 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
         QString javaError;
         const auto runtime = inspectJava(setup.javaExecutable, &javaError);
         if (!runtime.isValid())
-            return fail(QStringLiteral("找不到可用的 Java 运行时 %1：%2")
+            return fail(i18n::text("forge.install.error.java_runtime_unavailable")
                             .arg(setup.javaExecutable, javaError));
         javaMajor = runtime.major;
     }
@@ -426,7 +427,7 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
         runtime.major = javaMajor;
         runtime.executable = setup.javaExecutable;
         if (!javaSatisfies(runtime, build.requiredJavaMajor))
-            return fail(QStringLiteral("%1 %2 需要 Java %3，当前为 Java %4")
+            return fail(i18n::text("forge.install.error.java_version_unsatisfied")
                             .arg(family, build.mavenVersion)
                             .arg(build.requiredJavaMajor)
                             .arg(javaMajor));
@@ -437,7 +438,7 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
         : setup.stagingRoot;
     result->stagingDirectory = staging;
     if (QFileInfo(staging).exists() && !QDir(staging).removeRecursively())
-        return fail(QStringLiteral("无法清理上次安装留下的暂存目录 %1").arg(staging));
+        return fail(i18n::text("forge.install.error.staging_cleanup_failed").arg(staging));
     QString writeError;
     const auto stagedVanilla = QDir(staging).filePath(QStringLiteral("versions/")
                                                      + build.gameVersion);
@@ -457,7 +458,7 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
         ? root.filePath(QStringLiteral(".launcher/cache"))
         : setup.cacheDirectory;
     if (!QDir().mkpath(cacheDirectory))
-        return fail(QStringLiteral("无法建立安装器缓存目录 %1").arg(cacheDirectory));
+        return fail(i18n::text("forge.install.error.cache_dir_failed").arg(cacheDirectory));
     DownloadItem installer;
     const auto artifact = build.kind == LoaderKind::NeoForge
         ? neoforgeArtifact(build.gameVersion)
@@ -466,8 +467,8 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
         + QStringLiteral("-installer.jar");
     installer.url = build.installerUrl;
     installer.sha1 = declaredSha1;
-    installer.category = QStringLiteral("%1 安装器").arg(family);
-    installer.label = QStringLiteral("%1 %2 官方安装器").arg(family, build.mavenVersion);
+    installer.category = i18n::source("forge.category.installer").arg(family);
+    installer.label = i18n::text("forge.install.download.label_official_installer").arg(family, build.mavenVersion);
     DownloadOptions options = setup.downloadOptions;
     options.allowSourceSwitch = setup.source.allowsSourceSwitch();
     const auto downloads = downloadFiles({installer}, cacheDirectory, setup.download,
@@ -486,16 +487,15 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
             QStringList paused;
             for (const auto &file : downloads.files) {
                 if (file.paused)
-                    paused << QStringLiteral("%1（%2）").arg(file.label, file.relativePath);
+                    paused << i18n::text("forge.common.parenthesized").arg(file.label, file.relativePath);
             }
-            return fail(QStringLiteral("%1 安装器因锁定来源缺项暂停：%2。可重试、选择经 SHA1 校验的"
-                                       "本地补件，或仅为该安装器临时改用另一来源；其他文件仍遵守%3锁定")
-                            .arg(family, paused.join(QStringLiteral("，")), setup.source.name()));
+            return fail(i18n::text("forge.install.error.installer_paused")
+                            .arg(family, paused.join(i18n::text("forge.common.comma_separator")), setup.source.name()));
         }
-        return fail(QStringLiteral("无法取得官方 %1 安装器：%2")
+        return fail(i18n::text("forge.install.error.installer_download_failed")
                         .arg(family,
                              downloads.error.isEmpty()
-                                 ? downloads.failures.join(QStringLiteral("；"))
+                                 ? downloads.failures.join(i18n::text("forge.common.semicolon_separator"))
                                  : downloads.error));
     }
     const auto installerPath = QDir(cacheDirectory).filePath(installer.relativePath);
@@ -503,7 +503,7 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
     result->installerSha1 = declaredSha1;
     if (!declaredSha1.isEmpty()) {
         if (!fileMatches(installerPath, declaredSha1, -1))
-            return fail(QStringLiteral("官方 %1 安装器校验未通过，已拒绝运行").arg(family));
+            return fail(i18n::text("forge.install.error.installer_hash_mismatch").arg(family));
     } else {
         // NeoForge 官方 .sha1 不可得（BMCLAPI 未同步校验值）：用官方 .asc 与内置
         // NeoForged 公钥核对安装器本身；不通过就停止，不运行来源不明的安装器。
@@ -527,23 +527,21 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
     result->installerExitCode = executed.exitCode;
     result->installerOutput = executed.output.trimmed();
     if (!executed.started) {
-        return fail(QStringLiteral("无法启动 %1 安装器：%2")
+        return fail(i18n::text("forge.install.error.installer_start_failed")
                         .arg(family,
-                             executed.error.isEmpty() ? QStringLiteral("进程未创建")
+                             executed.error.isEmpty() ? i18n::text("forge.install.error.process_not_created")
                                                       : executed.error));
     }
     if (executed.exitCode != 0) {
         auto detail = tailText(executed.output, kErrorTailBytes);
         if (executed.output.contains("invalid outputs")
             && executed.output.contains("Expected:")) {
-            detail += QStringLiteral(
-                "\n已知原因：官方安装器在缺少经典 zlib 的 Java 运行时上会算出不同的 jar 校验值"
-                "（zlib-ng 系统常见）。请改用自带经典 zlib 的 Java 运行时后重试。");
+            detail += i18n::text("forge.install.error.classic_zlib_hint");
         }
-        return fail(QStringLiteral("%1 安装器失败（退出码 %2）：%3")
+        return fail(i18n::text("forge.install.error.installer_failed")
                         .arg(family)
                         .arg(executed.exitCode)
-                        .arg(detail.isEmpty() ? QStringLiteral("没有输出") : detail));
+                        .arg(detail.isEmpty() ? i18n::text("forge.common.no_output") : detail));
     }
 
     // 核对安装器的产物：只看暂存目录，发布之前任何缺项都不能算安装完成。
@@ -553,10 +551,10 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
     for (const auto &name : entries) {
         if (name == build.gameVersion) continue;
         if (profileId.isEmpty()) profileId = name;
-        else return fail(QStringLiteral("安装器写出了多个版本目录，无法确定要发布哪一个"));
+        else return fail(i18n::text("forge.install.error.multiple_version_dirs"));
     }
     if (profileId.isEmpty() || !safeProfileId(profileId))
-        return fail(QStringLiteral("安装器没有写出 %1 版本目录").arg(family));
+        return fail(i18n::text("forge.install.error.no_version_dir").arg(family));
     result->profileId = profileId;
     result->versionDirectory = root.filePath(QStringLiteral("versions/") + profileId);
 
@@ -569,11 +567,12 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
                           QDir(staging).filePath(QStringLiteral("libraries")), &stagedJson,
                           &issues)) {
         result->issues = issues;
-        return fail(QStringLiteral("安装器写出的内容不完整：%1").arg(issues.join(QStringLiteral("；"))));
+        return fail(i18n::text("forge.install.error.incomplete_output")
+                        .arg(issues.join(i18n::text("forge.common.semicolon_separator"))));
     }
     if (stagedJson.value(QStringLiteral("id")).toString() != profileId) {
-        result->issues << QStringLiteral("版本描述里的标识与版本目录名不一致");
-        return fail(QStringLiteral("安装器写出的版本描述标识不一致，无法确认安装结果"));
+        result->issues << i18n::text("forge.install.issue.profile_id_mismatch");
+        return fail(i18n::text("forge.install.error.profile_id_mismatch"));
     }
     if (!promoteStagedVersion(staging, setup.gameRoot, profileId, build.kind, &writeError)) {
         result->issues << writeError;
@@ -585,14 +584,14 @@ bool installForgeBuild(const ForgeBuild &build, const ForgeInstallSetup &setup,
     const auto markerDir = root.filePath(QStringLiteral(".launcher/") + loaderKindKey(build.kind));
     if (QDir(markerDir).isEmpty()) QDir().rmdir(markerDir);
 
-    result->notes << QStringLiteral("%1 %2 已安装：版本目录 %3")
+    result->notes << i18n::text("forge.install.note.installed")
                          .arg(family, build.mavenVersion, profileId);
-    result->notes << QStringLiteral("官方安装器来自 %1，运行参数 --installClient <暂存目录>%2")
+    result->notes << i18n::text("forge.install.note.installer_invocation")
                          .arg(build.installerUrl.toString(),
                               extraArguments.isEmpty()
                                   ? QString()
                                   : QLatin1Char(' ') + extraArguments.join(QLatin1Char(' ')));
-    result->notes << QStringLiteral("只在启动器管理的游戏目录内写入版本与依赖库，未改动其他游戏实例");
+    result->notes << i18n::text("forge.install.note.isolated_write");
     result->ok = true;
     if (error) error->clear();
     return true;
@@ -608,23 +607,23 @@ bool forgeProfileReady(const QString &gameRoot, const QString &profileId, QStrin
         return false;
     };
     const auto family = loaderKindName(kind);
-    if (gameRoot.isEmpty()) return bad(QStringLiteral("没有指定游戏目录"));
+    if (gameRoot.isEmpty()) return bad(i18n::text("forge.install.error.game_root_missing"));
     if (!safeProfileId(profileId))
-        return bad(QStringLiteral("%1 版本标识无效：%2").arg(family, profileId));
+        return bad(i18n::text("forge.install.error.invalid_profile_id").arg(family, profileId));
     const QDir root(gameRoot);
     const auto marker = root.filePath(QStringLiteral(".launcher/") + loaderKindKey(kind)
                                       + QLatin1Char('/') + profileId
                                       + QStringLiteral(".promoting"));
     if (QFileInfo::exists(marker)) {
-        if (issues) issues->append(QStringLiteral("上次 %1 安装没有完成（发布中断），请重新安装")
+        if (issues) issues->append(i18n::text("forge.install.issue.previous_install_interrupted")
                                        .arg(family));
-        return bad(QStringLiteral("上次 %1 安装没有完成").arg(family));
+        return bad(i18n::text("forge.install.error.previous_install_incomplete").arg(family));
     }
     const auto profilePath = root.filePath(QStringLiteral("versions/") + profileId + QLatin1Char('/')
                                            + profileId + QStringLiteral(".json"));
     if (!QFileInfo(profilePath).isFile()) {
-        if (issues) issues->append(QStringLiteral("缺少 %1 版本描述 %2").arg(family, profilePath));
-        return bad(QStringLiteral("缺少 %1 版本描述").arg(family));
+        if (issues) issues->append(i18n::text("forge.install.issue.missing_profile").arg(family, profilePath));
+        return bad(i18n::text("forge.install.error.missing_profile").arg(family));
     }
     QJsonObject profile;
     QStringList found;
@@ -634,14 +633,14 @@ bool forgeProfileReady(const QString &gameRoot, const QString &profileId, QStrin
         if (issues) issues->append(issue);
     const auto inherits = profile.value(QStringLiteral("inheritsFrom")).toString();
     if (inherits.isEmpty()) {
-        if (issues) issues->append(QStringLiteral("%1 版本描述没有继承原版游戏版本").arg(family));
+        if (issues) issues->append(i18n::text("forge.install.issue.no_inherits").arg(family));
     } else if (!safeProfileId(inherits)) {
-        if (issues) issues->append(QStringLiteral("继承的游戏版本标识无效：%1").arg(inherits));
+        if (issues) issues->append(i18n::text("forge.install.issue.invalid_inherits").arg(inherits));
     } else {
         const auto parent = root.filePath(QStringLiteral("versions/") + inherits + QLatin1Char('/')
                                           + inherits + QStringLiteral(".json"));
         if (!QFileInfo(parent).isFile())
-            if (issues) issues->append(QStringLiteral("缺少继承的原版版本描述 %1").arg(inherits));
+            if (issues) issues->append(i18n::text("forge.install.issue.missing_parent_profile").arg(inherits));
     }
     if (issues && !issues->isEmpty()) return bad(issues->first());
     return true;
@@ -656,25 +655,21 @@ void appendForgePlan(InstallPlan *plan, const ForgeBuild &build)
     if (!plan) return;
     const auto family = loaderKindName(build.kind);
     InstallCategory installer;
-    installer.name = QStringLiteral("%1 安装器").arg(family);
+    installer.name = i18n::source("forge.category.installer").arg(family);
     installer.count = 1;
     installer.bytes = -1;
     plan->categories.append(installer);
     if (build.requiredJavaMajor > 0)
-        plan->notes << QStringLiteral("%1 %2 需要 Java %3；安装器声明的依赖库由启动器按所选来源"
-                                      "预置并校验，大小在取得安装器后确定")
+        plan->notes << i18n::text("forge.install.plan.note_java_required")
                            .arg(family, build.mavenVersion)
                            .arg(build.requiredJavaMajor);
     else
-        plan->notes << QStringLiteral("%1 %2 的 Java 要求未声明，需以版本描述为准")
+        plan->notes << i18n::text("forge.install.plan.note_java_undeclared")
                            .arg(family, build.mavenVersion);
     if (build.kind == LoaderKind::NeoForge)
-        plan->notes << QStringLiteral("NeoForge 安装器来自官方 Maven，官方 SHA1 不可得时用"
-                                      "NeoForged 官方 PGP 签名核对；依赖库由启动器预置后以 "
-                                      "--offline 运行安装器，不绕过校验");
+        plan->notes << i18n::text("forge.install.plan.note_neoforge");
     else
-        plan->notes << QStringLiteral("官方安装器由官方 Maven 提供并通过 SHA1 校验后运行；"
-                                      "安装器自行下载的依赖不计入预计下载量");
+        plan->notes << i18n::text("forge.install.plan.note_forge");
 }
 
 LoaderBuild toLoaderBuild(const ForgeBuild &build, const QString &gameRoot)
@@ -713,7 +708,7 @@ LoaderCatalog forgeLoaderCatalog(const QString &gameVersion, const CatalogFetch 
     catalog.fromCache = forge.fromCache;
     catalog.notes = forge.notes;
     if (!forge.recommendedBuild.isEmpty())
-        catalog.notes << QStringLiteral("官方推荐构建：%1").arg(forge.recommendedBuild);
+        catalog.notes << i18n::text("forge.install.note.recommended_build").arg(forge.recommendedBuild);
     for (const auto &build : forge.builds) {
         LoaderCatalogEntry entry;
         entry.build = build.build;
@@ -722,7 +717,7 @@ LoaderCatalog forgeLoaderCatalog(const QString &gameVersion, const CatalogFetch 
         entry.requiredJavaMajor = build.requiredJavaMajor;
         catalog.entries.append(entry);
     }
-    if (catalog.entries.isEmpty()) catalog.error = QStringLiteral("没有可用的 Forge 构建");
+    if (catalog.entries.isEmpty()) catalog.error = i18n::text("forge.install.error.no_forge_builds");
     return catalog;
 }
 
@@ -740,11 +735,11 @@ bool resolveForgeLoaderBuild(const LoaderSelection &selection, const CatalogVers
         if (error) *error = message;
         return false;
     };
-    if (selection.kind != LoaderKind::Forge) return fail(QStringLiteral("不是 Forge 加载器选择"));
+    if (selection.kind != LoaderKind::Forge) return fail(i18n::text("forge.install.error.not_forge_selection"));
     if (baseVersion.id.isEmpty() || !mcmeta::safeRelative(baseVersion.id))
-        return fail(QStringLiteral("游戏版本标识不能安全地用作路径：%1").arg(baseVersion.id));
-    if (gameRoot.isEmpty()) return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+        return fail(i18n::text("forge.install.error.unsafe_game_version_path").arg(baseVersion.id));
+    if (gameRoot.isEmpty()) return fail(i18n::text("forge.common.error.game_root_missing"));
+    if (!fetch) return fail(i18n::text("forge.common.no_fetch"));
 
     ForgeCatalog forge;
     QString errorText;
@@ -760,8 +755,8 @@ bool resolveForgeLoaderBuild(const LoaderSelection &selection, const CatalogVers
     if (!chosen) {
         QStringList available;
         for (const auto &entry : forge.builds) available << entry.build;
-        return fail(QStringLiteral("游戏版本 %1 没有 Forge 构建 %2；可用：%3")
-                        .arg(baseVersion.id, wanted, available.join(QStringLiteral("、"))));
+        return fail(i18n::text("forge.install.error.forge_build_unavailable")
+                        .arg(baseVersion.id, wanted, available.join(i18n::text("forge.common.list_separator"))));
     }
     QString sha1;
     if (!fetchForgeInstallerSha1(chosen->installerUrl, fetch, &sha1, &errorText))
@@ -771,11 +766,11 @@ bool resolveForgeLoaderBuild(const LoaderSelection &selection, const CatalogVers
     resolved.installerSha1 = sha1;
     if (plan && plan->javaMajor > 0) {
         resolved.requiredJavaMajor = plan->javaMajor;
-        resolved.notes << QStringLiteral("Java 要求取自原版 %1 的版本描述：Java %2")
+        resolved.notes << i18n::text("forge.install.note.java_required_from_vanilla")
                               .arg(baseVersion.id)
                               .arg(plan->javaMajor);
     } else if (resolved.requiredJavaMajor > 0) {
-        resolved.notes << QStringLiteral("Forge %1 需要 Java %2")
+        resolved.notes << i18n::text("forge.install.note.forge_requires_java")
                               .arg(chosen->mavenVersion)
                               .arg(resolved.requiredJavaMajor);
     }
@@ -811,7 +806,7 @@ LoaderCatalog neoforgeLoaderCatalog(const QString &gameVersion, const CatalogFet
         entry.requiredJavaMajor = build.requiredJavaMajor;
         catalog.entries.append(entry);
     }
-    if (catalog.entries.isEmpty()) catalog.error = QStringLiteral("没有可用的 NeoForge 构建");
+    if (catalog.entries.isEmpty()) catalog.error = i18n::text("forge.install.error.no_neoforge_builds");
     return catalog;
 }
 
@@ -831,11 +826,11 @@ bool resolveNeoForgeLoaderBuild(const LoaderSelection &selection,
         return false;
     };
     if (selection.kind != LoaderKind::NeoForge)
-        return fail(QStringLiteral("不是 NeoForge 加载器选择"));
+        return fail(i18n::text("forge.install.error.not_neoforge_selection"));
     if (baseVersion.id.isEmpty() || !mcmeta::safeRelative(baseVersion.id))
-        return fail(QStringLiteral("游戏版本标识不能安全地用作路径：%1").arg(baseVersion.id));
-    if (gameRoot.isEmpty()) return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
-    if (!fetch) return fail(QStringLiteral("未配置取数实现"));
+        return fail(i18n::text("forge.install.error.unsafe_game_version_path").arg(baseVersion.id));
+    if (gameRoot.isEmpty()) return fail(i18n::text("forge.common.error.game_root_missing"));
+    if (!fetch) return fail(i18n::text("forge.common.no_fetch"));
 
     ForgeCatalog forge;
     QString errorText;
@@ -862,8 +857,8 @@ bool resolveNeoForgeLoaderBuild(const LoaderSelection &selection,
     if (!chosen) {
         QStringList available;
         for (const auto &entry : forge.builds) available << entry.build;
-        return fail(QStringLiteral("游戏版本 %1 没有 NeoForge 构建 %2；可用：%3")
-                        .arg(baseVersion.id, wanted, available.join(QStringLiteral("、"))));
+        return fail(i18n::text("forge.install.error.neoforge_build_unavailable")
+                        .arg(baseVersion.id, wanted, available.join(i18n::text("forge.common.list_separator"))));
     }
 
     // 官方校验值优先；BMCLAPI 没有同步 NeoForge 的 .sha1，取不到时核对官方 .asc 签名，
@@ -876,7 +871,7 @@ bool resolveNeoForgeLoaderBuild(const LoaderSelection &selection,
         QString signatureError;
         if (!fetchNeoForgeInstallerSignature(chosen->installerUrl, fetch, &armored,
                                              &signatureError))
-            return fail(QStringLiteral("无法核对 NeoForge 安装器来源：%1；%2")
+            return fail(i18n::text("forge.install.error.neoforge_source_verification_failed")
                             .arg(sha1Error, signatureError));
         signatureAvailable = true;
         sha1.clear();
@@ -886,22 +881,21 @@ bool resolveNeoForgeLoaderBuild(const LoaderSelection &selection,
     resolved.installerSha1 = sha1;
     resolved.kind = LoaderKind::NeoForge;
     if (signatureAvailable)
-        resolved.notes << QStringLiteral("NeoForge 官方 SHA1 暂不可用（%1）；安装时用 NeoForged "
-                                         "官方 PGP 签名核对安装器")
+        resolved.notes << i18n::text("forge.install.note.neoforge_sha1_unavailable")
                               .arg(sha1Error);
     else
-        resolved.notes << QStringLiteral("NeoForge 安装器 SHA1 已从官方 Maven 取得：%1").arg(sha1);
+        resolved.notes << i18n::text("forge.install.note.neoforge_sha1_obtained").arg(sha1);
     if (plan && plan->javaMajor > 0) {
         resolved.requiredJavaMajor = plan->javaMajor;
-        resolved.notes << QStringLiteral("Java 要求取自原版 %1 的版本描述：Java %2")
+        resolved.notes << i18n::text("forge.install.note.java_required_from_vanilla")
                               .arg(baseVersion.id)
                               .arg(plan->javaMajor);
     } else if (resolved.requiredJavaMajor > 0) {
-        resolved.notes << QStringLiteral("NeoForge %1 需要 Java %2")
+        resolved.notes << i18n::text("forge.install.note.neoforge_requires_java")
                               .arg(chosen->mavenVersion)
                               .arg(resolved.requiredJavaMajor);
     } else {
-        resolved.notes << QStringLiteral("NeoForge %1 的 Java 要求以 Minecraft %2 的版本描述为准")
+        resolved.notes << i18n::text("forge.install.note.neoforge_java_from_vanilla")
                               .arg(chosen->mavenVersion, baseVersion.id);
     }
     if (build) *build = resolved;
@@ -924,15 +918,15 @@ bool installForgeLoaderBuild(const LoaderBuild &build, const LoaderInstallContex
         return false;
     };
     if (build.kind != LoaderKind::Forge && build.kind != LoaderKind::NeoForge)
-        return fail(QStringLiteral("不是 Forge 或 NeoForge 的安装器构建"));
+        return fail(i18n::text("forge.install.error.not_forge_or_neoforge_build_short"));
     const auto family = loaderKindName(build.kind);
     if (context.gameRoot.isEmpty())
-        return fail(QStringLiteral("没有指定启动器管理的游戏目录"));
-    if (!context.download) return fail(QStringLiteral("未配置下载实现"));
+        return fail(i18n::text("forge.common.error.game_root_missing"));
+    if (!context.download) return fail(i18n::text("forge.common.no_download"));
     // 构建种类必须与该家族的官方 Maven 安装器地址一致；在“已安装可复用”捷径之前
     // 核对，避免种类与地址不匹配的构建借已有版本目录绕过检查（23 的防伪回归）。
     if (!forgeInstallerUrlTrusted(build.installerUrl, build.kind, build.gameVersion))
-        return fail(QStringLiteral("只接受 %1 官方 Maven 提供的安装器，已拒绝：%2")
+        return fail(i18n::text("forge.install.error.untrusted_installer_url")
                         .arg(family, build.installerUrl.toString()));
 
     // 已经安装且核对通过的 Forge 版本无需重复运行官方安装器：重试/组合安装时复用
@@ -945,8 +939,7 @@ bool installForgeLoaderBuild(const LoaderBuild &build, const LoaderInstallContex
             result->ok = true;
             result->versionDirectory = build.versionDirectory;
             result->files = 0;
-            result->notes << QStringLiteral(
-                "Forge %1 已安装且通过核对，复用现有版本目录与依赖库，未重复运行官方安装器")
+            result->notes << i18n::text("forge.install.note.reused_installed")
                                  .arg(build.fullId);
             if (error) error->clear();
             return true;
@@ -964,7 +957,7 @@ bool installForgeLoaderBuild(const LoaderBuild &build, const LoaderInstallContex
         forge.mavenVersion = neoforgeMavenVersion(build.gameVersion, build.build, &normalizeError);
         if (forge.mavenVersion.isEmpty())
             return fail(normalizeError.isEmpty()
-                            ? QStringLiteral("NeoForge 构建与游戏版本不配对")
+                            ? i18n::text("forge.install.error.neoforge_build_mismatch")
                             : normalizeError);
     } else {
         forge.mavenVersion = build.gameVersion + QLatin1Char('-') + build.build;
@@ -1044,11 +1037,10 @@ bool installForgeLoaderBuild(const LoaderBuild &build, const LoaderInstallContex
     result->downloadedBytes = installed.downloadedBytes;
     result->bytes = installed.bytes;
     result->sourceSummary = installed.sourceSummary;
-    result->notes << QStringLiteral("%1 安装器由启动器在隔离暂存目录中运行，玩家无需操作安装器")
+    result->notes << i18n::text("forge.install.note.installer_runs_automatically")
                          .arg(family);
     if (build.kind == LoaderKind::NeoForge)
-        result->notes << QStringLiteral("NeoForge 安装器声明的依赖库由启动器预置并校验，安装器"
-                                        "以 --offline 运行，不绕过官方校验");
+        result->notes << i18n::text("forge.install.note.neoforge_offline_verified");
     if (error) error->clear();
     return true;
 }

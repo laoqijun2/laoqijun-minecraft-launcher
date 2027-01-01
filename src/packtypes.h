@@ -1,13 +1,165 @@
 #pragma once
 
 #include "download.h"
+#include "i18n.h"
 #include <QHash>
 #include <QMap>
 #include <QStringList>
 #include <QUrl>
+#include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
 #include <functional>
 
 namespace packs {
+
+// 可重译文案：保存“稳定键 + 原始参数/嵌套文案”或“原文”，读取时按当前语言渲染。
+// 简单文案用共用 i18n::Message（i18n::message(key, args) / Message::raw）保存并在 render()
+// 时渲染；参数中嵌套文案用 spec() 的 QVariantMap 表示，渲染时递归按当前语言重算，
+// 绝不从已翻译字符串反查键。QString 隐式构造为原文直通，不查表、不格式化。
+// spec() 是给 QML 快照用的纯数据（{key,args} / {raw} / {join} / {concat}），
+// 已打开的窗口可保存它并在语言切换后重新渲染，避免把一次性译文串写死。
+class LocalizedText {
+public:
+    LocalizedText() = default;
+    // 原文直通（兼容旧字符串与外部错误/路径/玩家内容）；即使恰好等于稳定键也不查表。
+    LocalizedText(const QString &raw) { m_spec.insert(QStringLiteral("raw"), raw); m_message = i18n::Message::raw(raw); }
+    LocalizedText(const char *raw)
+        : LocalizedText(raw ? QString::fromUtf8(raw) : QString()) {}
+
+    // 稳定键 + 原始参数（参数可为原始值或嵌套文案的 spec()）。
+    static LocalizedText keyed(const char *key, const QVariantList &args = QVariantList())
+    {
+        if (!key || !*key) return LocalizedText();
+        QVariantMap spec;
+        spec.insert(QStringLiteral("key"), QString::fromUtf8(key));
+        spec.insert(QStringLiteral("args"), args);
+        return fromSpec(spec);
+    }
+    static LocalizedText keyed(const QString &key, const QVariantList &args = QVariantList())
+    {
+        if (key.isEmpty()) return LocalizedText();
+        QVariantMap spec;
+        spec.insert(QStringLiteral("key"), key);
+        spec.insert(QStringLiteral("args"), args);
+        return fromSpec(spec);
+    }
+    static LocalizedText raw(const QString &text) { return LocalizedText(text); }
+    static LocalizedText fromSpec(const QVariantMap &spec)
+    {
+        LocalizedText text;
+        text.m_spec = spec;
+        const bool raw = spec.contains(QStringLiteral("raw"));
+        const bool keyed = spec.contains(QStringLiteral("key"));
+        const bool nested = spec.contains(QStringLiteral("join")) || spec.contains(QStringLiteral("concat"));
+        if (raw && !keyed && !nested) {
+            text.m_message = i18n::Message::raw(spec.value(QStringLiteral("raw")).toString());
+            text.m_simple = true;
+            return text;
+        }
+        if (keyed && !nested) {
+            const QVariantList args = spec.value(QStringLiteral("args")).toList();
+            bool hasNested = false;
+            for (const QVariant &arg : args) {
+                if (arg.metaType().id() == QMetaType::QVariantMap) { hasNested = true; break; }
+            }
+            if (!hasNested) {
+                text.m_message = i18n::message(spec.value(QStringLiteral("key")).toString(), args);
+                text.m_simple = true;
+                return text;
+            }
+        }
+        text.m_simple = false;
+        return text;
+    }
+    // 按顺序拼接多段文案（例如错误正文后附上外部撤销失败原因）。
+    static LocalizedText concat(const QList<LocalizedText> &parts)
+    {
+        QVariantList specs;
+        for (const auto &part : parts) specs.append(part.spec());
+        QVariantMap spec;
+        spec.insert(QStringLiteral("concat"), specs);
+        return fromSpec(spec);
+    }
+    // 原始条目之间用本地化的分隔符连接（分隔符本身随语言切换重译）。
+    static LocalizedText joined(const QStringList &parts, const char *separatorKey)
+    {
+        QVariantList list;
+        for (const QString &part : parts) list.append(part);
+        QVariantMap spec;
+        spec.insert(QStringLiteral("join"), list);
+        spec.insert(QStringLiteral("sep"), keyed(separatorKey).spec());
+        return fromSpec(spec);
+    }
+
+    bool isEmpty() const
+    {
+        if (m_simple) return m_message.isEmpty();
+        if (m_spec.contains(QStringLiteral("raw"))) return m_spec.value(QStringLiteral("raw")).toString().isEmpty();
+        if (m_spec.contains(QStringLiteral("join"))) return m_spec.value(QStringLiteral("join")).toList().isEmpty();
+        if (m_spec.contains(QStringLiteral("concat"))) {
+            for (const QVariant &part : m_spec.value(QStringLiteral("concat")).toList())
+                if (!fromSpec(part.toMap()).isEmpty()) return false;
+            return true;
+        }
+        return m_spec.value(QStringLiteral("key")).toString().isEmpty();
+    }
+
+    QString render() const
+    {
+        if (m_simple) return m_message.render();
+        return renderSpec(m_spec);
+    }
+
+    QVariantMap spec() const { return m_spec; }
+
+    static QString renderSpecValue(const QVariant &value);
+    static QString renderSpec(const QVariantMap &spec);
+
+private:
+    QVariantMap m_spec;
+    i18n::Message m_message; // 简单键/原文优先用共用 Message 渲染
+    bool m_simple = true;
+};
+
+inline QString LocalizedText::renderSpecValue(const QVariant &value)
+{
+    if (value.metaType().id() == QMetaType::QVariantMap)
+        return renderSpec(value.toMap());
+    if (value.metaType().id() == QMetaType::QVariantList) {
+        QString out;
+        for (const QVariant &part : value.toList()) out += renderSpecValue(part);
+        return out;
+    }
+    return value.toString();
+}
+
+inline QString LocalizedText::renderSpec(const QVariantMap &spec)
+{
+    if (spec.contains(QStringLiteral("raw")))
+        return spec.value(QStringLiteral("raw")).toString();
+    if (spec.contains(QStringLiteral("concat"))) {
+        QString out;
+        for (const QVariant &part : spec.value(QStringLiteral("concat")).toList())
+            out += renderSpecValue(part);
+        return out;
+    }
+    if (spec.contains(QStringLiteral("join"))) {
+        const QString separator = renderSpecValue(spec.value(QStringLiteral("sep")));
+        QStringList parts;
+        for (const QVariant &part : spec.value(QStringLiteral("join")).toList())
+            parts << renderSpecValue(part);
+        return parts.join(separator);
+    }
+    const QString key = spec.value(QStringLiteral("key")).toString();
+    if (key.isEmpty()) return QString();
+    const QVariantList args = spec.value(QStringLiteral("args")).toList();
+    if (args.isEmpty()) return i18n::translate(key);
+    QVariantList rendered;
+    rendered.reserve(args.size());
+    for (const QVariant &arg : args) rendered.append(renderSpecValue(arg));
+    return i18n::translate(key, QVariant::fromValue(rendered));
+}
 
 // Paths inside a pack and paths relative to the instance use forward slashes.
 struct File {
@@ -34,9 +186,12 @@ struct Manifest {
 };
 
 using Progress = std::function<void(const QString &, qint64, qint64)>;
+// 可重译进度：PackController 通过它保存稳定键+原始参数；未设置时退回 Progress 的原文串。
+using LocalizedProgress = std::function<void(const LocalizedText &, qint64, qint64)>;
 struct Context {
     DownloadCancelPtr cancel;
     Progress progress;
+    LocalizedProgress localizedProgress;
     DownloadSourcePolicy policy;
     QString curseKey;
     bool cancelled() const { return cancel && cancel->isCancelled(); }

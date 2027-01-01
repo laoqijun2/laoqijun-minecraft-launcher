@@ -7,16 +7,25 @@ import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 import "../dialogs"
 import ".." as Shared
+import "../Format.js" as Format
 
 Kirigami.ScrollablePage {
     id: page
     objectName: "page-home"
-    title: "首页"
+    title: qsTrId("home.nav.home")
 
     property var controller: (typeof instances !== "undefined" ? instances : null)
     property var appController: (typeof app !== "undefined" ? app : null)
     property var accountsController: (typeof accounts !== "undefined" ? accounts : null)
-    property string actionMessage: ""
+    // 操作失败提示保存“文案工厂 + 原始动态文本”，展示为只读绑定；切换界面语言后随重译自动刷新。
+    property var actionSpec: null
+    property string actionRaw: ""
+    readonly property string actionMessage: page.actionRaw.length > 0 ? page.actionRaw : (page.actionSpec ? page.actionSpec() : "")
+
+    function setActionMessage(spec, raw) {
+        page.actionSpec = spec || null
+        page.actionRaw = raw || ""
+    }
     property bool diagnosticsExpanded: false
     property bool logExpanded: false
 
@@ -32,6 +41,7 @@ Kirigami.ScrollablePage {
                                        : false
     readonly property bool hasInstances: page.controller ? page.controller.hasInstances === true : false
 
+
     function navigate(target) {
         if (page.appController && typeof page.appController.navigate === "function")
             page.appController.navigate(target)
@@ -39,7 +49,7 @@ Kirigami.ScrollablePage {
     function openImportDialog() { importLoader.open() }
     // 整合包导入入口：交给主窗口打开新建窗口的「导入整合包」页签；独立加载时发信号或回退下载页。
     function openPackImport() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         var host = Window.window
         if (host && typeof host.openNewInstanceWindow === "function") {
             host.openNewInstanceWindow("pack")
@@ -48,7 +58,7 @@ Kirigami.ScrollablePage {
         page.packImportRequested()
     }
     function openNewInstance() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         var host = Window.window
         if (host && typeof host.openNewInstanceWindow === "function") {
             host.openNewInstanceWindow("custom")
@@ -57,7 +67,7 @@ Kirigami.ScrollablePage {
         page.newInstanceRequested()
     }
     function openInstanceManage() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         var host = Window.window
         if (page.currentInstanceId.length > 0 && host && typeof host.openInstanceWindow === "function") {
             host.openInstanceWindow(page.currentInstanceId)
@@ -69,14 +79,15 @@ Kirigami.ScrollablePage {
             page.navigate("instances")
     }
     function openInstanceFolder() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         if (!page.controller || page.currentInstanceId.length === 0)
             return
         if (!page.controller.openInstanceFolder(page.currentInstanceId))
-            page.actionMessage = page.controller.actionError || "无法打开实例目录。"
+            page.setActionMessage(page.controller.actionError ? null : function() { return qsTrId("home.common.openFolderFailed") },
+                                  page.controller.actionError || "")
     }
     function launchOrStop() {
-        page.actionMessage = ""
+        page.setActionMessage(null, "")
         if (!page.controller)
             return
         if (page.launchBusy) {
@@ -94,7 +105,8 @@ Kirigami.ScrollablePage {
         else
             ok = page.controller.launch()
         if (!ok)
-            page.actionMessage = page.controller.actionError || "无法启动游戏。"
+            page.setActionMessage(page.controller.actionError ? null : function() { return qsTrId("home.common.launchFailed") },
+                                  page.controller.actionError || "")
     }
 
     ColumnLayout {
@@ -116,12 +128,12 @@ Kirigami.ScrollablePage {
                     Kirigami.Heading {
                         Layout.fillWidth: true
                         level: 2
-                        text: "快速启动"
+                        text: qsTrId("home.home.quickLaunch.title")
                         color: Kirigami.Theme.textColor
                     }
                     QQC2.Button {
                         objectName: "openInstancesButton"
-                        text: "管理实例"
+                        text: qsTrId("home.home.quickLaunch.manageInstances")
                         icon.name: "view-list-details"
                         onClicked: page.navigate("instances")
                     }
@@ -131,7 +143,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     visible: page.hasInstances
-                    QQC2.Label { text: "游戏实例"; color: Kirigami.Theme.textColor }
+                    QQC2.Label { text: qsTrId("home.home.instanceLabel"); color: Kirigami.Theme.textColor }
                     QQC2.ComboBox {
                         id: instanceCombo
                         objectName: "homeInstanceCombo"
@@ -149,7 +161,7 @@ Kirigami.ScrollablePage {
                     }
                     QQC2.Button {
                         objectName: "homeManageInstanceButton"
-                        text: "实例管理"
+                        text: qsTrId("home.home.instanceManage")
                         icon.name: "configure"
                         enabled: page.currentInstanceId.length > 0
                         onClicked: page.openInstanceManage()
@@ -162,7 +174,7 @@ Kirigami.ScrollablePage {
                     wrapMode: Text.WordWrap
                     visible: !page.hasInstances
                     color: Kirigami.Theme.neutralTextColor
-                    text: "还没有游戏实例。点「添加实例」安装新版本或导入整合包，也可以导入本地已有的游戏目录。"
+                    text: qsTrId("home.home.empty")
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -170,20 +182,20 @@ Kirigami.ScrollablePage {
                     visible: !page.hasInstances
                     QQC2.Button {
                         objectName: "homeAddInstanceButton"
-                        text: "添加实例"
+                        text: qsTrId("home.common.addInstance")
                         highlighted: true
                         icon.name: "list-add"
                         onClicked: page.openNewInstance()
                     }
                     QQC2.Button {
                         objectName: "homeEmptyImportButton"
-                        text: "导入本地游戏"
+                        text: qsTrId("home.common.importLocalGame")
                         icon.name: "document-import"
                         onClicked: page.openImportDialog()
                     }
                     QQC2.Button {
                         objectName: "homeEmptyPackButton"
-                        text: "导入整合包"
+                        text: qsTrId("home.common.importPack")
                         icon.name: "package-x-generic"
                         onClicked: page.openPackImport()
                     }
@@ -195,7 +207,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "当前身份：" + (page.accountsController && page.accountsController.currentAccountName
+                    text: qsTrId("home.home.identity").arg(page.accountsController && page.accountsController.currentAccountName
                                                 ? page.accountsController.currentAccountName
                                                 : (page.controller ? page.controller.identitySummary : "—"))
                 }
@@ -212,8 +224,8 @@ Kirigami.ScrollablePage {
                                                     : (page.hasInstances && (typeof page.controller.launchInstance === "function" || page.controller.canLaunch === true)))
                                  : false
                         icon.name: page.launchBusy ? "process-stop" : "media-playback-start"
-                        text: page.launchBusy ? (page.controller && page.controller.launchState === "running" ? "停止游戏" : "取消启动")
-                                              : "启动游戏"
+                        text: page.launchBusy ? (page.controller && page.controller.launchState === "running" ? qsTrId("home.common.stopGame") : qsTrId("home.common.cancelStart"))
+                                              : qsTrId("home.launch")
                         onClicked: page.launchOrStop()
                     }
                     QQC2.BusyIndicator {
@@ -252,27 +264,27 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         color: Kirigami.Theme.negativeTextColor
-                        text: page.controller ? ("原因：" + page.controller.launchFailureReason) : ""
+                        text: page.controller ? qsTrId("home.home.launch.reason").arg(page.controller.launchFailureReason) : ""
                     }
                     QQC2.Label {
                         objectName: "launchSuggestion"
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         color: Kirigami.Theme.textColor
-                        text: page.controller ? ("恢复建议：" + page.controller.launchSuggestion) : ""
+                        text: page.controller ? qsTrId("home.common.recoverySuggestion").arg(page.controller.launchSuggestion) : ""
                     }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing
                         QQC2.Button {
                             objectName: "launchLogToggleButton"
-                            text: page.logExpanded ? "收起日志片段" : "展开日志片段"
+                            text: page.logExpanded ? qsTrId("home.home.log.collapse") : qsTrId("home.home.log.expand")
                             visible: page.controller ? (page.controller.launchLogExcerpt || "").length > 0 : false
                             onClicked: page.logExpanded = !page.logExpanded
                         }
                         QQC2.Button {
                             objectName: "copyLaunchDiagnosticsButton"
-                            text: "复制诊断"
+                            text: qsTrId("home.common.copyDiagnostics")
                             icon.name: "edit-copy"
                             onClicked: {
                                 if (page.controller)
@@ -314,8 +326,9 @@ Kirigami.ScrollablePage {
                     color: Kirigami.Theme.neutralTextColor
                     text: page.controller
                           ? (page.controller.latestRelease.length > 0
-                             ? "最新正式版：" + page.controller.latestRelease
-                               + (page.controller.latestSnapshot.length > 0 ? " · 最新快照：" + page.controller.latestSnapshot : "")
+                             ? (page.controller.latestSnapshot.length > 0
+                                ? Format.formatArgs(qsTrId("home.home.latest.withSnapshot"), [page.controller.latestRelease, page.controller.latestSnapshot])
+                                : qsTrId("home.home.latest.release").arg(page.controller.latestRelease))
                              : "")
                           : ""
                 }
@@ -329,7 +342,7 @@ Kirigami.ScrollablePage {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
                     level: 3
-                    text: "游戏目录与账号"
+                    text: qsTrId("home.home.section.gameDirAndAccounts")
                     color: Kirigami.Theme.textColor
                 }
                 Shared.GameDirectoryBar { Layout.fillWidth: true }
@@ -337,21 +350,21 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "每个实例的存档、模组和配置相互独立，共享游戏文件与 Java 运行时。"
+                    text: qsTrId("home.home.section.gameDirNote")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "openInstanceFolderButton"
-                        text: "打开实例目录"
+                        text: qsTrId("home.common.openInstanceFolder")
                         icon.name: "folder-open"
                         enabled: page.currentInstanceId.length > 0
                         onClicked: page.openInstanceFolder()
                     }
                     QQC2.Button {
                         objectName: "openAccountsButton"
-                        text: "管理账号"
+                        text: qsTrId("home.home.manageAccounts")
                         icon.name: "user-identity"
                         onClicked: page.navigate("accounts")
                     }
@@ -367,26 +380,26 @@ Kirigami.ScrollablePage {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
                     level: 3
-                    text: "诊断与窗口行为"
+                    text: qsTrId("home.home.diagnostics.title")
                     color: Kirigami.Theme.textColor
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "启动失败或异常时，展开诊断文本可查看脱敏后的详情；启动失败的原因与恢复建议会显示在快速启动卡中。"
+                    text: qsTrId("home.home.diagnostics.intro")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "diagnosticsToggleButton"
-                        text: page.diagnosticsExpanded ? "收起诊断文本" : "展开诊断文本"
+                        text: page.diagnosticsExpanded ? qsTrId("home.home.diagnostics.collapse") : qsTrId("home.home.diagnostics.expand")
                         onClicked: page.diagnosticsExpanded = !page.diagnosticsExpanded
                     }
                     QQC2.Button {
                         objectName: "copyDiagnosticsButton"
-                        text: "复制诊断"
+                        text: qsTrId("home.common.copyDiagnostics")
                         icon.name: "edit-copy"
                         onClicked: {
                             if (page.controller)
@@ -421,7 +434,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
-                    text: "诊断文本与复制内容都经过脱敏，不显示、不复制访问令牌、刷新令牌或登录凭据。"
+                    text: qsTrId("home.home.diagnostics.privacy")
                 }
 
                 RowLayout {
@@ -432,11 +445,11 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         color: Kirigami.Theme.textColor
-                        text: "窗口行为：" + (page.controller ? page.controller.windowPreferenceText : "—")
+                        text: qsTrId("home.home.windowBehavior").arg(page.controller ? page.controller.windowPreferenceText : "—")
                     }
                     QQC2.Button {
                         objectName: "windowSettingsButton"
-                        text: "去设置"
+                        text: qsTrId("home.home.goSettings")
                         icon.name: "configure"
                         onClicked: page.navigate("settings")
                     }
@@ -458,7 +471,7 @@ Kirigami.ScrollablePage {
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
                     level: 3
-                    text: "快捷入口"
+                    text: qsTrId("home.home.shortcuts.title")
                     color: Kirigami.Theme.textColor
                 }
                 Flow {
@@ -466,37 +479,37 @@ Kirigami.ScrollablePage {
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "openDownloadButton"
-                        text: "下载版本"
+                        text: qsTrId("home.home.shortcuts.download")
                         icon.name: "download"
                         onClicked: page.navigate("download")
                     }
                     QQC2.Button {
                         objectName: "openPackImportButton"
-                        text: "导入整合包"
+                        text: qsTrId("home.common.importPack")
                         icon.name: "package-x-generic"
                         onClicked: page.openPackImport()
                     }
                     QQC2.Button {
                         objectName: "openModsButton"
-                        text: "添加模组"
+                        text: qsTrId("home.home.shortcuts.mods")
                         icon.name: "plugins"
                         onClicked: page.navigate("mods")
                     }
                     QQC2.Button {
                         objectName: "openImportButton"
-                        text: "导入本地游戏"
+                        text: qsTrId("home.common.importLocalGame")
                         icon.name: "document-import"
                         onClicked: page.openImportDialog()
                     }
                     QQC2.Button {
                         objectName: "openAccountsButton"
-                        text: "账号"
+                        text: qsTrId("home.nav.accounts")
                         icon.name: "user-identity"
                         onClicked: page.navigate("accounts")
                     }
                     QQC2.Button {
                         objectName: "openSettingsButton"
-                        text: "设置"
+                        text: qsTrId("home.nav.settings")
                         icon.name: "configure"
                         onClicked: page.navigate("settings")
                     }

@@ -4,6 +4,7 @@
 #include "catalog.h"
 #include "compat.h"
 #include "download.h"
+#include "i18n.h"
 #include "install.h"
 #include "java.h"
 #include "launch.h"
@@ -47,12 +48,12 @@ void say(const QString &text)
 
 void fail(const QString &text)
 {
-    out << QStringLiteral("错误：") << text << Qt::endl;
+    out << i18n::text("cli.error.prefix") << text << Qt::endl;
 }
 
 QString human(qint64 bytes)
 {
-    if (bytes < 0) return QStringLiteral("未知");
+    if (bytes < 0) return i18n::text("cli.bytes.unknown");
     if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
     static const char *units[] = {"KB", "MB", "GB", "TB"};
     double value = bytes;
@@ -96,13 +97,13 @@ void printProgress(const InstallProgressState &state, const QString &version)
     const auto progress = state.progress();
     QString line = QStringLiteral("[%1] ")
                        .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")));
-    line += phase.isEmpty() ? QStringLiteral("安装 %1…").arg(version) : phase;
+    line += phase.isEmpty() ? i18n::text("cli.progress.phase.install").arg(version) : phase;
     if (progress.total > 0) {
-        line += QStringLiteral(" %1/%2 文件").arg(progress.completed).arg(progress.total);
+        line += i18n::text("cli.progress.files").arg(progress.completed).arg(progress.total);
     }
     if (progress.completedBytes > 0)
-        line += QStringLiteral(" 已取得 %1").arg(human(progress.completedBytes));
-    line += QStringLiteral(" · 来源：%1")
+        line += i18n::text("cli.progress.received").arg(human(progress.completedBytes));
+    line += i18n::text("cli.progress.source")
                 .arg(downloadSourceSummary(progress.reused, progress.downloadedOfficial,
                                            progress.downloadedBmclapi, progress.switched));
     say(line);
@@ -116,15 +117,15 @@ int installMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
         ? QFileInfo(parser.value(QStringLiteral("game-root"))).absoluteFilePath()
         : QString();
     if (version.isEmpty() || gameRoot.isEmpty()) {
-        fail(QStringLiteral("--install 需要 --game-root <目录>"));
+        fail(i18n::text("cli.install.error.missingGameRoot"));
         return 2;
     }
-    say(QStringLiteral("读取官方版本清单…"));
+    say(i18n::text("cli.install.status.loadingCatalog"));
     auto catalogFuture = loadCatalog(fetch, cache, policy);
     catalogFuture.waitForFinished();
     const auto catalog = catalogFuture.result();
     if (!catalog.ok()) {
-        fail(QStringLiteral("无法读取版本清单：%1").arg(catalog.error));
+        fail(i18n::text("cli.install.error.loadCatalog").arg(catalog.error));
         return 1;
     }
     CatalogVersion chosen;
@@ -135,13 +136,13 @@ int installMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
         }
     }
     if (chosen.id.isEmpty()) {
-        fail(QStringLiteral("版本清单中没有 %1").arg(version));
+        fail(i18n::text("cli.install.error.versionNotFound").arg(version));
         return 1;
     }
     say(policy.locked()
-            ? QStringLiteral("安装 %1（%2）· 锁定来源：%3（缺项暂停）· 目标：%4")
+            ? i18n::text("cli.install.plan.lockedSource")
                   .arg(chosen.id, chosen.type, policy.name(), gameRoot)
-            : QStringLiteral("安装 %1（%2）· 首选来源：%3（失败时按文件换源）· 目标：%4")
+            : i18n::text("cli.install.plan.preferredSource")
                   .arg(chosen.id, chosen.type, policy.name(), gameRoot));
     InstallRequest request;
     request.version = chosen;
@@ -154,7 +155,7 @@ int installMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
     for (const auto &mapping : parser.values(QStringLiteral("local-file"))) {
         const auto separator = mapping.indexOf(QLatin1Char('='));
         if (separator <= 0 || separator == mapping.size() - 1) {
-            fail(QStringLiteral("--local-file 需要 <相对路径>=<文件>：%1").arg(mapping));
+            fail(i18n::text("cli.install.error.localFileMapping").arg(mapping));
             return 2;
         }
         const auto relative = mapping.left(separator);
@@ -177,7 +178,7 @@ int installMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
         const auto parts = loaderText.split(QLatin1Char(':'));
         if (!parseLoaderKind(parts.value(0), &request.loader.kind)
             || request.loader.kind == LoaderKind::None) {
-            fail(QStringLiteral("无法识别的加载器：%1").arg(loaderText));
+            fail(i18n::text("cli.install.error.unknownLoader").arg(loaderText));
             return 2;
         }
         request.loader.build = parts.value(1);
@@ -185,7 +186,7 @@ int installMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
     if (parser.isSet(QStringLiteral("optifine"))) {
         const auto build = parser.value(QStringLiteral("optifine")).trimmed();
         if (build.isEmpty()) {
-            fail(QStringLiteral("--optifine 需要 OptiFine 构建标识，例如 HD_U_I6"));
+            fail(i18n::text("cli.install.error.optifineBuild"));
             return 2;
         }
         request.optifine.enabled = true;
@@ -226,20 +227,18 @@ int installMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
     }
     const auto result = future.result();
     for (const auto &category : result.plan.categories) {
-        say(QStringLiteral("  %1：%2 项 · %3 · 可复用 %4")
-                .arg(category.name)
-                .arg(category.count)
-                .arg(human(category.bytes))
-                .arg(category.reusable));
+        say(i18n::text("cli.install.plan.categoryLine")
+                .arg(installCategoryDisplayName(category.name), QString::number(category.count),
+                     human(category.bytes), QString::number(category.reusable)));
     }
     if (!result.ok) {
         fail(result.error);
         for (const auto &failure : result.failures) out << QStringLiteral("  ") << failure << Qt::endl;
         if (result.gated) {
-            say(QStringLiteral("安装暂停在元数据：%1（锁定来源：%2）")
+            say(i18n::text("cli.install.status.pausedAtMetadata")
                     .arg(result.gate.category, downloadSourceName(result.gate.locked)));
             for (const auto &action : result.gate.recovery)
-                say(QStringLiteral("  可恢复：%1").arg(action));
+                say(i18n::text("cli.install.status.recoverable").arg(action));
         }
         for (const auto &file : result.fileOutcomes) {
             if (!file.paused) continue;
@@ -248,64 +247,64 @@ int installMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
                 if (action == DownloadRecovery::OtherSource)
                     actions << QStringLiteral("--allow-file-source %1").arg(file.relativePath);
                 else if (action == DownloadRecovery::LocalFile)
-                    actions << QStringLiteral("--local-file %1=<文件>").arg(file.relativePath);
+                    actions << i18n::text("cli.install.recovery.localFileArg").arg(file.relativePath);
                 else
-                    actions << QStringLiteral("重试");
+                    actions << i18n::text("cli.install.recovery.retry");
             }
-            say(QStringLiteral("  暂停：%1（%2）→ %3")
-                    .arg(file.label, file.relativePath, actions.join(QStringLiteral("；"))));
+            say(i18n::text("cli.install.status.pausedFile")
+                    .arg(file.label, file.relativePath, actions.join(i18n::text("cli.install.recovery.actionSeparator"))));
         }
         return 1;
     }
-    say(QStringLiteral("安装完成：%1 个文件（下载 %2、复用 %3）· 总计 %4 · 下载 %5 · 用时 %6 s")
+    say(i18n::text("cli.install.result.completed")
             .arg(result.files)
             .arg(result.downloaded)
             .arg(result.reused)
             .arg(human(result.bytes))
             .arg(human(result.downloadedBytes))
             .arg(timer.elapsed() / 1000.0, 0, 'f', 1));
-    say(QStringLiteral("实际来源：%1").arg(result.sourceSummary));
-    say(QStringLiteral("版本目录：%1").arg(result.versionDirectory));
+    say(i18n::text("cli.install.result.sourceSummary").arg(result.sourceSummary));
+    say(i18n::text("cli.install.result.versionDirectory").arg(result.versionDirectory));
     if (result.loaderInstalled) {
-        say(QStringLiteral("加载器：%1 %2（配置 %3，%4 个文件）")
+        say(i18n::text("cli.install.result.loader")
                 .arg(loaderKindName(result.loader.kind), result.loaderBuild.build,
                      result.loaderBuild.fullId)
                 .arg(result.loaderFiles));
     } else if (request.loader.valid()) {
-        say(QStringLiteral("加载器：%1 未安装")
+        say(i18n::text("cli.install.result.loaderNotInstalled")
                 .arg(loaderKindName(request.loader.kind)));
     }
     if (result.optiFineInstalled) {
-        say(QStringLiteral("OptiFine：%1 %2（%3）")
-                .arg(result.optiFineStandalone ? QStringLiteral("独立安装") : QStringLiteral("Forge 组合模组"),
+        say(i18n::text("cli.install.result.optifine")
+                .arg(result.optiFineStandalone ? i18n::text("cli.install.result.optifineStandalone") : i18n::text("cli.install.result.optifineForgeMod"),
                      result.optiFineBuild,
                      result.optiFineFullId));
         if (!result.optiFineVersionDirectory.isEmpty())
-            say(QStringLiteral("OptiFine 版本目录：%1").arg(result.optiFineVersionDirectory));
+            say(i18n::text("cli.install.result.optifineVersionDir").arg(result.optiFineVersionDirectory));
         if (!result.optiFineModSource.isEmpty())
-            say(QStringLiteral("OptiFine 模组（已核对官方安装包）：%1")
+            say(i18n::text("cli.install.result.optifineModVerified")
                     .arg(result.optiFineModSource));
         if (result.optiFineModPlaced)
-            say(QStringLiteral("OptiFine 模组已放入：%1").arg(result.optiFineModPath));
+            say(i18n::text("cli.install.result.optifineModPlaced").arg(result.optiFineModPath));
         else if (!result.modPlacements.isEmpty())
-            say(QStringLiteral("OptiFine 模组待放入实例 mods/（由界面在实例创建后放置）"));
+            say(i18n::text("cli.install.result.optifineModPending"));
         if (!result.optiFinePackageSha1.isEmpty())
-            say(QStringLiteral("OptiFine 安装包 SHA1：%1（%2 字节）")
+            say(i18n::text("cli.install.result.optifinePackageSha1")
                     .arg(result.optiFinePackageSha1)
                     .arg(result.optiFinePackageBytes));
     }
     if (result.java.isValid()) {
-        say(QStringLiteral("Java：%1（%2，来源：%3）· %4")
+        say(i18n::text("cli.install.result.java")
                 .arg(result.java.version.isEmpty() ? QString::number(result.java.major)
                                                    : result.java.version,
                      result.java.directory,
-                     result.javaDownloaded ? QStringLiteral("已下载")
-                                           : QStringLiteral("复用"),
+                     result.javaDownloaded ? i18n::text("cli.install.result.javaDownloaded")
+                                           : i18n::text("cli.install.result.javaReused"),
                      result.java.executable));
     } else if (!result.javaComponent.isEmpty()) {
-        say(QStringLiteral("Java：未准备（版本声明 %1）").arg(result.javaComponent));
+        say(i18n::text("cli.install.result.javaNotPrepared").arg(result.javaComponent));
     }
-    for (const auto &note : result.notes) say(QStringLiteral("  说明：%1").arg(note));
+    for (const auto &note : result.notes) say(i18n::text("cli.common.note").arg(note));
     return 0;
 }
 
@@ -317,19 +316,19 @@ int installJavaMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
         ? QFileInfo(parser.value(QStringLiteral("java-root"))).absoluteFilePath()
         : defaultJavaRoot();
     if (component.isEmpty()) {
-        fail(QStringLiteral("--install-java 需要运行时组件名，例如 java-runtime-gamma"));
+        fail(i18n::text("cli.java.error.missingComponent"));
         return 2;
     }
     QByteArray allBody;
     QString error;
-    const auto meta = downloadMetadata(QUrl(javaRuntimesUrl()), QStringLiteral("Java 运行时清单"),
+    const auto meta = downloadMetadata(QUrl(javaRuntimesUrl()), i18n::text("cli.java.metadataLabel"),
                                        policy, fetch, 64LL * 1024 * 1024,
                                        parser.isSet(QStringLiteral("allow-metadata-source-switch")));
     if (!meta.ok) {
         QString reason = meta.error;
         if (!meta.recovery.isEmpty())
-            reason += QStringLiteral("；可%1").arg(meta.recovery.join(QStringLiteral("、")));
-        fail(QStringLiteral("无法获取 Java 运行时清单：%1").arg(reason));
+            reason += i18n::text("cli.java.error.recoverySuffix").arg(meta.recovery.join(i18n::text("cli.java.error.recoverySeparator")));
+        fail(i18n::text("cli.java.error.fetchManifest").arg(reason));
         return 1;
     }
     allBody = meta.body;
@@ -351,7 +350,7 @@ int installJavaMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
         fail(error);
         return 1;
     }
-    say(QStringLiteral("下载 Java %1（%2）· 版本 %3 · 来源：%4 · 目标：%5")
+    say(i18n::text("cli.java.status.download")
             .arg(chosen.component, chosen.platformKey, chosen.version,
                  policy.name(), javaRoot));
     JavaInstallRequest request;
@@ -373,7 +372,7 @@ int installJavaMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
         const auto progress = state->progress();
         if (progress.completed != lastCompleted) {
             lastCompleted = progress.completed;
-            say(QStringLiteral("[%1] Java 运行时 %2/%3 文件 · 已取得 %4")
+            say(i18n::text("cli.java.progress.files")
                     .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")))
                     .arg(progress.completed)
                     .arg(progress.total)
@@ -385,15 +384,15 @@ int installJavaMode(const QCommandLineParser &parser, const CatalogFetch &fetch,
         fail(result.error);
         return 1;
     }
-    say(QStringLiteral("%1：Java %2 · %3 个文件（下载 %4、复用 %5）· %6 · 用时 %7 s")
-            .arg(result.reused ? QStringLiteral("复用运行时") : QStringLiteral("运行时安装完成"),
+    say(i18n::text("cli.java.result.completed")
+            .arg(result.reused ? i18n::text("cli.java.result.reused") : i18n::text("cli.java.result.installed"),
                  result.runtime.version)
             .arg(result.files)
             .arg(result.downloaded)
             .arg(result.localReused)
             .arg(human(result.bytes))
             .arg(timer.elapsed() / 1000.0, 0, 'f', 1));
-    say(QStringLiteral("可执行文件：%1").arg(result.runtime.executable));
+    say(i18n::text("cli.java.result.executable").arg(result.runtime.executable));
     return 0;
 }
 
@@ -408,12 +407,12 @@ int optifineMode(const QCommandLineParser &parser, int argc, char **argv)
         ? QFileInfo(parser.value(QStringLiteral("java"))).absoluteFilePath()
         : QString();
     if (selection.isEmpty() || gameRoot.isEmpty()) {
-        fail(QStringLiteral("--install-optifine 需要 <游戏版本>:<构建> 与 --game-root <目录>"));
+        fail(i18n::text("cli.optifine.error.missingSelection"));
         return 2;
     }
     const auto parts = selection.split(':');
     if (parts.size() != 2 || parts.at(0).trimmed().isEmpty() || parts.at(1).trimmed().isEmpty()) {
-        fail(QStringLiteral("--install-optifine 的格式应为 <游戏版本>:<构建>，例如 1.20.1:HD_U_I6"));
+        fail(i18n::text("cli.optifine.error.invalidSelectionFormat"));
         return 2;
     }
     const auto gameVersion = parts.at(0).trimmed();
@@ -421,7 +420,7 @@ int optifineMode(const QCommandLineParser &parser, int argc, char **argv)
     const auto build = optiFineBuild(gameVersion, buildId,
                                      buildId.contains(QStringLiteral("_pre")));
     if (!build.isValid()) {
-        fail(QStringLiteral("无法识别 OptiFine 构建：%1").arg(selection));
+        fail(i18n::text("cli.optifine.error.unknownBuild").arg(selection));
         return 2;
     }
 
@@ -432,9 +431,7 @@ int optifineMode(const QCommandLineParser &parser, int argc, char **argv)
     const bool hasPublisher = parser.isSet(QStringLiteral("optifine-source-publisher"));
     if (hasUrl || hasSha1 || hasSize || hasPublisher) {
         if (!hasUrl || !hasSha1 || !hasSize || !hasPublisher) {
-            fail(QStringLiteral("自动获取来源需要同时提供 --optifine-source-url、"
-                                "--optifine-source-sha1、--optifine-source-size 与"
-                                " --optifine-source-publisher"));
+            fail(i18n::text("cli.optifine.error.incompleteAutoSource"));
             return 2;
         }
         source.url = QUrl(parser.value(QStringLiteral("optifine-source-url")));
@@ -453,31 +450,29 @@ int optifineMode(const QCommandLineParser &parser, int argc, char **argv)
         fail(error);
         return 1;
     }
-    say(QStringLiteral("安装清单："));
-    say(QStringLiteral("  Minecraft：%1 · OptiFine：%2（%3）· 独立安装，不需要模组加载器")
+    say(i18n::text("cli.optifine.plan.heading"));
+    say(i18n::text("cli.optifine.plan.summary")
             .arg(plan.gameVersion, plan.optiFineVersion, plan.build.displayName));
-    say(QStringLiteral("  版本标识：%1 · 目标：%2").arg(plan.fullId, gameRoot));
-    say(QStringLiteral("  Java：%1").arg(plan.javaText));
-    say(QStringLiteral("  待下载：%1 字节 · 安装包：%2 · 可复用：%3 字节")
+    say(i18n::text("cli.optifine.plan.versionIdAndTarget").arg(plan.fullId, gameRoot));
+    say(i18n::text("cli.optifine.plan.java").arg(plan.javaText));
+    say(i18n::text("cli.optifine.plan.sizes")
             .arg(plan.downloadBytes)
-            .arg(plan.packageBytes < 0 ? QStringLiteral("待选择（以所选文件为准）")
-                                       : QStringLiteral("%1 字节").arg(plan.packageBytes))
+            .arg(plan.packageBytes < 0 ? i18n::text("cli.optifine.plan.packagePending")
+                                       : i18n::text("cli.optifine.plan.bytes").arg(plan.packageBytes))
             .arg(plan.reusableBytes));
     for (const auto &category : plan.categories) {
-        say(QStringLiteral("  %1：%2 项 · %3 字节 · 可复用 %4")
-                .arg(category.name)
-                .arg(category.count)
-                .arg(category.bytes)
-                .arg(category.reusable));
+        say(i18n::text("cli.optifine.plan.categoryLine")
+                .arg(installCategoryDisplayName(category.name), QString::number(category.count),
+                     QString::number(category.bytes), QString::number(category.reusable)));
     }
-    say(QStringLiteral("  取得方式：%1").arg(plan.guidance));
+    say(i18n::text("cli.optifine.plan.guidance").arg(plan.guidance));
 
     if (!parser.isSet(QStringLiteral("optifine-package")) && !plan.automaticAvailable) {
-        fail(QStringLiteral("尚未取得 OptiFine 安装包：%1").arg(plan.guidance));
+        fail(i18n::text("cli.optifine.error.packageMissing").arg(plan.guidance));
         return 1;
     }
     if (java.isEmpty()) {
-        fail(QStringLiteral("运行 OptiFine 安装器需要 --java <Java 可执行文件>"));
+        fail(i18n::text("cli.optifine.error.missingJava"));
         return 2;
     }
     OptiFineInstallSetup setup;
@@ -492,18 +487,20 @@ int optifineMode(const QCommandLineParser &parser, int argc, char **argv)
         fail(error);
         for (const auto &issue : result.issues) out << QStringLiteral("  ") << issue << Qt::endl;
         if (!result.installerOutput.isEmpty())
-            say(QStringLiteral("安装器输出：%1").arg(QString::fromUtf8(result.installerOutput).right(2000)));
+            say(i18n::text("cli.optifine.result.installerOutput").arg(QString::fromUtf8(result.installerOutput).right(2000)));
         return 1;
     }
-    say(QStringLiteral("OptiFine 安装完成：%1 · 版本目录：%2")
+    say(i18n::text("cli.optifine.result.completed")
             .arg(result.fullId, result.versionDirectory));
-    say(QStringLiteral("安装包：%1（SHA1 %2 · %3 字节 · %4）")
-            .arg(result.packagePath, result.packageSha1)
-            .arg(result.packageBytes)
-            .arg(result.downloaded ? QStringLiteral("本次下载")
-                                   : result.reusedPackage ? QStringLiteral("复用缓存")
-                                                          : QStringLiteral("玩家选择的本地文件")));
-    for (const auto &note : result.notes) say(QStringLiteral("  说明：%1").arg(note));
+    const auto packageSource =
+        result.downloaded ? i18n::text("cli.optifine.result.packageDownloaded")
+                          : result.reusedPackage
+                                ? i18n::text("cli.optifine.result.packageReused")
+                                : i18n::text("cli.optifine.result.packageLocal");
+    say(i18n::text("cli.optifine.result.package")
+            .arg(result.packagePath, result.packageSha1,
+                 QString::number(result.packageBytes), packageSource));
+    for (const auto &note : result.notes) say(i18n::text("cli.common.note").arg(note));
     Q_UNUSED(argc);
     Q_UNUSED(argv);
     return 0;
@@ -516,13 +513,13 @@ int verifyMode(const QCommandLineParser &parser)
         : QString();
     const auto version = parser.value(QStringLiteral("verify"));
     if (gameRoot.isEmpty() || version.isEmpty()) {
-        fail(QStringLiteral("--verify 需要 --game-root 与版本标识"));
+        fail(i18n::text("cli.verify.error.missingArgs"));
         return 2;
     }
     const auto directory = resolveVersionDirectory(parser, gameRoot, version);
     const auto java = parser.value(QStringLiteral("java"));
-    say(QStringLiteral("校验 %1（Java：%2）").arg(directory, java.isEmpty()
-                                                           ? QStringLiteral("未指定")
+    say(i18n::text("cli.verify.status.checking").arg(directory, java.isEmpty()
+                                                           ? i18n::text("cli.verify.javaUnspecified")
                                                            : java));
     auto future = checkLocalGame(directory, java);
     future.waitForFinished();
@@ -535,24 +532,24 @@ int verifyMode(const QCommandLineParser &parser)
         ++files;
         bytes += it.fileInfo().size();
     }
-    say(QStringLiteral("安装目录：%1 个文件 · %2").arg(files).arg(human(bytes)));
+    say(i18n::text("cli.verify.status.installDirectory").arg(files).arg(human(bytes)));
     if (!report.version.isEmpty())
-        say(QStringLiteral("版本：%1 · Java：%2")
+        say(i18n::text("cli.verify.status.versionAndJava")
                 .arg(report.version, report.javaVersion));
     if (!report.gameArchitecture.isEmpty() || !report.runtimeChoice.isEmpty()) {
-        say(QStringLiteral("游戏运行架构：%1（%2）")
-                .arg(report.gameArchitecture.isEmpty() ? QStringLiteral("无")
+        say(i18n::text("cli.common.gameArchitecture")
+                .arg(report.gameArchitecture.isEmpty() ? i18n::text("cli.common.none")
                                                        : report.gameArchitecture,
                      report.runtimeChoice));
         if (report.translated)
-            say(QStringLiteral("整套 x86_64 转译；启动器保持本机架构运行"));
+            say(i18n::text("cli.verify.status.translated"));
     }
-    for (const auto &note : report.notes) say(QStringLiteral("  提示：%1").arg(note));
+    for (const auto &note : report.notes) say(i18n::text("cli.verify.status.note").arg(note));
     if (report.ready()) {
-        say(QStringLiteral("校验通过：客户端、依赖库、资源与日志配置与版本描述一致。"));
+        say(i18n::text("cli.verify.result.passed"));
         return 0;
     }
-    fail(QStringLiteral("校验未通过：%1 个问题").arg(report.issues.size()));
+    fail(i18n::text("cli.verify.result.failed").arg(report.issues.size()));
     for (const auto &issue : report.issues) out << QStringLiteral("  ") << issue << Qt::endl;
     return 1;
 }
@@ -571,7 +568,7 @@ int launchMode(const QCommandLineParser &parser)
         : QStringLiteral("Steve");
     if (java.isEmpty()
         || (version.isEmpty() && !parser.isSet(QStringLiteral("version-dir")))) {
-        fail(QStringLiteral("--launch 需要 --java 与版本标识（或 --version-dir）"));
+        fail(i18n::text("cli.launch.error.missingArgs"));
         return 2;
     }
     const auto versionDirectory = resolveVersionDirectory(parser, gameRoot, version);
@@ -595,21 +592,21 @@ int launchMode(const QCommandLineParser &parser)
                      [&](LaunchPhase phase, const QString &detail) {
                          QString name;
                          switch (phase) {
-                         case LaunchPhase::Preparing: name = QStringLiteral("准备中"); break;
-                         case LaunchPhase::Starting: name = QStringLiteral("启动中"); break;
-                         case LaunchPhase::Running: name = QStringLiteral("运行中"); break;
-                         case LaunchPhase::Failed: name = QStringLiteral("失败"); break;
-                         case LaunchPhase::Exited: name = QStringLiteral("已退出"); break;
+                         case LaunchPhase::Preparing: name = i18n::text("cli.launch.phase.preparing"); break;
+                         case LaunchPhase::Starting: name = i18n::text("cli.launch.phase.starting"); break;
+                         case LaunchPhase::Running: name = i18n::text("cli.launch.phase.running"); break;
+                         case LaunchPhase::Failed: name = i18n::text("cli.launch.phase.failed"); break;
+                         case LaunchPhase::Exited: name = i18n::text("cli.launch.phase.exited"); break;
                          }
-                         say(QStringLiteral("[%1] %2：%3")
+                         say(i18n::text("cli.launch.phaseLine")
                                  .arg(timer.elapsed() / 1000.0, 0, 'f', 1)
                                  .arg(name, detail.left(600)));
                          if (phase == LaunchPhase::Running) {
                              if (!running) {
                                  running = true;
-                                 say(QStringLiteral("游戏进程 PID：%1").arg(launcher.processId()));
+                                 say(i18n::text("cli.launch.status.processId").arg(launcher.processId()));
                                  QTimer::singleShot(10000, [&launcher] {
-                                     say(QStringLiteral("内存：启动器 %1 MB · 游戏 %2 MB")
+                                     say(i18n::text("cli.launch.status.memory")
                                              .arg(readRssKb(
 #ifdef Q_OS_UNIX
                                                       ::getpid()
@@ -623,7 +620,7 @@ int launchMode(const QCommandLineParser &parser)
                                  });
                                  QTimer::singleShot(wait * 1000, [&launcher, wait] {
                                      if (!launcher.running()) return;
-                                     say(QStringLiteral("等待 %1 秒结束，停止游戏进程。").arg(wait));
+                                     say(i18n::text("cli.launch.status.waitTimeout").arg(wait));
                                      launcher.stop();
                                  });
                              }
@@ -645,20 +642,20 @@ int launchMode(const QCommandLineParser &parser)
                                << parser.value(QStringLiteral("width"))
                                << QStringLiteral("--height")
                                << parser.value(QStringLiteral("height"));
-    say(QStringLiteral("启动 %1 · Java：%2 · 实例：%3 · 玩家：%4")
+    say(i18n::text("cli.launch.status.starting")
             .arg(versionDirectory, java, instanceDirectory, player));
     launcher.start(request);
     if (!launcher.running()) return 1;
     if (!launcher.gameArchitecture().isEmpty()) {
-        say(QStringLiteral("游戏运行架构：%1（%2）")
+        say(i18n::text("cli.common.gameArchitecture")
                 .arg(launcher.gameArchitecture(),
-                     launcher.translated() ? QStringLiteral("转译")
+                     launcher.translated() ? i18n::text("cli.launch.architecture.translated")
                                            : launcher.runtimeChoice()));
     }
-    say(QStringLiteral("命令行：%1").arg(launcher.commandLine()));
+    say(i18n::text("cli.launch.status.commandLine").arg(launcher.commandLine()));
     QCoreApplication::instance()->exec();
     if (exitCode == 0 && !running) exitCode = 1;
-    say(QStringLiteral("内存：启动器 %1 MB（结束时）")
+    say(i18n::text("cli.launch.status.memoryEnd")
             .arg(readRssKb(
 #ifdef Q_OS_UNIX
                      ::getpid()
@@ -668,9 +665,9 @@ int launchMode(const QCommandLineParser &parser)
                  )
                      / 1024.0,
                  0, 'f', 1));
-    say(QStringLiteral("游戏日志：%1").arg(launcher.logPath()));
+    say(i18n::text("cli.launch.status.logPath").arg(launcher.logPath()));
     const auto excerpt = launcher.logExcerpt();
-    if (!excerpt.isEmpty()) say(QStringLiteral("最近输出：\n%1").arg(excerpt.right(1500)));
+    if (!excerpt.isEmpty()) say(i18n::text("cli.launch.status.recentOutput").arg(excerpt.right(1500)));
     return exitCode;
 }
 
@@ -679,7 +676,7 @@ int launchMode(const QCommandLineParser &parser)
 int compatCheckMode(const QCommandLineParser &parser)
 {
     if (!parser.isSet(QStringLiteral("catalog-cache"))) {
-        fail(QStringLiteral("--compat-check 需要 --catalog-cache <官方版本描述缓存目录>"));
+        fail(i18n::text("cli.compat.error.missingCache"));
         return 2;
     }
     CompatCheckOptions options;
@@ -713,10 +710,10 @@ int compatCheckMode(const QCommandLineParser &parser)
         const auto payload = QJsonDocument(result.report).toJson(QJsonDocument::Indented);
         if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size()
             || !file.commit()) {
-            fail(QStringLiteral("无法写入完整报告 %1：%2").arg(target, file.errorString()));
+            fail(i18n::text("cli.compat.error.writeReport").arg(target, file.errorString()));
             return 2;
         }
-        say(QStringLiteral("完整报告：%1（%2 字节；records=%3）")
+        say(i18n::text("cli.compat.result.report")
                 .arg(target)
                 .arg(payload.size())
                 .arg(result.report.value(QStringLiteral("records")).toArray().size()));
@@ -727,7 +724,7 @@ int compatCheckMode(const QCommandLineParser &parser)
 int compatRecordMode(const QCommandLineParser &parser)
 {
     if (!parser.isSet(QStringLiteral("ledger"))) {
-        fail(QStringLiteral("--compat-record 需要 --ledger <证据台账文件>"));
+        fail(i18n::text("cli.compat.error.missingLedger"));
         return 2;
     }
     auto read = [](const QString &path, QByteArray *bytes) {
@@ -739,12 +736,12 @@ int compatRecordMode(const QCommandLineParser &parser)
     const auto recordPath = QFileInfo(parser.value(QStringLiteral("compat-record"))).absoluteFilePath();
     QByteArray body;
     if (!read(recordPath, &body)) {
-        fail(QStringLiteral("无法读取待记录的结果文件：%1").arg(recordPath));
+        fail(i18n::text("cli.compat.error.readRecord").arg(recordPath));
         return 2;
     }
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isObject()) {
-        fail(QStringLiteral("待记录的结果文件不是 JSON 对象：%1").arg(recordPath));
+        fail(i18n::text("cli.compat.error.recordNotJsonObject").arg(recordPath));
         return 2;
     }
     CompatRecordOptions options;
@@ -757,13 +754,13 @@ int compatRecordMode(const QCommandLineParser &parser)
         return 1;
     }
     if (!result.changed) {
-        say(QStringLiteral("证据记录未变化，台账保持不变：%1（共 %2 条）")
+        say(i18n::text("cli.compat.result.unchanged")
                 .arg(result.key)
                 .arg(result.recordCount));
     } else {
-        say(QStringLiteral("%1：%2（共 %3 条）")
-                .arg(result.replaced ? QStringLiteral("已覆盖同一组合结果")
-                                     : QStringLiteral("已记录证据结果"),
+        say(i18n::text("cli.compat.result.recorded")
+                .arg(result.replaced ? i18n::text("cli.compat.result.overwritten")
+                                     : i18n::text("cli.compat.result.appended"),
                      result.key)
                 .arg(result.recordCount));
     }
@@ -779,19 +776,19 @@ int modsMode(const QCommandLineParser &parser, const QString &cacheRoot,
 {
     const auto modFiles = parser.values(QStringLiteral("mod-add"));
     if (modFiles.isEmpty()) {
-        fail(QStringLiteral("--mod-add 至少需要一个模组 JAR 文件"));
+        fail(i18n::text("cli.mods.error.missingModFile"));
         return 2;
     }
     QString modsDir = parser.value(QStringLiteral("mods-dir"));
     if (modsDir.isEmpty() && parser.isSet(QStringLiteral("instance")))
         modsDir = QDir(parser.value(QStringLiteral("instance"))).filePath(QStringLiteral("mods"));
     if (modsDir.trimmed().isEmpty()) {
-        fail(QStringLiteral("模组模式需要 --instance <实例目录> 或 --mods-dir <mods 目录>"));
+        fail(i18n::text("cli.mods.error.missingModsDir"));
         return 2;
     }
     const auto versionDir = parser.value(QStringLiteral("version-dir"));
     if (versionDir.trimmed().isEmpty()) {
-        fail(QStringLiteral("模组模式需要 --version-dir <实例的版本目录>（用于核对加载器与游戏版本）"));
+        fail(i18n::text("cli.mods.error.missingVersionDir"));
         return 2;
     }
     ModDependencyTarget target;
@@ -803,7 +800,7 @@ int modsMode(const QCommandLineParser &parser, const QString &cacheRoot,
         QString javaError;
         const auto runtime = inspectJava(java, &javaError);
         if (runtime.major <= 0) {
-            fail(QStringLiteral("无法识别 --java 的版本：%1")
+            fail(i18n::text("cli.mods.error.unknownJavaVersion")
                      .arg(javaError.isEmpty() ? java : javaError));
             return 2;
         }
@@ -816,20 +813,20 @@ int modsMode(const QCommandLineParser &parser, const QString &cacheRoot,
     setup.cacheDirectory = QDir(cacheRoot).filePath(QStringLiteral("moddeps"));
     setup.sourcePolicy = policy;
     ModDependencyApp app(setup);
-    say(QStringLiteral("预览模组前置库（目标 mods：%1 · 版本目录：%2 · 下载源：%3）")
+    say(i18n::text("cli.mods.status.preview")
             .arg(target.modsDirectory, target.versionDirectory, policy.name()));
     const auto preview = app.preview(target, modFiles);
     say(modDependencyPreviewText(preview));
     if (!preview.ok) return 1;
     if (!parser.isSet(QStringLiteral("mods-confirm"))) {
-        say(QStringLiteral("（仅预览，未写入实例；加 --mods-confirm 确认添加并补齐前置库）"));
+        say(i18n::text("cli.mods.status.previewOnly"));
         return 0;
     }
     if (!preview.installable()) {
-        fail(QStringLiteral("存在待处理项，未添加或覆盖任何文件。"));
+        fail(i18n::text("cli.mods.error.pendingItems"));
         return 1;
     }
-    say(QStringLiteral("确认执行：仅写入实例 mods 目录，不覆盖已有文件…"));
+    say(i18n::text("cli.mods.status.confirm"));
     const auto result = app.confirm(preview);
     say(modDependencyInstallText(result));
     return result.ok ? 0 : 1;
@@ -838,127 +835,149 @@ int modsMode(const QCommandLineParser &parser, const QString &cacheRoot,
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
-    app.setApplicationName("launcher-cli");
+    // 与 GUI main 的 applicationName 保持一致：QStandardPaths::AppDataLocation 由应用名决定，
+    // CLI 与界面才能共享 language.txt、lang/ 外置语言目录及其他应用数据。
+    app.setApplicationName("Local Launcher");
+    // 与 GUI main 同一入口：按保存选择/系统语言载入界面语言（未调用时 i18n 固定用内置简中）。
+    i18n::initialize();
+    // --lang 需在构建帮助文本前生效（parser.process 遇到 --help 会立即打印并退出）。
+    for (int index = 1; index < argc; ++index) {
+        const QString argument = QString::fromLocal8Bit(argv[index]);
+        QString languageCode;
+        if (argument == QStringLiteral("--lang") && index + 1 < argc)
+            languageCode = QString::fromLocal8Bit(argv[index + 1]);
+        else if (argument.startsWith(QStringLiteral("--lang=")))
+            languageCode = argument.mid(QStringLiteral("--lang=").size());
+        if (languageCode.isEmpty())
+            continue;
+        languageCode = languageCode.trimmed();
+        if (i18n::availableLanguages().contains(languageCode))
+            i18n::selectLanguage(languageCode);
+        break;
+    }
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("安装原版游戏与 Java 运行时、校验本地安装并启动游戏的命令行工具"));
+        i18n::text("cli.help.description"));
     parser.addHelpOption();
-    parser.addOption({QStringLiteral("install"), QStringLiteral("安装指定版本"), QStringLiteral("版本")});
-    parser.addOption({QStringLiteral("install-java"), QStringLiteral("下载并准备 Java 运行时"),
-                      QStringLiteral("组件")});
+    parser.addOption({QStringLiteral("lang"), i18n::text("cli.help.option.lang"),
+                      i18n::text("cli.help.value.languageCode")});
+    parser.addOption({QStringLiteral("install"), i18n::text("cli.help.option.install"), i18n::text("cli.help.value.version")});
+    parser.addOption({QStringLiteral("install-java"), i18n::text("cli.help.option.installJava"),
+                      i18n::text("cli.help.value.component")});
     parser.addOption({QStringLiteral("install-optifine"),
-                      QStringLiteral("独立安装 OptiFine，格式 <游戏版本>:<构建>"),
-                      QStringLiteral("选择")});
+                      i18n::text("cli.help.option.installOptifine"),
+                      i18n::text("cli.help.value.selection")});
     parser.addOption({QStringLiteral("optifine-package"),
-                      QStringLiteral("玩家从 OptiFine 官网取得的本地安装包"),
-                      QStringLiteral("文件")});
+                      i18n::text("cli.help.option.optifinePackage"),
+                      i18n::text("cli.help.value.file")});
     parser.addOption({QStringLiteral("optifine-source-url"),
-                      QStringLiteral("已登记的发布方许可自动获取地址"), QStringLiteral("地址")});
+                      i18n::text("cli.help.option.optifineSourceUrl"), i18n::text("cli.help.value.address")});
     parser.addOption({QStringLiteral("optifine-source-sha1"),
-                      QStringLiteral("许可来源安装包的 SHA1"), QStringLiteral("SHA1")});
+                      i18n::text("cli.help.option.optifineSourceSha1"), QStringLiteral("SHA1")});
     parser.addOption({QStringLiteral("optifine-source-size"),
-                      QStringLiteral("许可来源安装包的字节数"), QStringLiteral("字节")});
+                      i18n::text("cli.help.option.optifineSourceSize"), i18n::text("cli.help.value.bytes")});
     parser.addOption({QStringLiteral("optifine-source-publisher"),
-                      QStringLiteral("许可来源说明"), QStringLiteral("说明")});
-    parser.addOption({QStringLiteral("verify"), QStringLiteral("校验本地安装"), QStringLiteral("版本")});
-    parser.addOption({QStringLiteral("launch"), QStringLiteral("启动游戏（需要 --java）"),
-                      QStringLiteral("版本")});
-    parser.addOption({QStringLiteral("game-root"), QStringLiteral("启动器管理的游戏目录"),
-                      QStringLiteral("目录")});
-    parser.addOption({QStringLiteral("java-root"), QStringLiteral("启动器管理的 Java 目录"),
-                      QStringLiteral("目录")});
-    parser.addOption({QStringLiteral("cache"), QStringLiteral("版本清单缓存目录"), QStringLiteral("目录")});
-    parser.addOption({QStringLiteral("reuse-root"), QStringLiteral("可只读复用的现有游戏目录"),
-                      QStringLiteral("目录")});
-    parser.addOption({QStringLiteral("system-java"), QStringLiteral("优先复用的本机 Java"),
-                      QStringLiteral("路径")});
-    parser.addOption({QStringLiteral("java"), QStringLiteral("启动用的 Java 可执行文件"),
-                      QStringLiteral("路径")});
-    parser.addOption({QStringLiteral("version-dir"), QStringLiteral("直接指定版本目录"),
-                      QStringLiteral("目录")});
-    parser.addOption({QStringLiteral("instance"), QStringLiteral("游戏实例可写目录"),
-                      QStringLiteral("目录")});
-    parser.addOption({QStringLiteral("player"), QStringLiteral("离线玩家名"), QStringLiteral("名称")});
-    parser.addOption({QStringLiteral("wait"), QStringLiteral("启动后等待秒数"), QStringLiteral("秒")});
-    parser.addOption({QStringLiteral("width"), QStringLiteral("窗口宽度"), QStringLiteral("像素")});
-    parser.addOption({QStringLiteral("height"), QStringLiteral("窗口高度"), QStringLiteral("像素")});
-    parser.addOption({QStringLiteral("major"), QStringLiteral("Java 主版本（下载运行时）"),
-                      QStringLiteral("版本")});
-    parser.addOption({QStringLiteral("source"), QStringLiteral("下载源：official 或 bmclapi"),
-                      QStringLiteral("来源")});
+                      i18n::text("cli.help.option.optifineSourcePublisher"), i18n::text("cli.help.value.note")});
+    parser.addOption({QStringLiteral("verify"), i18n::text("cli.help.option.verify"), i18n::text("cli.help.value.version")});
+    parser.addOption({QStringLiteral("launch"), i18n::text("cli.help.option.launch"),
+                      i18n::text("cli.help.value.version")});
+    parser.addOption({QStringLiteral("game-root"), i18n::text("cli.help.option.gameRoot"),
+                      i18n::text("cli.help.value.directory")});
+    parser.addOption({QStringLiteral("java-root"), i18n::text("cli.help.option.javaRoot"),
+                      i18n::text("cli.help.value.directory")});
+    parser.addOption({QStringLiteral("cache"), i18n::text("cli.help.option.cache"), i18n::text("cli.help.value.directory")});
+    parser.addOption({QStringLiteral("reuse-root"), i18n::text("cli.help.option.reuseRoot"),
+                      i18n::text("cli.help.value.directory")});
+    parser.addOption({QStringLiteral("system-java"), i18n::text("cli.help.option.systemJava"),
+                      i18n::text("cli.help.value.path")});
+    parser.addOption({QStringLiteral("java"), i18n::text("cli.help.option.java"),
+                      i18n::text("cli.help.value.path")});
+    parser.addOption({QStringLiteral("version-dir"), i18n::text("cli.help.option.versionDir"),
+                      i18n::text("cli.help.value.directory")});
+    parser.addOption({QStringLiteral("instance"), i18n::text("cli.help.option.instance"),
+                      i18n::text("cli.help.value.directory")});
+    parser.addOption({QStringLiteral("player"), i18n::text("cli.help.option.player"), i18n::text("cli.help.value.name")});
+    parser.addOption({QStringLiteral("wait"), i18n::text("cli.help.option.wait"), i18n::text("cli.help.value.seconds")});
+    parser.addOption({QStringLiteral("width"), i18n::text("cli.help.option.width"), i18n::text("cli.help.value.pixels")});
+    parser.addOption({QStringLiteral("height"), i18n::text("cli.help.option.height"), i18n::text("cli.help.value.pixels")});
+    parser.addOption({QStringLiteral("major"), i18n::text("cli.help.option.major"),
+                      i18n::text("cli.help.value.version")});
+    parser.addOption({QStringLiteral("source"), i18n::text("cli.help.option.source"),
+                      i18n::text("cli.help.value.source")});
     parser.addOption({QStringLiteral("lock-source"),
-                      QStringLiteral("锁定 --source 指定的来源，不再自动换源")});
+                      i18n::text("cli.help.option.lockSource")});
     parser.addOption({QStringLiteral("allow-metadata-source-switch"),
-                      QStringLiteral("锁定来源缺元数据时，授权整组元数据（版本描述/资源索引/"
-                                     "Java 清单/加载器元数据）临时改用另一来源；文件仍只对选定"
-                                     "文件换源")});
+                      i18n::text("cli.help.option.allowMetadataSourceSwitch")});
     parser.addOption({QStringLiteral("local-file"),
-                      QStringLiteral("为暂停的文件提供本地补件：<相对路径>=<文件>"),
-                      QStringLiteral("映射")});
+                      i18n::text("cli.help.option.localFile"),
+                      i18n::text("cli.help.value.mapping")});
     parser.addOption({QStringLiteral("allow-file-source"),
-                      QStringLiteral("仅为指定文件临时换源：<相对路径>"),
-                      QStringLiteral("相对路径")});
-    parser.addOption({QStringLiteral("skip-java"), QStringLiteral("安装游戏时不准备 Java")});
+                      i18n::text("cli.help.option.allowFileSource"),
+                      i18n::text("cli.help.value.relativePath")});
+    parser.addOption({QStringLiteral("skip-java"), i18n::text("cli.help.option.skipJava")});
     parser.addOption({QStringLiteral("loader"),
-                      QStringLiteral("随原版安装模组加载器，例如 fabric、fabric:0.20.1、quilt、"
-                                     "quilt:0.24.0、forge:47.4.32、neoforge:47.1.106、"
-                                     "legacyfabric、legacyfabric:0.20.1、"
-                                     "liteloader 或 liteloader:1.12.2-SNAPSHOT"),
-                      QStringLiteral("加载器[:构建]")});
+                      i18n::text("cli.help.option.loader"),
+                      i18n::text("cli.help.value.loader")});
     parser.addOption({QStringLiteral("optifine"),
-                      QStringLiteral("随 --install 安装 OptiFine：独立安装（不选加载器）或 Forge 组合，"
-                                     "例如 HD_U_I6；与 --loader 一起按发布方依据核对"),
-                      QStringLiteral("构建")});
+                      i18n::text("cli.help.option.optifine"),
+                      i18n::text("cli.help.value.build")});
     parser.addOption({QStringLiteral("compat-check"),
-                      QStringLiteral("只读核对官方冻结清单全部版本 × 六目标平台的安装/启动方案")});
+                      i18n::text("cli.help.option.compatCheck")});
     parser.addOption({QStringLiteral("compat-record"),
-                      QStringLiteral("记录/回填一个精确组合的实机结果到证据台账（JSON 文件）"),
-                      QStringLiteral("文件")});
+                      i18n::text("cli.help.option.compatRecord"),
+                      i18n::text("cli.help.value.file")});
     parser.addOption({QStringLiteral("catalog-cache"),
-                      QStringLiteral("官方版本描述缓存目录（version_manifest_v2.json 与 versions/<sha1>.json）"),
-                      QStringLiteral("目录")});
+                      i18n::text("cli.help.option.catalogCache"),
+                      i18n::text("cli.help.value.directory")});
     parser.addOption({QStringLiteral("catalog-index"),
-                      QStringLiteral("catalog-index.json（默认取缓存父目录同名文件）"),
-                      QStringLiteral("文件")});
+                      i18n::text("cli.help.option.catalogIndex"),
+                      i18n::text("cli.help.value.file")});
     parser.addOption({QStringLiteral("catalog-snapshot"),
-                      QStringLiteral("catalog-snapshot.json（默认取缓存父目录同名文件）"),
-                      QStringLiteral("文件")});
+                      i18n::text("cli.help.option.catalogSnapshot"),
+                      i18n::text("cli.help.value.file")});
     parser.addOption({QStringLiteral("aux-dir"),
-                      QStringLiteral("task-47 附加缓存目录（url-to-local.json、asset-indexes、java/all.json）"),
-                      QStringLiteral("目录")});
+                      i18n::text("cli.help.option.auxDir"),
+                      i18n::text("cli.help.value.directory")});
     parser.addOption({QStringLiteral("workspace-root"),
-                      QStringLiteral("url-to-local.json 中工作区相对路径的解析根"),
-                      QStringLiteral("目录")});
+                      i18n::text("cli.help.option.workspaceRoot"),
+                      i18n::text("cli.help.value.directory")});
     parser.addOption({QStringLiteral("evidence"),
-                      QStringLiteral("--compat-check 使用的证据台账 JSON"), QStringLiteral("文件")});
+                      i18n::text("cli.help.option.evidence"), i18n::text("cli.help.value.file")});
     parser.addOption({QStringLiteral("ledger"),
-                      QStringLiteral("--compat-record 写入的证据台账 JSON"), QStringLiteral("文件")});
+                      i18n::text("cli.help.option.ledger"), i18n::text("cli.help.value.file")});
     parser.addOption({QStringLiteral("report"),
-                      QStringLiteral("--compat-check 的完整报告输出文件（忽略目录内）"),
-                      QStringLiteral("文件")});
+                      i18n::text("cli.help.option.report"),
+                      i18n::text("cli.help.value.file")});
     parser.addOption({QStringLiteral("replace"),
-                      QStringLiteral("--compat-record 覆盖同一精确组合已有但不同的记录")});
+                      i18n::text("cli.help.option.replace")});
     parser.addOption({QStringLiteral("now"),
-                      QStringLiteral("固定报告/记录时间的 ISO 8601 时间（可复现运行）"),
-                      QStringLiteral("时间")});
+                      i18n::text("cli.help.option.now"),
+                      i18n::text("cli.help.value.time")});
     parser.addOption({QStringLiteral("mod-add"),
-                      QStringLiteral("向实例添加模组并预览前置库，可重复指定多个 JAR"),
-                      QStringLiteral("模组文件")});
+                      i18n::text("cli.help.option.modAdd"),
+                      i18n::text("cli.help.value.modFile")});
     parser.addOption({QStringLiteral("mods-confirm"),
-                      QStringLiteral("确认执行模组添加与前置库补齐（默认只预览）")});
+                      i18n::text("cli.help.option.modsConfirm")});
     parser.addOption({QStringLiteral("mods-dir"),
-                      QStringLiteral("实例的 mods 目录（默认 <--instance>/mods；"
-                                     "模组添加与 Forge+OptiFine 组合放置共用）"),
-                      QStringLiteral("目录")});
+                      i18n::text("cli.help.option.modsDir"),
+                      i18n::text("cli.help.value.directory")});
     parser.addOption({QStringLiteral("mods-game-version"),
-                      QStringLiteral("显式指定实例游戏版本（默认从版本目录读取）"),
-                      QStringLiteral("版本")});
+                      i18n::text("cli.help.option.modsGameVersion"),
+                      i18n::text("cli.help.value.version")});
     parser.process(app);
+
+    if (parser.isSet(QStringLiteral("lang"))) {
+        QString languageError;
+        if (!i18n::selectLanguage(parser.value(QStringLiteral("lang")), &languageError)) {
+            fail(languageError);
+            return 2;
+        }
+    }
 
     DownloadSource source = downloadSourceFromEnvironment();
     if (parser.isSet(QStringLiteral("source"))
         && !parseDownloadSource(parser.value(QStringLiteral("source")), &source)) {
-        fail(QStringLiteral("无法识别的下载源：%1").arg(parser.value(QStringLiteral("source"))));
+        fail(i18n::text("cli.error.unknownDownloadSource").arg(parser.value(QStringLiteral("source"))));
         return 2;
     }
     // 来源改写由清单/安装/Java 模块按来源策略完成：自动模式先问首选来源，
@@ -989,7 +1008,6 @@ int main(int argc, char **argv)
                   + QStringLiteral("/cache");
         return modsMode(parser, cacheRoot, policy);
     }
-    fail(QStringLiteral("需要 --compat-check、--compat-record、--install、--install-java、"
-                        "--install-optifine、--verify、--launch 或 --mod-add 之一；--help 查看用法"));
+    fail(i18n::text("cli.error.noMode"));
     return 2;
 }

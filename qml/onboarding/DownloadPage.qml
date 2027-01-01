@@ -6,21 +6,20 @@ import org.kde.kirigami as Kirigami
 ColumnLayout {
     id: root
     property var controller: null
-    property string title: "下载源与代理"
+    property string title: qsTrId("home.onboarding.step.download")
     spacing: Kirigami.Units.largeSpacing
             
     Kirigami.Heading {
         Layout.fillWidth: true
         level: 2
-        text: "下载源与代理"
+        text: qsTrId("home.onboarding.step.download")
     }
 
     QQC2.Label {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         color: Kirigami.Theme.textColor
-        text: "自动模式按轻量测速缓存选择更快的下载源，失败时按文件回退另一来源；"
-              + "锁定下载源后不会在未经许可的情况下改用其他来源。"
+        text: qsTrId("home.onboarding.download.intro")
     }
 
     QQC2.ButtonGroup {
@@ -31,7 +30,7 @@ ColumnLayout {
     QQC2.RadioButton {
         id: autoSource
         Layout.fillWidth: true
-        text: "自动（测速选优，失败按文件换源）"
+        text: qsTrId("home.onboarding.download.source.auto")
         checked: !root.controller || root.controller.downloadSourceMode === 0
         onToggled: {
             if (checked && root.controller)
@@ -41,7 +40,7 @@ ColumnLayout {
     QQC2.RadioButton {
         id: officialSource
         Layout.fillWidth: true
-        text: "仅官方源（锁定下载源）"
+        text: qsTrId("home.onboarding.download.source.official")
         checked: root.controller && root.controller.downloadSourceMode === 1
         onToggled: {
             if (checked && root.controller)
@@ -51,7 +50,7 @@ ColumnLayout {
     QQC2.RadioButton {
         id: bmclSource
         Layout.fillWidth: true
-        text: "仅 BMCLAPI（锁定下载源）"
+        text: qsTrId("home.onboarding.download.source.bmcl")
         checked: root.controller && root.controller.downloadSourceMode === 2
         onToggled: {
             if (checked && root.controller)
@@ -62,18 +61,18 @@ ColumnLayout {
     Kirigami.Heading {
         Layout.fillWidth: true
         level: 3
-        text: "代理"
+        text: qsTrId("home.onboarding.download.proxy.title")
     }
 
     RowLayout {
         Layout.fillWidth: true
         spacing: Kirigami.Units.largeSpacing
 
-        QQC2.Label { text: "代理模式" }
+        QQC2.Label { text: qsTrId("home.onboarding.download.proxy.mode") }
         QQC2.ComboBox {
             id: proxyCombo
             Layout.preferredWidth: Kirigami.Units.gridUnit * 18
-            model: ["跟随系统", "直连", "HTTP 代理", "SOCKS5 代理"]
+            model: [qsTrId("home.onboarding.download.proxy.system"), qsTrId("home.onboarding.download.proxy.direct"), qsTrId("home.onboarding.download.proxy.http"), qsTrId("home.onboarding.download.proxy.socks5")]
             currentIndex: root.controller ? root.controller.proxyMode : 0
             onActivated: {
                 if (root.controller)

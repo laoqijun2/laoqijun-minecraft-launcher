@@ -94,6 +94,10 @@ public:
     bool catalogEmpty() const { return m_entries.isEmpty(); }
     bool searchActive() const { return !m_search.isEmpty(); }
 
+    // 语言热切换后按稳定状态重算分区/类型标签与检索词，保留搜索词、类型过滤与折叠状态；
+    // 已加载的清单不重新取数。
+    void retranslate();
+
     // 当前展开的分区键（含搜索时的临时展开状态）。
     Q_INVOKABLE QStringList expandedPartitions() const;
     // 读取某一行的全部角色，供 QML 做详情或选中判断。
@@ -127,6 +131,8 @@ private:
     bool matches(const Entry &entry, const QStringList &tokens) const;
     bool matchesType(const Entry &entry) const;
     bool partitionExpanded(VersionPartition partition) const;
+    void refreshSearchText();
+    QVector<Row> computedRows(int *visibleVersions) const;
     void rebuild();
     QString formatReleaseDate(const QString &releaseTime) const;
 

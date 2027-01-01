@@ -9,6 +9,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQml.Models
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 QQC2.ApplicationWindow {
     id: root
@@ -16,7 +17,7 @@ QQC2.ApplicationWindow {
     // 由实例窗口在创建时传入（Qt.createComponent(...).createObject(null, { instanceId: ... })）。
     required property string instanceId
 
-    title: "导出整合包"
+    title: qsTrId("pack.export.window.title")
     visible: false
     width: 860
     height: 680
@@ -28,7 +29,10 @@ QQC2.ApplicationWindow {
     readonly property bool hasController: root.controller !== null && root.controller !== undefined
     readonly property bool busy: root.hasController ? root.controller.busy === true : false
     readonly property var exportInfoData: root.hasController ? (root.controller.exportInfo || ({})) : ({})
-    readonly property var itemList: root.hasController ? (root.controller.exportItems || []) : []
+    readonly property var itemList: {
+        var lang = root.i18nLanguage
+        return root.hasController ? (root.controller.exportItems || []) : []
+    }
     readonly property real progressValue: root.hasController ? Number(root.controller.progress) : -1
 
     // ---- 树形导出列表：后端给出扁平先序条目；QML 只做层级缩进、展开/折叠、三态显示与筛选，
@@ -179,14 +183,85 @@ QQC2.ApplicationWindow {
     // 未提交的来源 ID 草稿：{ "行:字段": { value, base } }。控制器响应 setModIds 会刷新条目，
     // 草稿按行保留尚未提交的输入；base 记录编辑开始时的控制器值，条目被其他操作更新后草稿自动失效。
     property var idDrafts: ({})
-    property string localError: ""
-    property string localMessage: ""
+    // 当前界面语言：让读取控制器文案的绑定在热切换后重算（不依赖业务信号）。
+    readonly property string i18nLanguage: (typeof i18n !== "undefined" && i18n !== null) ? String(i18n.language || "") : ""
+    // 本窗口的状态/错误保存“文案工厂 + 原始动态文本 + 所属操作的消息快照”，展示为只读绑定；
+    // 切换界面语言后随重译自动刷新：稳定键消息按当前语言重渲染，原始外部文本原样直通。
+    property var localErrorSpec: null
+    property string localErrorRaw: ""
+    property var localErrorSnapshot: null
+    readonly property string localError: {
+        var lang = root.i18nLanguage
+        if (root.localErrorSnapshot) return root.renderMessageSnapshot(root.localErrorSnapshot)
+        return root.localErrorRaw.length > 0 ? root.localErrorRaw : (root.localErrorSpec ? root.localErrorSpec() : "")
+    }
+    property var localMessageSpec: null
+    property string localMessageRaw: ""
+    property var localMessageSnapshot: null
+    readonly property string localMessage: {
+        var lang = root.i18nLanguage
+        if (root.localMessageSnapshot) return root.renderMessageSnapshot(root.localMessageSnapshot)
+        return root.localMessageRaw.length > 0 ? root.localMessageRaw : (root.localMessageSpec ? root.localMessageSpec() : "")
+    }
+
+    function setLocalError(spec, raw, snapshot) {
+        root.localErrorSpec = spec || null
+        root.localErrorRaw = raw || ""
+        root.localErrorSnapshot = snapshot || null
+    }
+    function setLocalMessage(spec, raw, snapshot) {
+        root.localMessageSpec = spec || null
+        root.localMessageRaw = raw || ""
+        root.localMessageSnapshot = snapshot || null
+    }
+    // 控制器状态快照：保留所属操作的稳定消息（token 或 稳定键+参数），读取时才按当前语言渲染。
+    function renderMessageSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== "object") return ""
+        if (snapshot.token !== undefined && snapshot.token !== null && root.hasController
+                && typeof root.controller.messageText === "function") {
+            var tokenText = root.controller.messageText(snapshot.token)
+            if (tokenText !== undefined && tokenText !== null && String(tokenText).length > 0)
+                return String(tokenText)
+        }
+        var key = snapshot.key !== undefined && snapshot.key !== null ? String(snapshot.key) : ""
+        if (key.length > 0) {
+            if (typeof i18n !== "undefined" && i18n !== null && typeof i18n.text === "function")
+                return String(i18n.text(key, snapshot.args || []))
+            return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : key)
+        }
+        if (snapshot.raw !== undefined && snapshot.raw !== null)
+            return String(snapshot.raw)
+        return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : "")
+    }
+    function controllerMessageSnapshot(kind) {
+        if (!root.hasController) return null
+        var value = kind === "error" ? root.controller.errorMessage : root.controller.statusMessage
+        if (!value || typeof value !== "object") return null
+        if (value.token !== undefined && value.token !== null) return value
+        if (value.key !== undefined && value.key !== null && String(value.key).length > 0) return value
+        if (value.raw !== undefined && value.raw !== null) return value
+        return null
+    }
+    function snapshotControllerError() {
+        var snap = root.controllerMessageSnapshot("error")
+        if (snap) { root.setLocalError(null, "", snap); return true }
+        var err = String(root.controller.error || "")
+        if (err.length > 0) { root.setLocalError(null, err); return true }
+        return false
+    }
+    function snapshotControllerMessage() {
+        var snap = root.controllerMessageSnapshot("status")
+        if (snap) { root.setLocalMessage(null, "", snap); return true }
+        var status = String(root.controller.status || "")
+        if (status.length > 0) { root.setLocalMessage(null, status); return true }
+        return false
+    }
     property bool localSuccess: false
     property string exportedPath: ""
 
     function loaderLabel(key) {
         var name = String(key || "").trim().toLowerCase()
-        if (name === "" || name === "none") return "原版"
+        if (name === "" || name === "none") return qsTrId("pack.common.vanilla")
         if (name === "fabric") return "Fabric"
         if (name === "quilt") return "Quilt"
         if (name === "forge") return "Forge"
@@ -207,11 +282,24 @@ QQC2.ApplicationWindow {
     }
 
     function platformChoices(entry) {
-        var list = ["（选择平台）", "modrinth", "curseforge"]
+        var list = ["", "modrinth", "curseforge"]
         var current = String(entry && entry.platform || "").trim().toLowerCase()
         if (current.length > 0 && list.indexOf(current) < 0)
             list.push(current)
         return list
+    }
+
+    // 平台值到显示文案的映射：空值（未选择哨兵）显示本地化占位文案，其余平台 id 原样显示。
+    function platformLabel(value) {
+        return value === "" ? qsTrId("pack.export.platform.placeholder") : String(value)
+    }
+
+    function platformChoiceLabels(entry) {
+        var choices = root.platformChoices(entry)
+        var labels = []
+        for (var i = 0; i < choices.length; ++i)
+            labels.push(root.platformLabel(choices[i]))
+        return labels
     }
 
     function platformIndex(entry) {
@@ -226,8 +314,11 @@ QQC2.ApplicationWindow {
     function pathOf(entry) {
         if (!entry)
             return ""
-        var p = String(entry.path || "").trim()
-        return p.length > 0 ? p : String(entry.title || "").trim()
+        // 路径/标题是原始数据：只用 trim 判断是否为空，展示时保留原值。
+        var p = String(entry.path || "")
+        if (p.trim().length > 0) return p
+        var title = String(entry.title || "")
+        return title.trim().length > 0 ? title : ""
     }
 
     function depthOf(entry) {
@@ -422,8 +513,8 @@ QQC2.ApplicationWindow {
         if (!entry || entry.isPatch !== true)
             return ""
         if (entry.selected === true)
-            return "已确认可分发：补丁随包放入 data；replacement、原游戏本体、OptiFine 二进制与探针不会打包。"
-        return "补丁默认不选：只有你确认有权分发时才勾选「确认可分发」；replacement、原游戏本体、OptiFine 二进制与探针不会打包。"
+            return qsTrId("pack.export.patchNote.confirmed")
+        return qsTrId("pack.export.patchNote.default")
     }
 
     // ---- 来源 ID 草稿：控制器 exportChanged 会刷新条目；未提交的输入按行保存在这里，避免刷新时丢值 ----
@@ -498,26 +589,26 @@ QQC2.ApplicationWindow {
         if (!entry)
             return ""
         if (root.isPatchEntry(entry))
-            return "补丁"
+            return qsTrId("pack.export.kind.patch")
         if (entry.isMod === true)
-            return "模组"
+            return qsTrId("pack.export.kind.mod")
         if (root.isDirEntry(entry))
-            return "目录"
+            return qsTrId("pack.export.kind.directory")
         if (String(entry.path || "").indexOf("mods/") === 0)
-            return "mods 内文件"
-        return "文件"
+            return qsTrId("pack.export.kind.modsFile")
+        return qsTrId("pack.export.kind.file")
     }
 
     function itemTitle(entry) {
         if (!entry)
             return ""
-        var title = String(entry.title || "").trim()
-        if (title.length > 0)
+        var title = String(entry.title || "")
+        if (title.trim().length > 0)
             return title
-        var path = String(entry.path || "").trim()
-        if (path.length > 0)
+        var path = String(entry.path || "")
+        if (path.trim().length > 0)
             return path
-        return "未命名内容"
+        return qsTrId("pack.common.unnamedContent")
     }
 
     // 状态标签沿用旧文案（放入 data / 写入 mods.txt / ID 不完整 / 不导出 / 部分选择），
@@ -526,20 +617,20 @@ QQC2.ApplicationWindow {
         if (!entry)
             return ""
         if (root.isPatchEntry(entry))
-            return entry.selected === true ? "放入 data" : "不导出"
+            return entry.selected === true ? qsTrId("pack.export.state.bundleToData") : qsTrId("pack.export.state.notExported")
         if (root.isDirEntry(entry)) {
             if (root.isRowPartial(pos, entry))
-                return "部分选择"
-            return entry.selected === true ? "放入 data" : "不导出"
+                return qsTrId("pack.export.state.partialSelection")
+            return entry.selected === true ? qsTrId("pack.export.state.bundleToData") : qsTrId("pack.export.state.notExported")
         }
         if (entry.isMod === true) {
             if (entry.selected === true)
-                return "放入 data"
+                return qsTrId("pack.export.state.bundleToData")
             if (root.modeOf(entry) === "exclude")
-                return "不导出"
-            return root.idsComplete(entry) ? "写入 mods.txt" : "ID 不完整"
+                return qsTrId("pack.export.state.notExported")
+            return root.idsComplete(entry) ? qsTrId("pack.export.state.writeManifest") : qsTrId("pack.export.state.incompleteIds")
         }
-        return entry.selected === true ? "放入 data" : "不导出"
+        return entry.selected === true ? qsTrId("pack.export.state.bundleToData") : qsTrId("pack.export.state.notExported")
     }
 
     function itemStateColor(entry, pos) {
@@ -570,55 +661,55 @@ QQC2.ApplicationWindow {
             return ""
         if (root.isDirEntry(entry)) {
             if (root.isRowPartial(pos, entry))
-                return "部分选中：展开后可逐项调整；目录内的模组按各自状态（随包 / 仅写清单 / 排除）导出。"
+                return qsTrId("pack.export.hint.dirPartial")
             if (entry.selected === true)
-                return inMods ? "整个 mods 目录随包：其中启用的 .jar 放入 data（不写 mods.txt），.disabled 与其他文件仍不导出。"
-                              : "整个目录随包放入 data。"
-            return inMods ? "未勾选：取消勾选后其中启用的 .jar 恢复「仅写清单」，.disabled 与其他文件不导出。"
-                         : "未勾选：不导出这个目录（按顶层一次勾选）。"
+                return inMods ? qsTrId("pack.export.hint.modsDirBundled")
+                              : qsTrId("pack.export.hint.dirBundled")
+            return inMods ? qsTrId("pack.export.hint.modsDirUnchecked")
+                         : qsTrId("pack.export.hint.dirUnchecked")
         }
         if (entry.isMod !== true) {
             if (entry.selected === true)
-                return inMods ? "随包放入 data（不是 .jar 模组，不写入 mods.txt）。"
-                             : "随包放入 data（普通文件，不写入 mods.txt）。"
-            return "未勾选：不导出这个文件。"
+                return inMods ? qsTrId("pack.export.hint.modsNonJarBundled")
+                             : qsTrId("pack.export.hint.fileBundled")
+            return qsTrId("pack.export.hint.fileUnchecked")
         }
         var complete = root.idsComplete(entry)
         var mode = root.modeOf(entry)
         if (mode === "exclude")
-            return "已明确排除：不放入 data，也不写入 mods.txt（无需来源 ID）；不会重复写入清单。"
+            return qsTrId("pack.export.hint.excluded")
         if (mode === "bundle" || entry.selected === true) {
-            return complete ? "随包放入 data；不写入 mods.txt（不会同时写入清单）；来源 ID 已保留，重新导出时会记住来源。"
-                            : "随包放入 data；不写入 mods.txt，导入时直接复制文件（无需来源 ID，也不会重复写入清单）。"
+            return complete ? qsTrId("pack.export.hint.bundleWithIds")
+                            : qsTrId("pack.export.hint.bundleNoIds")
         }
         if (complete)
-            return "仅写清单：不放入 data，只在 mods.txt 记录来源，导入时按 ID 下载（需要联网）；随包与清单不会重复。"
-        return "仅写清单但来源 ID 不完整：请选择平台（modrinth / curseforge）并填写项目、版本 ID，改为「随包」，或明确「排除」；否则无法导出。"
+            return qsTrId("pack.export.hint.manifestOnly")
+        return qsTrId("pack.export.hint.manifestIncomplete")
     }
 
     function itemErrorText(entry) {
         if (!entry || entry.isMod !== true)
             return ""
         var err = String(entry.error || "").trim()
-        return err.length > 0 ? "识别失败：" + err : ""
+        return err.length > 0 ? qsTrId("pack.export.error.identifyFailed").arg(err) : ""
     }
 
     function selectionHint() {
         if (!root.hasController)
-            return "整合包控制器不可用，暂时无法导出。"
+            return qsTrId("pack.export.error.controllerUnavailable")
         if (!root.infoReady)
             return ""
         if (root.invalidUnselectedCount > 0)
-            return "有 " + root.invalidUnselectedCount + " 个模组未放入 data 且来源 ID 不完整：请点「识别模组」或手动选择平台并填写项目、版本 ID，或勾选「放入 data」/ 将状态改为「排除」；否则无法导出。"
+            return qsTrId("pack.export.hint.invalidUnselected").arg(root.invalidUnselectedCount)
         if (root.itemList.length === 0)
-            return "这个实例没有可导出的文件；导出后包内只有游戏版本与加载器信息。"
+            return qsTrId("pack.export.hint.noFiles")
         var parts = []
-        parts.push("放入 data：" + root.selectedCount + " 项")
+        parts.push(qsTrId("pack.export.hint.dataCount").arg(root.selectedCount))
         if (root.remoteCount > 0)
-            parts.push("写入 mods.txt：" + root.remoteCount + " 个远程模组")
+            parts.push(qsTrId("pack.export.hint.manifestCount").arg(root.remoteCount))
         if (root.skippedCount > 0)
-            parts.push("不导出：" + root.skippedCount + " 项")
-        return parts.join("；") + "。"
+            parts.push(qsTrId("pack.export.hint.skippedCount").arg(root.skippedCount))
+        return parts.join(qsTrId("pack.common.listSeparator")) + qsTrId("pack.common.sentenceEnd")
     }
 
     function selectionHintColor() {
@@ -631,14 +722,15 @@ QQC2.ApplicationWindow {
         if (!root.infoReady)
             return ""
         var info = root.exportInfoData
-        var parts = ["实例：" + (String(info.name || "").trim() || "未命名")]
-        parts.push("游戏版本 " + String(info.minecraft || "?"))
+        var name = String(info.name || "")
+        var parts = [qsTrId("pack.export.info.instance").arg(name.trim().length > 0 ? name : qsTrId("pack.common.unnamedInstance"))]
+        parts.push(qsTrId("pack.common.gameVersion").arg(String(info.minecraft || "?")))
         var loader = String(info.loader || "none")
         if (loader.length === 0 || loader === "none") {
-            parts.push("加载器 原版")
+            parts.push(qsTrId("pack.common.loaderVanilla"))
         } else {
             var version = String(info.loaderVersion || "").trim()
-            parts.push("加载器 " + root.loaderLabel(loader) + (version.length > 0 ? " " + version : ""))
+            parts.push(qsTrId("pack.common.loader").arg(root.loaderLabel(loader) + (version.length > 0 ? " " + version : "")))
         }
         return parts.join(" · ")
     }
@@ -646,6 +738,7 @@ QQC2.ApplicationWindow {
     // 只展示本窗口自己的状态：控制器进度/状态仅在本次任务进行中读取，结束后快照到
     // localMessage / localError；其他窗口任务的状态、错误与结果不会出现在这里。
     function statusLine() {
+        var lang = root.i18nLanguage
         if (root.localError.length > 0)
             return root.localError
         if (root.localMessage.length > 0)
@@ -668,8 +761,8 @@ QQC2.ApplicationWindow {
     }
 
     function clearFeedback() {
-        root.localError = ""
-        root.localMessage = ""
+        root.setLocalError(null)
+        root.setLocalMessage(null)
         root.localSuccess = false
         root.cancelRequested = false
         root.ownExport = false
@@ -694,11 +787,8 @@ QQC2.ApplicationWindow {
         if (!root.busy) {
             root.ownBusy = false
             root.ownTask = ""
-            var err = String(root.controller.error || "")
-            if (err.length > 0)
-                root.localError = err
-            else if (!accepted)
-                root.localError = "无法读取要导出的实例，请点「重新读取」重试。"
+            if (!root.snapshotControllerError() && !accepted)
+                root.setLocalError(function() { return qsTrId("pack.export.error.readFailed") })
         }
     }
 
@@ -717,17 +807,19 @@ QQC2.ApplicationWindow {
     function finishOwnTask() {
         var ended = root.ownTask
         var err = String(root.controller.error || "")
-        var status = String(root.controller.status || "")
         var cancelled = root.cancelRequested
         if (cancelled) {
-            root.localMessage = err.length > 0 ? err : "已取消。"
+            if (err.length > 0)
+                root.snapshotControllerError()
+            else
+                root.setLocalMessage(function() { return qsTrId("pack.common.cancelled") })
             root.localSuccess = false
             root.cancelRequested = false
         } else if (err.length > 0) {
-            root.localError = err
+            root.snapshotControllerError()
             root.localSuccess = false
         } else {
-            root.localMessage = status
+            root.snapshotControllerMessage()
         }
         if (ended === "prepare" || ended === "identify")
             root.clearAllIdDrafts()
@@ -763,10 +855,10 @@ QQC2.ApplicationWindow {
         // 只取消本窗口发起且仍在进行的任务；其他窗口的任务不归本窗口取消。
         if (!root.hasController || !root.busy || root.ownTask.length === 0)
             return
-        root.localError = ""
+        root.setLocalError(null)
         root.localSuccess = false
         root.cancelRequested = true
-        root.localMessage = "正在取消…"
+        root.setLocalMessage(function() { return qsTrId("pack.common.cancelRequested") })
         root.controller.cancel()
     }
 
@@ -775,7 +867,7 @@ QQC2.ApplicationWindow {
             return
         root.clearFeedback()
         if (!root.infoReady) {
-            root.localError = "请等待实例文件读取完成后再识别模组。"
+            root.setLocalError(function() { return qsTrId("pack.export.error.identifyWait") })
             return
         }
         root.ownTask = "identify"
@@ -784,11 +876,8 @@ QQC2.ApplicationWindow {
         if (!root.busy) {
             root.ownBusy = false
             root.ownTask = ""
-            var err = String(root.controller.error || "")
-            if (err.length > 0)
-                root.localError = err
-            else if (!accepted)
-                root.localError = "无法开始识别模组，请稍后重试。"
+            if (!root.snapshotControllerError() && !accepted)
+                root.setLocalError(function() { return qsTrId("pack.export.error.identifyStart") })
         }
     }
 
@@ -798,8 +887,6 @@ QQC2.ApplicationWindow {
             return
         root.clearFeedback()
         var cleanPlatform = String(platform || "").trim().toLowerCase()
-        if (cleanPlatform === "（选择平台）")
-            cleanPlatform = ""
         var row = Number(index)
         root.controller.setModIds(row, cleanPlatform, String(projectId || "").trim(), String(versionId || "").trim())
         // 控制器已采纳本行输入：清掉本行草稿，让文本回到控制器中的规范值；其他行的未提交输入保留。
@@ -830,22 +917,22 @@ QQC2.ApplicationWindow {
             return
         root.clearFeedback()
         if (!root.infoReady) {
-            root.localError = "请等待实例文件读取完成后再导出。"
+            root.setLocalError(function() { return qsTrId("pack.export.error.exportWait") })
             return
         }
         if (root.invalidUnselectedCount > 0) {
-            root.localError = "还有 " + root.invalidUnselectedCount + " 个未放入 data 的模组缺少完整来源 ID，请先补齐、勾选「放入 data」或将状态改为「排除」。"
+            root.setLocalError(function() { return qsTrId("pack.export.error.invalidUnselected").arg(root.invalidUnselectedCount) })
             return
         }
         var url = String(outputUrl || "").trim()
         if (url.length === 0) {
-            root.localError = "请先选择本地保存位置。"
+            root.setLocalError(function() { return qsTrId("pack.export.error.savePathRequired") })
             return
         }
         var info = root.controller.exportInfo || ({})
         var name = String(nameField.text || "").trim() || String(info.name || "").trim()
         if (name.length === 0) {
-            root.localError = "请填写整合包名称。"
+            root.setLocalError(function() { return qsTrId("pack.export.error.packNameRequired") })
             return
         }
         var version = String(versionField.text || "").trim() || String(info.version || "").trim() || "1.0.0"
@@ -859,11 +946,8 @@ QQC2.ApplicationWindow {
             root.ownBusy = false
             root.ownTask = ""
             root.ownExport = false
-            var err = String(root.controller.error || "")
-            if (err.length > 0)
-                root.localError = err
-            else if (!accepted)
-                root.localError = "无法开始导出，请稍后重试。"
+            if (!root.snapshotControllerError() && !accepted)
+                root.setLocalError(function() { return qsTrId("pack.export.error.exportStart") })
         }
     }
 
@@ -875,10 +959,12 @@ QQC2.ApplicationWindow {
         root.ownBusy = false
         root.ownTask = ""
         root.cancelRequested = false
-        root.localError = ""
+        root.setLocalError(null)
         root.localSuccess = true
         root.exportedPath = String(path || "")
-        root.localMessage = "已导出：" + (root.exportedPath.length > 0 ? root.exportedPath : "整合包")
+        root.setLocalMessage(function() {
+            return qsTrId("pack.export.message.exported").arg(root.exportedPath.length > 0 ? root.exportedPath : qsTrId("pack.export.exportedFallback"))
+        })
     }
 
     Component.onCompleted: {
@@ -941,7 +1027,7 @@ QQC2.ApplicationWindow {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
             Kirigami.Heading {
-                text: "导出为整合包"
+                text: qsTrId("pack.export.heading")
                 level: 2
                 color: Kirigami.Theme.textColor
             }
@@ -950,6 +1036,7 @@ QQC2.ApplicationWindow {
                 objectName: "packExportInstanceInfo"
                 visible: text.length > 0
                 text: root.infoLine()
+                textFormat: Text.PlainText
                 color: Kirigami.Theme.neutralTextColor
                 elide: Text.ElideMiddle
                 Layout.maximumWidth: root.width * 0.62
@@ -975,6 +1062,7 @@ QQC2.ApplicationWindow {
                 objectName: "packExportStatusText"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
                 color: root.statusColor()
                 text: root.statusLine()
             }
@@ -982,7 +1070,7 @@ QQC2.ApplicationWindow {
                 objectName: "packExportCancelButton"
                 visible: root.busy && root.ownTask.length > 0
                 enabled: root.busy && !root.cancelRequested
-                text: root.cancelRequested ? "正在取消…" : "取消任务"
+                text: root.cancelRequested ? qsTrId("pack.common.cancelRequested") : qsTrId("pack.common.cancelTask")
                 icon.name: "process-stop"
                 onClicked: root.cancelOperation()
             }
@@ -993,7 +1081,7 @@ QQC2.ApplicationWindow {
             visible: root.busy && root.ownTask.length === 0
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.neutralTextColor
-            text: "另一个整合包任务正在进行（不属于本窗口）：本窗口不显示它的进度，也不会取消它。完成后再继续。"
+            text: qsTrId("pack.export.otherTaskHint")
         }
 
         // ---- 作者可编辑的包信息 ----
@@ -1016,12 +1104,12 @@ QQC2.ApplicationWindow {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing / 2
-                        QQC2.Label { text: "整合包名称"; color: Kirigami.Theme.neutralTextColor }
+                        QQC2.Label { text: qsTrId("pack.export.form.name"); color: Kirigami.Theme.neutralTextColor }
                         QQC2.TextField {
                             id: nameField
                             objectName: "packExportNameField"
                             Layout.fillWidth: true
-                            placeholderText: "整合包名称"
+                            placeholderText: qsTrId("pack.export.form.name")
                             text: String(root.exportInfoData.name || "")
                             enabled: root.infoReady && !root.busy
                         }
@@ -1030,12 +1118,12 @@ QQC2.ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 14
                         spacing: Kirigami.Units.smallSpacing / 2
-                        QQC2.Label { text: "版本"; color: Kirigami.Theme.neutralTextColor }
+                        QQC2.Label { text: qsTrId("pack.export.form.version"); color: Kirigami.Theme.neutralTextColor }
                         QQC2.TextField {
                             id: versionField
                             objectName: "packExportVersionField"
                             Layout.fillWidth: true
-                            placeholderText: "例如 1.0.0"
+                            placeholderText: qsTrId("pack.export.form.versionPlaceholder")
                             text: String(root.exportInfoData.version || "")
                             enabled: root.infoReady && !root.busy
                         }
@@ -1047,12 +1135,12 @@ QQC2.ApplicationWindow {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing / 2
-                        QQC2.Label { text: "图标"; color: Kirigami.Theme.neutralTextColor }
+                        QQC2.Label { text: qsTrId("pack.export.form.icon"); color: Kirigami.Theme.neutralTextColor }
                         QQC2.TextField {
                             id: iconField
                             objectName: "packExportIconField"
                             Layout.fillWidth: true
-                            placeholderText: "图标名称或图片地址（可留空）"
+                            placeholderText: qsTrId("pack.export.form.iconPlaceholder")
                             text: String(root.exportInfoData.icon || "")
                             enabled: root.infoReady && !root.busy
                         }
@@ -1062,21 +1150,21 @@ QQC2.ApplicationWindow {
                         visible: !root.compact
                         wrapMode: Text.WordWrap
                         color: Kirigami.Theme.neutralTextColor
-                        text: "图标显示在实例列表；可填写图标名称或图片地址。"
+                        text: qsTrId("pack.export.form.iconHint")
                     }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: !root.compact
                     spacing: Kirigami.Units.smallSpacing / 2
-                    QQC2.Label { text: "描述"; color: Kirigami.Theme.neutralTextColor }
+                    QQC2.Label { text: qsTrId("pack.export.form.description"); color: Kirigami.Theme.neutralTextColor }
                     QQC2.TextArea {
                         id: descriptionArea
                         objectName: "packExportDescription"
                         Layout.fillWidth: true
                         Layout.preferredHeight: Kirigami.Units.gridUnit * 3.2
                         wrapMode: TextEdit.Wrap
-                        placeholderText: "整合包描述（可留空）；导入预览会显示这段文字。"
+                        placeholderText: qsTrId("pack.export.form.descriptionPlaceholder")
                         text: String(root.exportInfoData.description || "")
                         enabled: root.infoReady && !root.busy
                         selectByMouse: true
@@ -1094,14 +1182,14 @@ QQC2.ApplicationWindow {
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.textColor
                 font.bold: true
-                text: "导出内容（共 " + root.itemList.length + " 项，已选 " + root.selectedCount + " 项）"
+                text: Format.formatArgs(qsTrId("pack.export.list.header"), [root.itemList.length, root.selectedCount])
             }
             QQC2.Button {
                 objectName: "packIdentifyButton"
-                text: root.busy && root.ownTask === "identify" ? "正在识别…" : "识别模组"
+                text: root.busy && root.ownTask === "identify" ? qsTrId("pack.export.identify.running") : qsTrId("pack.export.identify.start")
                 icon.name: "search"
                 QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: "按文件指纹自动填写模组的平台、项目与版本 ID（只处理未放入 data 且 ID 不完整的模组）"
+                QQC2.ToolTip.text: qsTrId("pack.export.identify.tooltip")
                 enabled: root.hasController && root.infoReady && !root.busy && root.modCount > 0
                 onClicked: root.startIdentify()
             }
@@ -1115,7 +1203,7 @@ QQC2.ApplicationWindow {
                 objectName: "packExportFilterField"
                 Layout.fillWidth: true
                 Layout.minimumWidth: Kirigami.Units.gridUnit * 6
-                placeholderText: "筛选：按相对路径或名称"
+                placeholderText: qsTrId("pack.export.filter.placeholder")
                 text: root.filterText
                 enabled: root.hasController && root.infoReady
                 onTextChanged: {
@@ -1125,30 +1213,30 @@ QQC2.ApplicationWindow {
             }
             QQC2.Button {
                 objectName: "packExportSelectAllButton"
-                text: "全选"
+                text: qsTrId("pack.common.selectAll")
                 flat: true
                 enabled: root.hasController && root.infoReady && !root.busy && root.itemList.length > 0
                 QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: "选择全部可随包项（目录递归）；补丁需逐项确认，不会随全选自动打包。"
+                QQC2.ToolTip.text: qsTrId("pack.export.selectAll.tooltip")
                 onClicked: root.setAllExportSelected(true)
             }
             QQC2.Button {
                 objectName: "packExportSelectNoneButton"
-                text: "全不选"
+                text: qsTrId("pack.common.selectNone")
                 flat: true
                 enabled: root.hasController && root.infoReady && !root.busy && root.itemList.length > 0
                 onClicked: root.setAllExportSelected(false)
             }
             QQC2.Button {
                 objectName: "packExportExpandAllButton"
-                text: "展开"
+                text: qsTrId("pack.export.row.expand")
                 flat: true
                 enabled: root.itemList.length > 0
                 onClicked: root.expandAllRows()
             }
             QQC2.Button {
                 objectName: "packExportCollapseAllButton"
-                text: "折叠"
+                text: qsTrId("pack.export.row.collapse")
                 flat: true
                 enabled: root.itemList.length > 0
                 onClicked: root.collapseAllRows()
@@ -1161,8 +1249,8 @@ QQC2.ApplicationWindow {
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.neutralTextColor
             text: root.compact
-                  ? "勾选=随包放入 data；模组可改为仅写清单（不随包，只写 mods.txt，需来源 ID）或排除；随包不写清单、不会重复。补丁默认不选，勾选即确认有权分发。"
-                  : "勾选 = 随包放入 data（导入时无需联网；目录可整体勾选，半选表示部分选中）。模组也可只写清单或排除：随包的文件不写入 mods.txt，仅写清单的模组只在 mods.txt 记录来源、导入时按 ID 下载，两者不会重复；未随包且未排除的模组必须有来源 ID。补丁默认不选，勾选即表示你确认有权分发；replacement、原游戏本体、OptiFine 二进制与探针永不打包。"
+                  ? qsTrId("pack.export.staticHint.compact")
+                  : qsTrId("pack.export.staticHint.full")
         }
         QQC2.Label {
             objectName: "packExportHint"
@@ -1189,16 +1277,16 @@ QQC2.ApplicationWindow {
                 text: {
                     if (!root.infoReady) {
                         if (root.busy && root.ownTask.length > 0)
-                            return "正在读取实例文件…"
+                            return qsTrId("pack.export.empty.loading")
                         if (root.busy)
-                            return "另一个整合包任务正在进行，完成后再继续。"
+                            return qsTrId("pack.export.empty.otherTask")
                         if (root.localError.length > 0)
-                            return "暂时无法读取导出内容；请根据上方提示处理后点「重新读取」。"
+                            return qsTrId("pack.export.empty.readFailed")
                         if (root.prepared)
-                            return "导出内容已被其他窗口切换或已失效；请点「重新读取」重新载入这个实例。"
-                        return "正在准备导出内容；若长时间没有反应，请点「重新读取」。"
+                            return qsTrId("pack.export.empty.stale")
+                        return qsTrId("pack.export.empty.preparing")
                     }
-                    return "这个实例没有可导出的内容；仍可导出一个只含游戏版本与加载器信息的整合包。"
+                    return qsTrId("pack.export.empty.none")
                 }
             }
 
@@ -1240,9 +1328,8 @@ QQC2.ApplicationWindow {
                     function commitIds() {
                         if (!root.hasController || root.busy || !exportRow.isMod)
                             return
-                        var picked = String(platformBox.currentText || "").trim().toLowerCase()
-                        if (picked === "（选择平台）")
-                            picked = ""
+                        var choices = root.platformChoices(exportRow.entry)
+                        var picked = String(choices[platformBox.currentIndex] || "").trim().toLowerCase()
                         root.applyModIds(exportRow.rowIndex, picked, String(modProjectField.text || "").trim(), String(modVersionField.text || "").trim())
                     }
 
@@ -1276,9 +1363,9 @@ QQC2.ApplicationWindow {
                                 icon.width: 14
                                 icon.height: 14
                                 enabled: root.hasController && !root.busy
-                                Accessible.name: (exportRow.expanded ? "折叠 " : "展开 ") + exportRow.path
+                                Accessible.name: (exportRow.expanded ? qsTrId("pack.export.row.collapsePrefix") : qsTrId("pack.export.row.expandPrefix")) + exportRow.path
                                 QQC2.ToolTip.visible: hovered
-                                QQC2.ToolTip.text: exportRow.expanded ? "折叠子项" : "展开子项"
+                                QQC2.ToolTip.text: exportRow.expanded ? qsTrId("pack.export.row.collapseChildren") : qsTrId("pack.export.row.expandChildren")
                                 onClicked: root.toggleCollapsed(exportRow.path, exportRow.rowPos)
                             }
                         }
@@ -1289,8 +1376,8 @@ QQC2.ApplicationWindow {
                             objectName: "packExportCheck-" + exportRow.rowIndex
                             Layout.alignment: Qt.AlignTop
                             tristate: exportRow.isDir
-                            text: exportRow.isPatch ? "确认可分发"
-                                  : (exportRow.isDir && exportRow.checkState === Qt.PartiallyChecked ? "部分" : "随包")
+                            text: exportRow.isPatch ? qsTrId("pack.export.row.confirmDistributable")
+                                  : (exportRow.isDir && exportRow.checkState === Qt.PartiallyChecked ? qsTrId("pack.export.row.partial") : qsTrId("pack.export.row.bundled"))
                             enabled: root.hasController && !root.busy
                             nextCheckState: function() {
                                 return exportRow.checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked
@@ -1336,6 +1423,7 @@ QQC2.ApplicationWindow {
                                     objectName: "packExportTitle-" + exportRow.rowIndex
                                     Layout.fillWidth: true
                                     text: exportRow.title
+                                    textFormat: Text.PlainText
                                     color: Kirigami.Theme.textColor
                                     font.bold: true
                                     elide: Text.ElideRight
@@ -1356,6 +1444,7 @@ QQC2.ApplicationWindow {
                                 Layout.fillWidth: true
                                 visible: !exportRow.isPatch && exportRow.path.length > 0 && exportRow.path !== exportRow.title
                                 text: exportRow.path
+                                textFormat: Text.PlainText
                                 color: Kirigami.Theme.neutralTextColor
                                 elide: Text.ElideMiddle
                             }
@@ -1364,6 +1453,7 @@ QQC2.ApplicationWindow {
                                 Layout.fillWidth: true
                                 visible: exportRow.itemError.length > 0
                                 wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
                                 color: Kirigami.Theme.negativeTextColor
                                 text: exportRow.itemError
                             }
@@ -1374,7 +1464,7 @@ QQC2.ApplicationWindow {
                                 visible: exportRow.isMod
                                 spacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
-                                    text: "状态"
+                                    text: qsTrId("pack.export.mode.label")
                                     color: Kirigami.Theme.neutralTextColor
                                     height: modeBox.height
                                     verticalAlignment: Text.AlignVCenter
@@ -1383,12 +1473,12 @@ QQC2.ApplicationWindow {
                                     id: modeBox
                                     objectName: "packExportMode-" + exportRow.rowIndex
                                     width: Kirigami.Units.gridUnit * 8
-                                    model: ["随包", "仅写清单", "排除"]
+                                    model: [qsTrId("pack.export.mode.bundle"), qsTrId("pack.export.mode.manifest"), qsTrId("pack.export.mode.exclude")]
                                     currentIndex: root.modeIndex(exportRow.entry)
                                     enabled: root.hasController && !root.busy
                                     onActivated: function(index) { root.applyExportMode(exportRow.rowIndex, index) }
                                     QQC2.ToolTip.visible: hovered
-                                    QQC2.ToolTip.text: "随包：放入 data 且不写 mods.txt（无需来源 ID）；仅写清单：不随包，只在 mods.txt 记录来源（需来源 ID）；排除：都不写（无需来源 ID）。"
+                                    QQC2.ToolTip.text: qsTrId("pack.export.mode.tooltip")
                                 }
                                 // 来源 ID 只在「仅写清单」时需要；切到随包/排除时输入框隐藏，未提交草稿仍按行保留。
                                 QQC2.ComboBox {
@@ -1396,7 +1486,7 @@ QQC2.ApplicationWindow {
                                     objectName: "packExportPlatform-" + exportRow.rowIndex
                                     visible: root.modeOf(exportRow.entry) === "manifest"
                                     width: Kirigami.Units.gridUnit * 10
-                                    model: root.platformChoices(exportRow.entry)
+                                    model: root.platformChoiceLabels(exportRow.entry)
                                     currentIndex: root.platformIndex(exportRow.entry)
                                     enabled: root.hasController && !root.busy
                                     onActivated: exportRow.commitIds()
@@ -1406,7 +1496,7 @@ QQC2.ApplicationWindow {
                                     objectName: "packExportProject-" + exportRow.rowIndex
                                     visible: root.modeOf(exportRow.entry) === "manifest"
                                     width: Kirigami.Units.gridUnit * 11
-                                    placeholderText: "项目 ID"
+                                    placeholderText: qsTrId("pack.export.project.placeholder")
                                     text: root.idValue(exportRow.entry, "projectId")
                                     enabled: root.hasController && !root.busy
                                     onTextEdited: root.setIdDraft(exportRow.rowIndex, "projectId", text, exportRow.entry)
@@ -1417,7 +1507,7 @@ QQC2.ApplicationWindow {
                                     objectName: "packExportVersion-" + exportRow.rowIndex
                                     visible: root.modeOf(exportRow.entry) === "manifest"
                                     width: Kirigami.Units.gridUnit * 11
-                                    placeholderText: "版本 ID"
+                                    placeholderText: qsTrId("pack.export.versionId.placeholder")
                                     text: root.idValue(exportRow.entry, "versionId")
                                     enabled: root.hasController && !root.busy
                                     onTextEdited: root.setIdDraft(exportRow.rowIndex, "versionId", text, exportRow.entry)
@@ -1438,6 +1528,7 @@ QQC2.ApplicationWindow {
                                 Layout.fillWidth: true
                                 visible: !exportRow.isPatch && text.length > 0
                                 wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
                                 color: (exportRow.isMod && root.modeOf(exportRow.entry) !== "exclude"
                                         && exportRow.entry.selected !== true && !root.idsComplete(exportRow.entry))
                                        ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
@@ -1456,28 +1547,30 @@ QQC2.ApplicationWindow {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Button {
                 objectName: "packExportCloseButton"
-                text: "关闭"
+                text: qsTrId("pack.common.close")
                 icon.name: "window-close"
                 onClicked: root.close()
             }
             QQC2.Button {
                 objectName: "packExportReloadButton"
-                text: "重新读取"
+                text: qsTrId("pack.common.reload")
                 icon.name: "view-refresh"
                 enabled: root.hasController && !root.busy
                 onClicked: root.reload()
             }
             Item { Layout.fillWidth: true }
             QQC2.Label {
+                objectName: "packExportLastExported"
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 20
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 visible: !root.busy && root.exportedPath.length > 0
-                text: "上次导出：" + root.exportedPath
+                text: qsTrId("pack.export.lastExported").arg(root.exportedPath)
                 color: Kirigami.Theme.neutralTextColor
             }
             QQC2.Button {
                 objectName: "packExportStartButton"
-                text: root.busy && root.ownTask === "export" ? "正在导出…" : "开始导出…"
+                text: root.busy && root.ownTask === "export" ? qsTrId("pack.export.export.running") : qsTrId("pack.export.export.start")
                 icon.name: "document-export"
                 highlighted: true
                 enabled: root.hasController && root.infoReady && !root.busy && root.invalidUnselectedCount === 0
@@ -1490,10 +1583,12 @@ QQC2.ApplicationWindow {
     FileDialog {
         id: saveDialog
         objectName: "packExportSaveDialog"
-        title: "保存整合包（.7z）"
+        title: qsTrId("pack.export.saveDialog.title")
         fileMode: FileDialog.SaveFile
+        acceptLabel: qsTrId("files.common.save")
+        rejectLabel: qsTrId("files.common.cancel")
         defaultSuffix: "7z"
-        nameFilters: ["LQJ 整合包 (*.7z)", "所有文件 (*)"]
+        nameFilters: [qsTrId("pack.export.saveDialog.filter"), qsTrId("pack.common.fileFilter.all")]
         onAccepted: root.exportTo(String(selectedFile))
     }
 }

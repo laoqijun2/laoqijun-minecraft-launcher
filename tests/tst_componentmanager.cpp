@@ -1,9 +1,11 @@
 #include "componentmanager.h"
 
 #include "downloadcontroller.h"
+#include "i18n.h"
 #include "instances.h"
 #include "versionmeta.h"
 
+#include <QGuiApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -13,6 +15,7 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
@@ -22,6 +25,14 @@
 // 中自行构造，安装器只使用假取数（不发起真实网络请求）。
 
 namespace {
+
+struct RestoreChineseLanguage {
+    ~RestoreChineseLanguage()
+    {
+        QString ignored;
+        i18n::selectLanguage(QStringLiteral("zh_CN"), &ignored);
+    }
+};
 
 void writeBytes(const QString &path, const QByteArray &data)
 {
@@ -550,6 +561,8 @@ private slots:
     void repairRequiresExactComponentMatch();
     void standaloneConflictBoundToOwner();
     void cleanPreselectAfterForeignOptiFine();
+    void languageSwitchRetranslatesStateWithoutBusinessChanges();
+    void languageSwitchRetranslatesAlternativesWithoutResetting();
 };
 
 void TestComponentManager::infoShapeAndCapabilities()
@@ -2538,5 +2551,259 @@ void TestComponentManager::cleanPreselectAfterForeignOptiFine()
     QCOMPARE(cleanPath(alphaAfter.versionDirectory), cleanPath(alphaBefore.versionDirectory));
 }
 
-QTEST_MAIN(TestComponentManager)
+// 语言热切换：只重译既有状态/冲突/候选并经只读信号通知界面；不重跑安装、不改选择/归属/实例数据。
+void TestComponentManager::languageSwitchRetranslatesStateWithoutBusinessChanges()
+{
+    RestoreChineseLanguage restore;
+    QString error;
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+
+    Env env;
+    const auto vanilla = env.writeVanilla(QStringLiteral("1.20.1"));
+    components::Plan alphaPlan = planFor(vanilla);
+    alphaPlan.disabledOptiFine = QStringLiteral("HD_U_I6");
+    const auto alpha = env.create(QStringLiteral("实例甲"), vanilla, alphaPlan);
+    const auto beta = env.create(QStringLiteral("实例乙"), vanilla, planFor(vanilla));
+    QVERIFY(alpha.isValid() && beta.isValid());
+
+    FakeNet net;
+    auto installer = makeInstaller(env, net);
+    ComponentManager manager;
+    manager.setStore(env.store.get());
+    manager.setInstaller(installer.get());
+
+    // 甲：未安装独立 OptiFine 目录时尝试启用已禁用项 → 稳定键冲突原因，归属甲。
+    QVERIFY(!manager.action(alpha.id, QStringLiteral("toggle"), QStringLiteral("optifine"), QString()));
+    QCOMPARE(manager.errorOwnerId(), alpha.id);
+    QCOMPARE(manager.statusOwnerId(), alpha.id);
+    QCOMPARE(manager.conflictOwnerId(), alpha.id);
+    QCOMPARE(manager.alternativesOwnerId(), alpha.id);
+    const QString alphaReasonZh = manager.conflictReason();
+    QVERIFY2(alphaReasonZh.contains(QStringLiteral("独立 OptiFine")), qPrintable(alphaReasonZh));
+    const QVariantList alternativesZh = manager.alternatives();
+    QVERIFY2(!alternativesZh.isEmpty(), "conflict should offer compatible candidates");
+    QVERIFY2(alternativesZh.first().toMap().value(QStringLiteral("title")).toString().contains(QStringLiteral("OptiFine")),
+             qPrintable(alternativesZh.first().toMap().value(QStringLiteral("title")).toString()));
+    const QVariantMap conflictMessage = manager.conflictReasonMessage();
+    const qint64 conflictToken = conflictMessage.value(QStringLiteral("token")).toLongLong();
+    QVERIFY(conflictToken > 0);
+    QCOMPARE(manager.messageText(conflictToken), alphaReasonZh);
+
+    // 乙：另一个实例自己的失败只归属乙，不抢占甲的冲突与候选。
+    QVERIFY(!manager.action(beta.id, QStringLiteral("toggle"), QStringLiteral("minecraft"), QString()));
+    QCOMPARE(manager.errorOwnerId(), beta.id);
+    QCOMPARE(manager.statusOwnerId(), beta.id);
+    QCOMPARE(manager.conflictOwnerId(), alpha.id);
+    QCOMPARE(manager.alternativesOwnerId(), alpha.id);
+    QCOMPARE(manager.conflictReason(), alphaReasonZh);
+    QCOMPARE(manager.alternatives(), alternativesZh);
+    const QString betaErrorZh = manager.error();
+    QVERIFY2(betaErrorZh.contains(QStringLiteral("基础 Minecraft")), qPrintable(betaErrorZh));
+    const QVariantMap errorMessage = manager.errorMessage();
+    const qint64 errorToken = errorMessage.value(QStringLiteral("token")).toLongLong();
+    QVERIFY(errorToken > 0);
+    QCOMPARE(manager.messageText(errorToken), betaErrorZh);
+    const qint64 statusToken = manager.statusMessage().value(QStringLiteral("token")).toLongLong();
+    QVERIFY(statusToken > 0);
+    const QString infoLoaderNameZh = rowOf(manager.info(alpha.id), QStringLiteral("loader")).value(QStringLiteral("name")).toString();
+    QVERIFY2(infoLoaderNameZh.contains(QStringLiteral("加载器")), qPrintable(infoLoaderNameZh));
+
+    // 记录切换前的业务状态：安装器选择、实例索引字节、活动会话/忙碌状态。
+    const QString selectedVersionBefore = installer->selectedVersionId();
+    const LoaderSelection loaderBefore = installer->loaderSelection();
+    const OptiFineSelection optiFineBefore = installer->optiFineSelection();
+    const QByteArray indexBefore = readBytes(env.indexFile);
+    const auto alphaBefore = env.store->instance(alpha.id);
+    const auto betaBefore = env.store->instance(beta.id);
+
+    QSignalSpy errorSpy(&manager, &ComponentManager::errorChanged);
+    QSignalSpy statusSpy(&manager, &ComponentManager::statusChanged);
+    QSignalSpy conflictSpy(&manager, &ComponentManager::conflictReasonChanged);
+    QSignalSpy alternativesSpy(&manager, &ComponentManager::alternativesChanged);
+    QSignalSpy retranslatedSpy(&manager, &ComponentManager::retranslated);
+    QSignalSpy changedSpy(&manager, &ComponentManager::changed);
+    QSignalSpy busySpy(&manager, &ComponentManager::busyChanged);
+    QSignalSpy activeSpy(&manager, &ComponentManager::activeIdChanged);
+    QSignalSpy errorOwnerSpy(&manager, &ComponentManager::errorOwnerIdChanged);
+    QSignalSpy statusOwnerSpy(&manager, &ComponentManager::statusOwnerIdChanged);
+    QSignalSpy conflictOwnerSpy(&manager, &ComponentManager::conflictOwnerIdChanged);
+    QSignalSpy alternativesOwnerSpy(&manager, &ComponentManager::alternativesOwnerIdChanged);
+
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+
+    // 只读通知：已保存状态/冲突/候选都发出刷新信号，但没有业务终态/忙碌/会话题/归属变化。
+    QVERIFY(errorSpy.count() >= 1);
+    QVERIFY(statusSpy.count() >= 1);
+    QVERIFY(conflictSpy.count() >= 1);
+    QVERIFY(alternativesSpy.count() >= 1);
+    QVERIFY(retranslatedSpy.count() >= 1);
+    QCOMPARE(changedSpy.count(), 0);
+    QCOMPARE(busySpy.count(), 0);
+    QCOMPARE(activeSpy.count(), 0);
+    QCOMPARE(errorOwnerSpy.count(), 0);
+    QCOMPARE(statusOwnerSpy.count(), 0);
+    QCOMPARE(conflictOwnerSpy.count(), 0);
+    QCOMPARE(alternativesOwnerSpy.count(), 0);
+
+    // 归属保持不变；状态/错误/冲突原因/候选/行标题都按当前语言重渲染。
+    QCOMPARE(manager.errorOwnerId(), beta.id);
+    QCOMPARE(manager.statusOwnerId(), beta.id);
+    QCOMPARE(manager.conflictOwnerId(), alpha.id);
+    QCOMPARE(manager.alternativesOwnerId(), alpha.id);
+    const QString betaErrorEn = i18n::translate(QStringLiteral("components.error.minecraft_required"));
+    QCOMPARE(manager.error(), betaErrorEn);
+    QCOMPARE(manager.status(), betaErrorEn);
+    QCOMPARE(manager.messageText(errorToken), betaErrorEn);
+    QCOMPARE(manager.messageText(statusToken), betaErrorEn);
+    QCOMPARE(manager.errorMessage().value(QStringLiteral("text")).toString(), betaErrorEn);
+
+    const QString alphaReasonEn = i18n::translate(QStringLiteral("components.error.standalone_optifine_not_installed"))
+        .arg(QStringLiteral("HD_U_I6"));
+    QCOMPARE(manager.conflictReason(), alphaReasonEn);
+    QCOMPARE(manager.messageText(conflictToken), alphaReasonEn);
+    QVERIFY(manager.conflictReason() != alphaReasonZh);
+    const QVariantList alternativesEn = manager.alternatives();
+    QCOMPARE(alternativesEn.size(), alternativesZh.size());
+    QVERIFY(alternativesEn != alternativesZh);
+    bool foundStandalone = false;
+    for (const auto &value : alternativesEn) {
+        if (value.toMap().value(QStringLiteral("title")).toString().contains(QStringLiteral("standalone")))
+            foundStandalone = true;
+    }
+    QVERIFY2(foundStandalone, "standalone candidate should be re-rendered in English");
+
+    const QString loaderNameEn = i18n::translate(QStringLiteral("components.row.loader.name"));
+    QCOMPARE(rowOf(manager.info(alpha.id), QStringLiteral("loader")).value(QStringLiteral("name")).toString(), loaderNameEn);
+    QVERIFY(loaderNameEn != infoLoaderNameZh);
+
+    // 不重跑安装、不重置选择、不重选实例、不写实例索引。
+    QVERIFY(!manager.busy());
+    QVERIFY(manager.activeId().isEmpty());
+    QCOMPARE(installer->selectedVersionId(), selectedVersionBefore);
+    QCOMPARE(installer->loaderSelection().kind, loaderBefore.kind);
+    QCOMPARE(installer->loaderSelection().build, loaderBefore.build);
+    QCOMPARE(installer->optiFineSelection().enabled, optiFineBefore.enabled);
+    QCOMPARE(installer->optiFineSelection().build, optiFineBefore.build);
+    QCOMPARE(installer->optiFineSelection().packagePath, optiFineBefore.packagePath);
+    QVERIFY(!installer->installing());
+    QCOMPARE(readBytes(env.indexFile), indexBefore);
+    const auto alphaAfter = env.store->instance(alpha.id);
+    const auto betaAfter = env.store->instance(beta.id);
+    QCOMPARE(alphaAfter.components.loader, alphaBefore.components.loader);
+    QCOMPARE(alphaAfter.components.optiFine, alphaBefore.components.optiFine);
+    QCOMPARE(betaAfter.components.loader, betaBefore.components.loader);
+    QVERIFY(!alphaAfter.hasPreviousComponents);
+    QVERIFY(!betaAfter.hasPreviousComponents);
+
+    // 切回中文：归属仍不变，已有保留 token 同样按当前语言重渲染。
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+    QCOMPARE(manager.errorOwnerId(), beta.id);
+    QCOMPARE(manager.statusOwnerId(), beta.id);
+    QCOMPARE(manager.conflictOwnerId(), alpha.id);
+    QCOMPARE(manager.alternativesOwnerId(), alpha.id);
+    QCOMPARE(manager.error(), betaErrorZh);
+    QCOMPARE(manager.messageText(errorToken), betaErrorZh);
+    QCOMPARE(manager.conflictReason(), alphaReasonZh);
+    QCOMPARE(manager.messageText(conflictToken), alphaReasonZh);
+    QCOMPARE(manager.alternatives(), alternativesZh);
+    QCOMPARE(changedSpy.count(), 0);
+    QCOMPARE(busySpy.count(), 0);
+}
+
+// 语言切换也重译已计算的兼容候选（标题/描述）并保留冲突/候选归属；不重置选择、不重跑安装。
+void TestComponentManager::languageSwitchRetranslatesAlternativesWithoutResetting()
+{
+    RestoreChineseLanguage restore;
+    QString error;
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+
+    Env env;
+    const auto vanilla = env.writeVanilla(QStringLiteral("1.20.1"));
+    const auto fabric = env.fabricProfile(QStringLiteral("0.20.1"));
+    env.optiFineProfile(QStringLiteral("HD_U_I6"));
+    components::Plan fabricPlan = planFor(fabric, QStringLiteral("fabric"), QStringLiteral("0.20.1"));
+    fabricPlan.disabledOptiFine = QStringLiteral("HD_U_I6");
+    const auto alpha = env.create(QStringLiteral("实例甲"), fabric, fabricPlan);
+    QVERIFY(alpha.isValid());
+    ComponentManager manager;
+    manager.setStore(env.store.get());
+
+    QVERIFY(!manager.action(alpha.id, QStringLiteral("toggle"), QStringLiteral("optifine"), QString()));
+    QCOMPARE(manager.conflictOwnerId(), alpha.id);
+    QCOMPARE(manager.alternativesOwnerId(), alpha.id);
+    const QVariantList alternativesZh = manager.alternatives();
+    QVERIFY2(alternativesZh.size() >= 4, qPrintable(QString::number(alternativesZh.size())));
+    QVERIFY2(alternativesZh.first().toMap().value(QStringLiteral("title")).toString().contains(QStringLiteral("OptiFine")),
+             qPrintable(alternativesZh.first().toMap().value(QStringLiteral("title")).toString()));
+    const QByteArray indexBefore = readBytes(env.indexFile);
+
+    QSignalSpy conflictSpy(&manager, &ComponentManager::conflictReasonChanged);
+    QSignalSpy alternativesSpy(&manager, &ComponentManager::alternativesChanged);
+    QSignalSpy changedSpy(&manager, &ComponentManager::changed);
+    QSignalSpy ownerSpy(&manager, &ComponentManager::conflictOwnerIdChanged);
+    QSignalSpy alternativesOwnerSpy(&manager, &ComponentManager::alternativesOwnerIdChanged);
+
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+    QVERIFY(conflictSpy.count() >= 1);
+    QVERIFY(alternativesSpy.count() >= 1);
+    QCOMPARE(changedSpy.count(), 0);
+    QCOMPARE(ownerSpy.count(), 0);
+    QCOMPARE(alternativesOwnerSpy.count(), 0);
+    QCOMPARE(manager.conflictOwnerId(), alpha.id);
+    QCOMPARE(manager.alternativesOwnerId(), alpha.id);
+    const QVariantList alternativesEn = manager.alternatives();
+    QCOMPARE(alternativesEn.size(), alternativesZh.size());
+    QVERIFY(alternativesEn != alternativesZh);
+    bool foundKeepLoader = false;
+    for (const auto &value : alternativesEn) {
+        if (value.toMap().value(QStringLiteral("title")).toString().contains(QStringLiteral("Reserve")))
+            foundKeepLoader = true;
+    }
+    QVERIFY2(foundKeepLoader, "keep-loader candidate should be re-rendered in English");
+    QCOMPARE(readBytes(env.indexFile), indexBefore);
+
+    // 切回中文：候选与归属恢复中文渲染，仍无业务变更。
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+    QCOMPARE(manager.alternativesOwnerId(), alpha.id);
+    QCOMPARE(manager.conflictOwnerId(), alpha.id);
+    QCOMPARE(manager.alternatives(), alternativesZh);
+    QCOMPARE(changedSpy.count(), 0);
+}
+
+int main(int argc, char **argv)
+{
+    // 隔离：临时 HOME/XDG 与固定语言；语言切换测试不读写真实用户目录。
+    qputenv("LC_ALL", "zh_CN.UTF-8");
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir home;
+    if (!home.isValid()) {
+        fprintf(stderr, "tst_componentmanager: 无法创建临时 HOME\n");
+        return 2;
+    }
+    const QString homePath = home.path();
+    if (!QDir().mkpath(homePath + QStringLiteral("/share"))
+        || !QDir().mkpath(homePath + QStringLiteral("/config"))
+        || !QDir().mkpath(homePath + QStringLiteral("/cache"))
+        || !QDir().mkpath(homePath + QStringLiteral("/state"))) {
+        fprintf(stderr, "tst_componentmanager: 无法初始化临时 XDG 目录\n");
+        return 2;
+    }
+    qputenv("HOME", homePath.toUtf8());
+    qputenv("XDG_DATA_HOME", (homePath + QStringLiteral("/share")).toUtf8());
+    qputenv("XDG_CONFIG_HOME", (homePath + QStringLiteral("/config")).toUtf8());
+    qputenv("XDG_CACHE_HOME", (homePath + QStringLiteral("/cache")).toUtf8());
+    qputenv("XDG_STATE_HOME", (homePath + QStringLiteral("/state")).toUtf8());
+
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setApplicationName(
+        QStringLiteral("tst_componentmanager_%1").arg(QCoreApplication::applicationPid()));
+
+    TestComponentManager tests;
+    const int rc = QTest::qExec(&tests, argc, argv);
+
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (!appData.isEmpty()) QDir(appData).removeRecursively();
+    return rc;
+}
+
 #include "tst_componentmanager.moc"

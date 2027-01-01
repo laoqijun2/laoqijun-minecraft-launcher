@@ -1,5 +1,6 @@
 #include "accountscontroller.h"
 #include "appcontroller.h"
+#include "i18n.h"
 #include "instances.h"
 #include "launch.h"
 #include "modscontroller.h"
@@ -27,6 +28,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrlQuery>
+#include <QVariantMap>
 #include <QtTest>
 
 #include <atomic>
@@ -210,6 +212,42 @@ public:
     }
 signals:
     void navigated(const QString &page);
+};
+
+// 预览描述测试用的最小 PackController 替身：只提供 PackImportPane 绑定需要的字段。
+class FakePackPreviewController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantMap preview READ preview CONSTANT)
+    Q_PROPERTY(QVariantList entries READ entries CONSTANT)
+    Q_PROPERTY(bool busy READ busy CONSTANT)
+    Q_PROPERTY(double progress READ progress CONSTANT)
+    Q_PROPERTY(QString error READ error CONSTANT)
+    Q_PROPERTY(QString status READ status CONSTANT)
+public:
+    explicit FakePackPreviewController(const QVariantMap &preview, QObject *parent = nullptr)
+        : QObject(parent), m_preview(preview) {}
+
+    QVariantMap preview() const { return m_preview; }
+    QVariantList entries() const { return {}; }
+    bool busy() const { return false; }
+    double progress() const { return -1; }
+    QString error() const { return {}; }
+    QString status() const { return {}; }
+
+    Q_INVOKABLE void reset() {}
+    Q_INVOKABLE bool inspectSource(const QString &) { return false; }
+    Q_INVOKABLE bool importPack(const QString &, const QString &, const QString &) { return false; }
+    Q_INVOKABLE void cancel() {}
+    Q_INVOKABLE void replaceFile(int, const QString &) {}
+    Q_INVOKABLE void setSelected(int, bool) {}
+
+signals:
+    void previewChanged();
+    void busyChanged();
+    void imported(const QString &id);
+
+private:
+    QVariantMap m_preview;
 };
 
 // 用 QQC2 的 click() 槽触发按钮：既发出 clicked 信号，也完成单选/复选的 checked 切换。
@@ -432,6 +470,26 @@ struct ModsFixture {
     }
 };
 
+// 从内置简中底包读取值为指定文案的稳定键（键=值，首个 '=' 分割；空行与注释忽略）。
+QStringList baseLanguageKeysForValue(const QString &value)
+{
+    QFile file(QStringLiteral(":/i18n/zh_CN.lang"));
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QString text = QString::fromUtf8(file.readAll());
+    if (text.startsWith(QChar(0xFEFF))) text.remove(0, 1);
+    QStringList keys;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        if (line.endsWith(QLatin1Char('\r'))) line.chop(1);
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#'))) continue;
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0) continue;
+        if (line.mid(eq + 1) == value) keys << line.left(eq);
+    }
+    return keys;
+}
+
 } // namespace
 
 class QmlPagesTests : public QObject {
@@ -605,6 +663,142 @@ private slots:
         QVERIFY(reopen);
         QVERIFY(click(reopen));
         QCOMPARE(onboardingSpy.count(), 1);
+    }
+    // 设置页界面语言：真实 I18n 上下文让已打开的设置页在切到日文后标题、当前语言、反馈与语言名立即刷新，
+    // 不要求重启；删除外置 ja 文件重扫后回退内置简中。全程只操作临时 HOME 与 AppDataLocation。
+    void settingsPageLanguageExternalSelectionAndFallback()
+    {
+        TempHome home;
+        const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QVERIFY2(!appData.isEmpty() && appData.startsWith(home.dir.path()),
+                 qPrintable(QStringLiteral("AppDataLocation 未隔离到临时目录：%1").arg(appData)));
+        const QString langDir = QDir(appData).filePath(QStringLiteral("lang"));
+        QVERIFY(QDir().mkpath(langDir));
+
+        AppController app(home.dir.filePath(QStringLiteral("quit.json")));
+        SettingsController ctrl;
+        ctrl.setAppController(&app);
+        I18n *i18nContext = I18n::instance();
+        QVERIFY(i18nContext);
+        QVERIFY(i18nContext->setLanguage(QStringLiteral("zh_CN")));
+        const auto restoreLanguage = qScopeGuard([i18nContext] {
+            i18nContext->setLanguage(QStringLiteral("zh_CN"));
+        });
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("settings"), &ctrl);
+        engine.rootContext()->setContextProperty(QStringLiteral("app"), &app);
+        engine.rootContext()->setContextProperty(QStringLiteral("i18n"), i18nContext);
+        // 与 main.cpp 相同：语言切换后让引擎重新求值所有 qsTrId 绑定。
+        QObject::connect(i18nContext, &I18n::languageChanged, &engine, [&engine] { engine.retranslate(); });
+        QObject *root = openPage(engine, QStringLiteral("qrc:/pages/SettingsPage.qml"), QStringLiteral("page-settings"));
+        QVERIFY2(root, "SettingsPage.qml failed to load");
+
+        // 初始为内置简中：标题、当前语言与语言名都是简中，尚无外置日文可选。
+        QTRY_COMPARE(findAllDeep(root, QStringLiteral("languageRadio-zh_CN")).size(), 1);
+        QVERIFY(!hasChildWithPrefix(root, QStringLiteral("languageRadio-ja")));
+        QCOMPARE(textOf(root, "languageRadio-zh_CN"), QStringLiteral("简体中文（zh_CN）"));
+        QCOMPARE(textOf(root, "languageCurrentLabel"), QStringLiteral("当前语言：简体中文（zh_CN）"));
+        QCOMPARE(root->property("title").toString(), QStringLiteral("设置"));
+        QCOMPARE(ctrl.languageDirectory(), langDir);
+        QTRY_VERIFY(textOf(root, "languageDirectoryLabel").contains(langDir));
+
+        // 放入合法外置语言与不合规文件/目录/重复 zh_CN，点击重扫后才进入可选项。
+        QVERIFY(writeFile(QDir(langDir).filePath(QStringLiteral("ja.lang")),
+                          QStringLiteral("prefs.page.title=設定\n"
+                                         "prefs.language.title=言語\n"
+                                         "prefs.language.name.zh_CN=日本語\n"
+                                         "prefs.language.name.en_US=英語\n"
+                                         "prefs.language.name.ja=日本語\n"
+                                         "prefs.language.current=選択中：%1\n"
+                                         "prefs.language.saved=保存して適用：%1\n"
+                                         "prefs.language.rescanned=言語ディレクトリを再スキャンしました（%1 言語）\n"
+                                         "home.launch=ゲームを起動\n").toUtf8()));
+        QVERIFY(writeFile(QDir(langDir).filePath(QStringLiteral("x.lang")), QByteArray("prefs.language.title=X\n")));
+        QVERIFY(writeFile(QDir(langDir).filePath(QStringLiteral("zh_CN.lang")), QByteArray("prefs.language.title=X\n")));
+        QVERIFY(QDir(langDir).mkpath(QStringLiteral("fr.lang")));
+        QObject *rescan = findDeep(root, QStringLiteral("rescanLanguagesButton"));
+        QVERIFY(rescan);
+        QVERIFY(click(rescan));
+        QTRY_VERIFY(findDeep(root, QStringLiteral("languageRadio-ja")) != nullptr);
+        QCOMPARE(findAllDeep(root, QStringLiteral("languageRadio-ja")).size(), 1);
+        QCOMPARE(findAllDeep(root, QStringLiteral("languageRadio-zh_CN")).size(), 1);
+        QVERIFY2(!hasChildWithPrefix(root, QStringLiteral("languageRadio-x")), "非法 code x 不应出现在可选语言中");
+        QVERIFY2(!hasChildWithPrefix(root, QStringLiteral("languageRadio-fr")), "目录 fr.lang 不应出现在可选语言中");
+        QCOMPARE(textOf(root, "languageRadio-ja"), QStringLiteral("ja"));
+        QTRY_VERIFY(textOf(root, "settingsFeedbackLabel").contains(QStringLiteral("已重新扫描语言目录（3 种语言）")));
+        QObject *jaRadio = findDeep(root, QStringLiteral("languageRadio-ja"));
+        QVERIFY(jaRadio);
+        QCOMPARE(jaRadio->property("checked").toBool(), false);
+
+        // 选择 ja：已打开的设置页立即热切换（标题、当前语言、反馈与语言名），无需重启。
+        QVERIFY(click(jaRadio));
+        QTRY_COMPARE(ctrl.selectedLanguage(), QStringLiteral("ja"));
+        QTRY_COMPARE(i18nContext->language(), QStringLiteral("ja"));
+        QTRY_COMPARE(root->property("title").toString(), QStringLiteral("設定"));
+        QTRY_COMPARE(textOf(root, "languageCurrentLabel"), QStringLiteral("選択中：ja"));
+        QTRY_COMPARE(textOf(root, "settingsFeedbackLabel"), QStringLiteral("保存して適用：ja"));
+        QTRY_COMPARE(textOf(root, "languageRadio-zh_CN"), QStringLiteral("日本語"));
+        QTRY_COMPARE(textOf(root, "languageRadio-ja"), QStringLiteral("ja"));
+        QTRY_VERIFY(visibleOf(root, "languageSavedLabel"));
+        QFile saved(QDir(appData).filePath(QStringLiteral("language.txt")));
+        QVERIFY2(saved.open(QIODevice::ReadOnly), qPrintable(saved.fileName()));
+        QCOMPARE(QString::fromUtf8(saved.readAll()).trimmed(), QStringLiteral("ja"));
+        saved.close();
+
+        // 删除外置 ja.lang 后重扫：ja 从可选项消失，当前选择回退内置简中，页面文案也回退简中。
+        QVERIFY(QFile::remove(QDir(langDir).filePath(QStringLiteral("ja.lang"))));
+        QVERIFY(click(findDeep(root, QStringLiteral("rescanLanguagesButton"))));
+        QTRY_VERIFY(!hasChildWithPrefix(root, QStringLiteral("languageRadio-ja")));
+        QTRY_COMPARE(ctrl.selectedLanguage(), QStringLiteral("zh_CN"));
+        QTRY_COMPARE(i18nContext->language(), QStringLiteral("zh_CN"));
+        QTRY_COMPARE(textOf(root, "languageCurrentLabel"), QStringLiteral("当前语言：简体中文（zh_CN）"));
+        QTRY_COMPARE(root->property("title").toString(), QStringLiteral("设置"));
+        QTRY_VERIFY(textOf(root, "settingsFeedbackLabel").contains(QStringLiteral("已重新扫描语言目录（2 种语言）")));
+        QCOMPARE(findAllDeep(root, QStringLiteral("languageRadio-zh_CN")).size(), 1);
+        QObject *zhRadio = findDeep(root, QStringLiteral("languageRadio-zh_CN"));
+        QVERIFY(zhRadio);
+        QCOMPARE(zhRadio->property("checked").toBool(), true);
+    }
+
+    // 作者 description 是原始数据：前导/尾随空格与换行必须原样进入文本属性（仅 Text elide 做视觉裁切），
+    // 不得被 trim 或改写；悬停提示也绑定同一份原文。
+    void importPreviewDescriptionKeepsAuthorWhitespace()
+    {
+        const QString authorDescription = QStringLiteral("  pack.import.import.start %1 <b>粗体</b>\n第二行 %2 <i>斜体</i>\n  第三行  ");
+        QVariantMap preview;
+        preview.insert(QStringLiteral("format"), QStringLiteral("LQJ"));
+        preview.insert(QStringLiteral("name"), QStringLiteral("原样描述整合包"));
+        preview.insert(QStringLiteral("icon"), QStringLiteral("package-x-generic"));
+        preview.insert(QStringLiteral("version"), QStringLiteral("1.0"));
+        preview.insert(QStringLiteral("description"), authorDescription);
+        preview.insert(QStringLiteral("minecraft"), QStringLiteral("1.20.1"));
+        preview.insert(QStringLiteral("loader"), QStringLiteral("none"));
+        preview.insert(QStringLiteral("warnings"), QVariantList());
+
+        FakePackPreviewController controller(preview);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("packs"), &controller);
+        QObject *root = openPage(engine, QStringLiteral("qrc:/dialogs/PackImportPane.qml"), QStringLiteral("packImportPane"));
+        QVERIFY2(root, "PackImportPane.qml failed to load");
+        QTRY_VERIFY(visibleOf(root, "packPreviewCard"));
+        QObject *description = findDeep(root, QStringLiteral("packPreviewDescription"));
+        QVERIFY(description);
+        QTRY_COMPARE(textOf(root, "packPreviewDescription"), authorDescription);
+        QCOMPARE(description->property("text").toString(), authorDescription);
+        // 悬停提示是纯文本控件（不是 attached property）：text 与 contentItem 都保留作者原文，
+        // 键名、%1、<b>、空白与换行不查表、不格式化、不按富文本渲染。
+        QObject *tooltip = findDeep(root, QStringLiteral("packPreviewDescriptionTooltip"));
+        QVERIFY2(tooltip, "packPreviewDescriptionTooltip 未找到");
+        QVERIFY2(tooltip->property("text").isValid(), "description tooltip 缺少 text 属性");
+        QCOMPARE(tooltip->property("text").toString(), authorDescription);
+        QObject *tipContent = tooltip->property("contentItem").value<QObject *>();
+        QVERIFY2(tipContent, "description tooltip 缺少 contentItem");
+        QCOMPARE(tipContent->property("text").toString(), authorDescription);
+        QCOMPARE(tipContent->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+        // 预览只做视觉裁切（最多两行 + elide），不做 trim/截断/改写：文本属性仍是完整原文。
+        QCOMPARE(description->property("maximumLineCount").toInt(), 2);
+        QCOMPARE(description->property("textFormat").toInt(), static_cast<int>(Qt::PlainText)); // 不按富文本格式化
     }
 
     // 账号页：离线账号新建/重命名/删除确认；微软登录/设备码面板/失败提示/登出；不泄露令牌。
@@ -977,7 +1171,9 @@ private slots:
         const QString downloadSource = readPage("DownloadPage.qml");
         QVERIFY(!downloadSource.isEmpty());
         QVERIFY(downloadSource.contains("key: \"modpacks\""));
-        QVERIFY(downloadSource.contains("导入整合包"));
+        // 卡片文案不写死汉字：通过 qsTrId 引用简中底包稳定键；实际渲染中文由下方独立加载测试核对。
+        QVERIFY(downloadSource.contains("qsTrId("));
+        QVERIFY2(!downloadSource.contains("\"导入整合包\""), "DownloadPage.qml 仍把「导入整合包」写死在源码里");
         QVERIFY(downloadSource.contains("openNewInstanceWindow"));
 
         // 独立窗口（主窗口按需创建）：同样遵循主题语义色、无写死颜色/持续动画，并提供生命周期入口。
@@ -1012,6 +1208,39 @@ private slots:
             QVERIFY2(!source.contains("console.log"), "窗口 QML 含 console.log");
             QVERIFY2(!source.contains("NumberAnimation") && !source.contains("Behavior on"), "窗口 QML 含持续动画");
         }
+    }
+
+    // 下载页「其他下载」卡片文案来自简中底包稳定键：生产 QML 用 qsTrId 引用而不写死汉字，
+    // 真实独立加载后在默认 zh_CN 下渲染出原中文。整壳渲染另由 tst_qmlshell 覆盖，这里是页面级锁。
+    void downloadPageOtherCardsUseTranslatedKeysAndRenderChinese()
+    {
+        const QStringList importPackKeys = baseLanguageKeysForValue(QStringLiteral("导入整合包"));
+        const QStringList modpacksKeys = baseLanguageKeysForValue(QStringLiteral("整合包"));
+        QVERIFY2(!importPackKeys.isEmpty(), "简中底包缺少「导入整合包」的稳定键");
+        QVERIFY2(!modpacksKeys.isEmpty(), "简中底包缺少「整合包」的稳定键");
+
+        QString path = "qml/pages/DownloadPage.qml";
+        if (!QFileInfo::exists(path)) path = "../../qml/pages/DownloadPage.qml";
+        QFile file(path);
+        QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(path));
+        const QString source = QString::fromUtf8(file.readAll());
+        QVERIFY2(!source.contains("\"导入整合包\""), "DownloadPage.qml 仍把「导入整合包」写死在源码里");
+        const auto usesAnyKey = [&source](const QStringList &keys) {
+            for (const QString &key : keys) {
+                if (source.contains(QStringLiteral("qsTrId(\"%1\")").arg(key))) return true;
+            }
+            return false;
+        };
+        QVERIFY2(usesAnyKey(importPackKeys),
+                 qPrintable(QStringLiteral("DownloadPage.qml 未用 qsTrId 引用「导入整合包」稳定键：%1").arg(importPackKeys.join(","))));
+        QVERIFY2(usesAnyKey(modpacksKeys),
+                 qPrintable(QStringLiteral("DownloadPage.qml 未用 qsTrId 引用「整合包」稳定键：%1").arg(modpacksKeys.join(","))));
+
+        QQmlApplicationEngine engine;
+        QObject *root = openPage(engine, "qrc:/pages/DownloadPage.qml", "page-download");
+        QVERIFY2(root, "DownloadPage.qml failed to load");
+        QTRY_COMPARE(textOf(root, "otherDownloadName_modpacks"), QStringLiteral("整合包"));
+        QTRY_COMPARE(textOf(root, "otherDownloadHint_modpacks"), QStringLiteral("导入整合包"));
     }
 
     void appearanceChangesExistingControls()
@@ -1094,6 +1323,8 @@ ApplicationWindow {
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    // 固定系统语言为简体中文，避免宿主 LC_MESSAGES 使“系统语言默认”落到 en_US。
+    qputenv("LC_ALL", "zh_CN.UTF-8");
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("laoqijun");
     QCoreApplication::setApplicationName("tst_qmlpages");

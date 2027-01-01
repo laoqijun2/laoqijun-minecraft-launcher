@@ -8,6 +8,7 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 Item {
     id: panel
@@ -39,51 +40,160 @@ Item {
     readonly property string blockReason: {
         if (panel.launchBlocked)
             return panel.launchBlockedReason.length > 0 ? panel.launchBlockedReason
-                                                        : "该实例正在启动准备或运行中，暂不能修改版本组件；目录查看、搜索与刷新仍可用。"
+                                                        : qsTrId("download.versionPanel.block.launching")
         if (panel.foreignSession)
-            return "另一个实例正在进行安装会话，请先关闭它；本面板不会修改或取消对方的任务。"
+            return qsTrId("download.versionPanel.block.foreignSession")
         return ""
     }
     readonly property bool editable: panel.blockReason.length === 0
     // 仅本实例自己的在途任务显示忙碌与取消；外来任务的忙碌状态不得误显示/误取消。
     readonly property bool ownBusy: panel.busy && panel.ownsSession
+    readonly property string i18nLanguage: (typeof i18n !== "undefined" && i18n !== null) ? String(i18n.language || "") : ""
     // 面板只显示本实例自己的消息与候选：跨窗口按稳定实例 id（owner）隔离，旧控制器没有 owner 时退回会话归属。
+    // 文案优先按消息快照 token 重渲染；语言切换由 i18nLanguage 触发重算，不依赖业务信号。
     readonly property string managerError: {
         if (!panel.manager || panel.foreignSession) return ""
+        var lang = panel.i18nLanguage
         var owner = String(panel.manager.errorOwnerId || "")
-        if (owner.length > 0) return owner === panel.instanceId ? String(panel.manager.error || "") : ""
+        if (owner.length > 0 && owner !== panel.instanceId) return ""
+        var snapshot = panel.controllerMessageSnapshot("error")
+        if (snapshot) return panel.renderMessageSnapshot(snapshot)
         return String(panel.manager.error || "")
     }
     readonly property string managerStatus: {
         if (!panel.manager || panel.foreignSession) return ""
+        var lang = panel.i18nLanguage
         var owner = String(panel.manager.statusOwnerId || "")
-        if (owner.length > 0) return owner === panel.instanceId ? String(panel.manager.status || "") : ""
+        if (owner.length > 0 && owner !== panel.instanceId) return ""
+        var snapshot = panel.controllerMessageSnapshot("status")
+        if (snapshot) return panel.renderMessageSnapshot(snapshot)
         return String(panel.manager.status || "")
     }
     readonly property var alternatives: {
         if (!panel.manager || !panel.manager.alternatives) return []
+        var lang = panel.i18nLanguage
         var list = panel.manager.alternatives
         var owner = String(panel.manager.alternativesOwnerId || "")
         if (owner.length > 0) return owner === panel.instanceId ? list : []
         return list
     }
+    // 当前展示的控制器错误快照 token（0 表示没有或旧控制器无快照），用于稳定判断玩家是否已忽略该错误。
+    readonly property int managerErrorToken: {
+        var snapshot = panel.ownedMessageSnapshot("error")
+        return snapshot && snapshot.token !== undefined && snapshot.token !== null ? Number(snapshot.token) : 0
+    }
 
     // 面板本地状态：具体原因/提示优先于控制器状态，避免瞬时信息被覆盖。
-    property string localError: ""
-    property string localNotice: ""
+    // 保存“文案工厂 + 原始动态文本 + 所属操作的消息快照”，展示为只读绑定；切换界面语言后随重译自动刷新。
+    property var localErrorSpec: null
+    property string localErrorRaw: ""
+    property var localErrorSnapshot: null
+    readonly property string localError: {
+        var lang = panel.i18nLanguage
+        if (panel.localErrorSnapshot) return panel.renderMessageSnapshot(panel.localErrorSnapshot)
+        return panel.localErrorRaw.length > 0 ? panel.localErrorRaw : (panel.localErrorSpec ? panel.localErrorSpec() : "")
+    }
+    property var localNoticeSpec: null
+    property string localNoticeRaw: ""
+    property var localNoticeSnapshot: null
+    readonly property string localNotice: {
+        var lang = panel.i18nLanguage
+        if (panel.localNoticeSnapshot) return panel.renderMessageSnapshot(panel.localNoticeSnapshot)
+        return panel.localNoticeRaw.length > 0 ? panel.localNoticeRaw : (panel.localNoticeSpec ? panel.localNoticeSpec() : "")
+    }
+
+    function setLocalError(spec, raw, snapshot) {
+        panel.localErrorSpec = spec || null
+        panel.localErrorRaw = raw || ""
+        panel.localErrorSnapshot = snapshot || null
+    }
+    function setLocalNotice(spec, raw, snapshot) {
+        panel.localNoticeSpec = spec || null
+        panel.localNoticeRaw = raw || ""
+        panel.localNoticeSnapshot = snapshot || null
+    }
+    // 控制器状态快照：保留所属操作的稳定消息（token 或稳定键+参数），读取时才按当前语言渲染。
+    function renderMessageSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== "object") return ""
+        if (snapshot.token !== undefined && snapshot.token !== null && panel.manager
+                && typeof panel.manager.messageText === "function") {
+            var tokenText = panel.manager.messageText(snapshot.token)
+            if (tokenText !== undefined && tokenText !== null && String(tokenText).length > 0)
+                return String(tokenText)
+        }
+        var key = snapshot.key !== undefined && snapshot.key !== null ? String(snapshot.key) : ""
+        if (key.length > 0) {
+            if (typeof i18n !== "undefined" && i18n !== null && typeof i18n.text === "function")
+                return String(i18n.text(key, snapshot.args || []))
+            return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : key)
+        }
+        if (snapshot.raw !== undefined && snapshot.raw !== null)
+            return String(snapshot.raw)
+        return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : "")
+    }
+    // 取当前控制器对应消息的快照；旧控制器没有 *Message 属性时返回 null，调用方退回一次性文本。
+    function controllerMessageSnapshot(kind) {
+        if (!panel.manager) return null
+        var value = kind === "error" ? panel.manager.errorMessage
+                  : (kind === "status" ? panel.manager.statusMessage
+                  : (kind === "conflict" ? panel.manager.conflictReasonMessage : undefined))
+        if (!value || typeof value !== "object") return null
+        // 复制为普通 JS 快照；不复用可能随后被控制器清空的属性对象引用。
+        if (value.token !== undefined && value.token !== null)
+            return { token: value.token, text: value.text !== undefined && value.text !== null ? String(value.text) : "" }
+        return null
+    }
+    // 只捕获属于本实例的控制器消息：外来会话或其他实例的消息绝不存成本面板的局部消息。
+    function ownedMessageSnapshot(kind) {
+        if (!panel.manager || panel.foreignSession) return null
+        var owner = kind === "error" ? String(panel.manager.errorOwnerId || "")
+                  : (kind === "status" ? String(panel.manager.statusOwnerId || "")
+                  : String(panel.manager.conflictOwnerId || ""))
+        if (owner.length > 0) return owner === panel.instanceId ? panel.controllerMessageSnapshot(kind) : null
+        return panel.controllerMessageSnapshot(kind)
+    }
+    // 记录当前展示的错误（含稳定快照），供“换成兼容版本”无法处理冲突时原样恢复。
+    function captureDisplayedError() {
+        if (panel.localError.length > 0) {
+            return { spec: panel.localErrorSpec || null,
+                     raw: panel.localErrorSpec ? "" : panel.localErrorRaw,
+                     snapshot: panel.localErrorSnapshot || null }
+        }
+        if (panel.managerError.length > 0 && !panel.managerErrorDismissed) {
+            var snapshot = panel.ownedMessageSnapshot("error")
+            if (snapshot) return { spec: null, raw: "", snapshot: snapshot }
+            return { spec: function() { return panel.managerError }, raw: "", snapshot: null }
+        }
+        return null
+    }
+    function restoreCapturedError(saved) {
+        if (!saved) return false
+        if (saved.snapshot) { panel.setLocalError(null, "", saved.snapshot); return true }
+        if (saved.spec) { panel.setLocalError(saved.spec); return true }
+        if (saved.raw && saved.raw.length > 0) { panel.setLocalError(null, saved.raw); return true }
+        return false
+    }
     // 无法证明存在兼容备选时禁止应用，直到玩家调整选择（选择签名变化自动解除）。
     property bool blocked: false
     property bool alternativesOpen: false
     property int selectedAlt: 0
     property bool applyRequested: false
     // 玩家调整选择后，控制器里旧的冲突/失败原因先隐藏（控制器会在下一次操作时自行清除）。
+    // 同时记住已隐藏错误的快照 token：语言切换只重译文本，不得让已隐藏的旧错误重新出现。
     property string dismissedError: ""
+    property int dismissedErrorToken: 0
+    property bool managerErrorDismissed: {
+        if (panel.managerError.length === 0) return false
+        if (panel.managerErrorToken > 0 && panel.dismissedErrorToken > 0)
+            return panel.managerErrorToken === panel.dismissedErrorToken
+        return panel.managerError === panel.dismissedError
+    }
 
     readonly property string displayError: panel.localError.length > 0 ? panel.localError
-        : (panel.managerError.length > 0 && panel.managerError !== panel.dismissedError ? panel.managerError : "")
+        : (panel.managerError.length > 0 && !panel.managerErrorDismissed ? panel.managerError : "")
     readonly property string footerStatus: panel.localNotice.length > 0 ? panel.localNotice : panel.managerStatus
-    readonly property string modeTitle: panel.mode === "loader" ? "安装 Mod 加载器"
-                                        : (panel.mode === "optifine" ? "管理 OptiFine" : "更改版本")
+    readonly property string modeTitle: panel.mode === "loader" ? qsTrId("download.versionPanel.mode.loader")
+                                        : (panel.mode === "optifine" ? qsTrId("download.versionPanel.mode.optiFine") : qsTrId("download.versionPanel.mode.change"))
 
     // ---- versionInstaller 选择状态（全部 typeof/空值守卫，缺上下文时退回只读摘要） ----
     readonly property var versionModel: panel.ctrl ? panel.ctrl.versionModel : null
@@ -129,7 +239,7 @@ Item {
     readonly property string optiFinePackageProblem: panel.ctrl ? String(panel.ctrl.optiFinePackageProblem || "") : ""
     readonly property string optiFinePageUrl: panel.ctrl ? String(panel.ctrl.optiFinePageUrl || "") : ""
     readonly property var optiFineOptions: {
-        var list = [{ build: "", label: "不安装 OptiFine" }]
+        var list = [{ build: "", label: qsTrId("download.common.optiFineNotInstalled") }]
         var builds = panel.optiFineBuilds || []
         for (var i = 0; i < builds.length; ++i)
             list.push({ build: String(builds[i].build || ""), label: String(builds[i].label || builds[i].displayName || builds[i].build || "") })
@@ -140,21 +250,21 @@ Item {
     readonly property string currentVersionText: {
         if (panel.selectedVersionId.length > 0) return panel.selectedVersionId
         if (panel.info && panel.info.minecraft) return String(panel.info.minecraft)
-        return "尚未选择"
+        return qsTrId("download.versionPanel.currentVersion.none")
     }
     readonly property string currentLoaderText: {
         if (panel.loaderFamilyKey === "" || panel.loaderFamilyKey === "none")
-            return "原版（无加载器）"
+            return qsTrId("download.versionPanel.currentLoader.vanilla")
         return panel.loaderFamilyName.length > 0 ? panel.loaderFamilyName : panel.loaderFamilyKey
     }
     readonly property string currentOptiFineText: {
-        if (!panel.optiFineEnabled) return "不安装"
+        if (!panel.optiFineEnabled) return qsTrId("download.common.optiFineDisabled")
         var label = panel.optiFineBuildValue
         for (var i = 0; i < panel.optiFineBuilds.length; ++i) {
             if (String(panel.optiFineBuilds[i].build || "") === panel.optiFineBuildValue)
                 label = String(panel.optiFineBuilds[i].label || panel.optiFineBuilds[i].displayName || label)
         }
-        return label.length > 0 ? label : "已启用"
+        return label.length > 0 ? label : qsTrId("download.common.optiFineEnabled")
     }
 
     // 任何选择变化都视为玩家在调整，解除「无法证明兼容」的拦截并收起旧备选。
@@ -163,15 +273,25 @@ Item {
                                                    panel.optiFinePackagePath].join("|")
     onSelectionSignatureChanged: {
         var hadIssue = panel.localError.length > 0 || panel.managerError.length > 0 || panel.blocked
-        panel.localError = ""
-        panel.localNotice = hadIssue ? "已调整选择；点击「安装并应用」应用更改。" : ""
+        panel.setLocalError(null)
+        panel.setLocalNotice(hadIssue ? function() { return qsTrId("download.versionPanel.notice.selectionChanged") } : null)
         panel.blocked = false
         panel.alternativesOpen = false
         panel.selectedAlt = 0
-        if (hadIssue) panel.dismissedError = panel.managerError
+        if (hadIssue) {
+            panel.dismissedError = panel.managerError
+            panel.dismissedErrorToken = panel.managerErrorToken
+        }
     }
+    // 语言切换不会让 managerError 先清空再回来；只有错误真正消失时才清掉已忽略记录。
+    property string lastShownManagerError: ""
     onManagerErrorChanged: {
-        if (panel.managerError.length === 0) panel.dismissedError = ""
+        var current = panel.managerError
+        if (current.length === 0 && panel.lastShownManagerError.length > 0) {
+            panel.dismissedError = ""
+            panel.dismissedErrorToken = 0
+        }
+        panel.lastShownManagerError = current
     }
 
     readonly property bool offerVisible: panel.manager !== null
@@ -183,17 +303,17 @@ Item {
                                           && panel.editable && panel.ownsSession
     readonly property string applyDisabledReason: {
         if (panel.manager === null || typeof panel.manager.applyInstall !== "function")
-            return "版本管理不可用：无法应用更改。"
+            return qsTrId("download.versionPanel.error.managerUnavailable")
         if (panel.instanceId.length === 0)
-            return "实例标识为空，无法应用更改。"
+            return qsTrId("download.versionPanel.error.instanceEmpty")
         if (panel.blockReason.length > 0)
             return panel.blockReason
         if (!panel.ownsSession)
-            return "当前安装会话不属于本实例，请返回版本列表后重新打开安装面板。"
+            return qsTrId("download.versionPanel.error.foreignSession")
         if (panel.busy)
-            return "正在应用更改，请稍候…"
+            return qsTrId("download.versionPanel.error.applying")
         if (panel.blocked)
-            return "当前选择无法证明兼容，已保留现状；请调整选择后再试。"
+            return qsTrId("download.versionPanel.error.notCompatible")
         return ""
     }
 
@@ -226,7 +346,7 @@ Item {
 
     function chooseVersion(versionId) {
         if (panel.busy || !panel.editable || !panel.ctrl || typeof panel.ctrl.selectVersion !== "function" || !versionId) return
-        panel.localError = ""
+        panel.setLocalError(null)
         panel.ctrl.selectVersion(String(versionId))
     }
     function chooseFamily(index) {
@@ -253,7 +373,7 @@ Item {
     }
     function retryCatalog() {
         if (!panel.ctrl) return
-        panel.localError = ""
+        panel.setLocalError(null)
         if (typeof panel.ctrl.loadCatalog === "function") panel.ctrl.loadCatalog()
         else if (typeof panel.ctrl.refresh === "function") panel.ctrl.refresh()
     }
@@ -265,23 +385,30 @@ Item {
         if (panel.busy) return
         panel.applyRequested = false
         if (panel.managerError === "" && panel.localError === "")
-            panel.localNotice = "更改已应用，可点击「返回版本列表」查看结果。"
+            panel.setLocalNotice(function() { return qsTrId("download.versionPanel.notice.applied") })
     }
     function applyInstall() {
         if (!panel.applyEnabled) {
-            if (panel.applyDisabledReason.length > 0) panel.localNotice = panel.applyDisabledReason
+            if (panel.applyDisabledReason.length > 0) panel.setLocalNotice(function() { return panel.applyDisabledReason })
             return false
         }
-        panel.localError = ""
-        panel.localNotice = ""
+        panel.setLocalError(null)
+        panel.setLocalNotice(null)
         panel.dismissedError = ""
+        panel.dismissedErrorToken = 0
         panel.alternativesOpen = false
         panel.applyRequested = true
         var ok = panel.manager.applyInstall(panel.instanceId)
         if (!ok) {
             panel.applyRequested = false
-            var reason = panel.managerError.length > 0 ? panel.managerError : ""
-            panel.localError = reason.length > 0 ? reason : "未能应用更改，请查看原因后重试。"
+            // 失败原因保存稳定消息快照；语言切换后仍按当前语言重渲染，不保存一次性译文。
+            var errorSnapshot = panel.ownedMessageSnapshot("error")
+            if (errorSnapshot) {
+                panel.setLocalError(null, "", errorSnapshot)
+            } else {
+                var reason = panel.managerError.length > 0 ? panel.managerError : ""
+                panel.setLocalError(reason.length > 0 ? null : function() { return qsTrId("download.versionPanel.error.applyFailed") }, reason)
+            }
             return false
         }
         panel.checkApplied()
@@ -290,23 +417,26 @@ Item {
     // 换成兼容版本：由控制器核对并给出有依据的候选；无法证明兼容时禁止应用并保留现状。
     // 控制器可能已在冲突时预置候选，这里再向它确认一次并展示。
     function offerAlternatives() {
-        panel.localNotice = ""
+        panel.setLocalNotice(null)
         if (!panel.editable) {
-            panel.localError = panel.blockReason
+            panel.setLocalError(function() { return panel.blockReason })
             return
         }
-        var previousError = panel.displayError
+        // 记录当前展示的错误（含稳定快照），无法处理冲突时原样恢复，避免把译文存成一次性文本。
+        var previous = panel.captureDisplayedError()
         if (!panel.manager || typeof panel.manager.offerAlternatives !== "function") {
-            panel.localError = previousError.length > 0 ? previousError : "当前没有可用的兼容版本候选。"
+            if (!panel.restoreCapturedError(previous))
+                panel.setLocalError(function() { return qsTrId("download.versionPanel.error.noAlternatives") })
             panel.blocked = true
-            panel.localNotice = "无法证明存在兼容的备选版本，已保留现状；请调整选择后再试。"
+            panel.setLocalNotice(function() { return qsTrId("download.versionPanel.notice.noCompatibleAlternative") })
             return
         }
         var ok = panel.manager.offerAlternatives(panel.instanceId)
         var list = panel.manager.alternatives ? panel.manager.alternatives : []
         if (ok && list.length > 0) {
-            panel.localError = ""
+            panel.setLocalError(null)
             panel.dismissedError = ""
+            panel.dismissedErrorToken = 0
             panel.alternativesOpen = true
             panel.selectedAlt = 0
             return
@@ -315,38 +445,45 @@ Item {
         if (panel.managerError.length > 0) {
             // 控制器仍报告冲突且拿不出有依据的备选：禁止应用，保留现状。
             panel.blocked = true
-            panel.localNotice = "无法证明存在兼容的备选版本，已保留现状；请调整选择后再试。"
+            panel.setLocalNotice(function() { return qsTrId("download.versionPanel.notice.noCompatibleAlternative") })
         } else {
             // 不是兼容冲突（例如缺少本地安装包/清单未就绪）：不拦截重试，保留原因提示。
             panel.blocked = false
-            if (panel.localError.length === 0)
-                panel.localError = previousError.length > 0 ? previousError : "当前选择没有需要处理的兼容冲突；请按原因调整后重试。"
-            panel.localNotice = "当前选择没有需要处理的兼容冲突；请按原因调整后重试。"
+            if (panel.localError.length === 0) {
+                if (!panel.restoreCapturedError(previous))
+                    panel.setLocalError(function() { return qsTrId("download.versionPanel.error.noConflict") })
+            }
+            panel.setLocalNotice(function() { return qsTrId("download.versionPanel.error.noConflict") })
         }
     }
     function confirmAlternative() {
         if (!panel.manager || typeof panel.manager.chooseAlternative !== "function") {
-            panel.localError = "无法选择该备选版本。"
+            panel.setLocalError(function() { return qsTrId("download.versionPanel.error.chooseAlternative") })
             return
         }
         if (!panel.editable) {
-            panel.localError = panel.blockReason
+            panel.setLocalError(function() { return panel.blockReason })
             return
         }
         if (panel.selectedAlt < 0 || panel.selectedAlt >= panel.alternatives.length) {
-            panel.localError = "请先选择一个备选版本。"
+            panel.setLocalError(function() { return qsTrId("download.versionPanel.error.selectAlternativeFirst") })
             return
         }
-        panel.localError = ""
+        panel.setLocalError(null)
         var ok = panel.manager.chooseAlternative(panel.instanceId, panel.selectedAlt)
         if (!ok) {
-            var reason = panel.managerError.length > 0 ? panel.managerError : ""
-            panel.localError = reason.length > 0 ? reason : "未能切换到该备选版本，已保留当前配置。"
+            var errorSnapshot = panel.ownedMessageSnapshot("error")
+            if (errorSnapshot) {
+                panel.setLocalError(null, "", errorSnapshot)
+            } else {
+                var reason = panel.managerError.length > 0 ? panel.managerError : ""
+                panel.setLocalError(reason.length > 0 ? null : function() { return qsTrId("download.versionPanel.error.switchAlternativeFailed") }, reason)
+            }
             return
         }
         panel.alternativesOpen = false
         panel.selectedAlt = 0
-        panel.localNotice = "已按选择调整备选版本；确认后再点击「安装并应用」才会生效。"
+        panel.setLocalNotice(function() { return qsTrId("download.versionPanel.notice.alternativeSelected") })
     }
     // 取消在途操作：只取消本实例自己持有且确实在途的任务；不把它当成“已应用”。
     // 外来会话/非自有会话绝不取消（即使全局 busy 为真）；操作层兜底，绕过 disabled 控件也不会串任务。
@@ -354,26 +491,28 @@ Item {
         if (!panel.manager || typeof panel.manager.cancel !== "function") return
         if (!panel.busy) return
         if (!panel.ownsSession || panel.foreignSession) {
-            panel.localNotice = panel.foreignSession ? "另一个实例正在进行安装会话；不会取消对方的任务。"
-                                                      : "当前安装会话不属于本实例；不会取消其他任务。"
+            panel.setLocalNotice(function() {
+                return panel.foreignSession ? qsTrId("download.versionPanel.notice.foreignNoCancel")
+                                            : qsTrId("download.versionPanel.notice.notOwnedNoCancel")
+            })
             return
         }
         panel.applyRequested = false
-        panel.localError = ""
-        panel.localNotice = ""
+        panel.setLocalError(null)
+        panel.setLocalNotice(null)
         panel.manager.cancel()
     }
     // 本地版本切换会释放本实例会话并调用 action localVersion；运行/外来会话时在操作层直接拒绝。
     function requestLocalVersion(path) {
         if (!panel.editable) {
-            panel.localNotice = panel.blockReason
+            panel.setLocalNotice(function() { return panel.blockReason })
             return
         }
         panel.localVersionRequested(String(path || ""))
     }
     function clearOptiFinePackage() {
         if (!panel.editable) {
-            panel.localNotice = panel.blockReason
+            panel.setLocalNotice(function() { return panel.blockReason })
             return
         }
         if (panel.ctrl && typeof panel.ctrl.clearOptiFinePackage === "function")
@@ -391,14 +530,17 @@ Item {
 
     // 进入/离开或切换模式时清理瞬态提示。
     onModeChanged: {
-        panel.localError = ""
-        panel.localNotice = ""
+        panel.setLocalError(null)
+        panel.setLocalNotice(null)
         panel.blocked = false
         panel.alternativesOpen = false
         panel.selectedAlt = 0
         panel.applyRequested = false
     }
-    Component.onCompleted: panel.setSearch("")
+    Component.onCompleted: {
+        panel.lastShownManagerError = panel.managerError
+        panel.setSearch("")
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -410,13 +552,13 @@ Item {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Button {
                 objectName: "versionInstallBackButton"
-                text: "返回版本列表"
+                text: qsTrId("download.versionPanel.back")
                 icon.name: "go-previous"
                 onClicked: panel.closeRequested()
                 QQC2.ToolTip.visible: backHover.hovered
                 QQC2.ToolTip.text: panel.foreignSession || !panel.ownsSession
-                                   ? "关闭本实例的安装面板；不会释放或取消另一个实例的会话"
-                                   : "关闭安装面板并释放安装会话；已经应用的更改会保留"
+                                   ? qsTrId("download.versionPanel.back.tooltip.foreign")
+                                   : qsTrId("download.versionPanel.back.tooltip.own")
                 HoverHandler { id: backHover }
             }
             Kirigami.Heading {
@@ -436,7 +578,7 @@ Item {
                 objectName: "versionInstallCancelButton"
                 visible: panel.ownBusy
                 enabled: panel.ownsSession && !panel.foreignSession
-                text: "取消操作"
+                text: qsTrId("download.versionPanel.cancelOperation")
                 icon.name: "process-stop"
                 onClicked: panel.cancelOperation()
             }
@@ -485,12 +627,12 @@ Item {
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "versionAlternativesButton"
-                        text: "换成兼容版本"
+                        text: qsTrId("download.versionPanel.alternatives.offer")
                         icon.name: "dialog-ok-apply"
                         enabled: !panel.ownBusy && panel.editable
                         onClicked: panel.offerAlternatives()
                         QQC2.ToolTip.visible: altHover.hovered
-                        QQC2.ToolTip.text: "由版本管理核对并列出有依据的兼容备选；选中并确认后仍需点击「安装并应用」"
+                        QQC2.ToolTip.text: qsTrId("download.versionPanel.alternatives.offer.tooltip")
                         HoverHandler { id: altHover }
                     }
                     QQC2.Label {
@@ -498,7 +640,7 @@ Item {
                         wrapMode: Text.WordWrap
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.negativeTextColor
-                        text: "当前选择与实例现有组件冲突；未经你确认不会改动任何选择。"
+                        text: qsTrId("download.versionPanel.alternatives.conflictNote")
                     }
                 }
                 // 有依据的备选：先选中，再点确认；确认只调整选择，不自动应用。
@@ -512,7 +654,7 @@ Item {
                         wrapMode: Text.WordWrap
                         font.bold: true
                         color: Kirigami.Theme.textColor
-                        text: "可证明兼容的备选（选择并确认后才调整；确认后仍需点击「安装并应用」）"
+                        text: qsTrId("download.versionPanel.alternatives.title")
                     }
                     Repeater {
                         model: panel.alternatives
@@ -571,7 +713,7 @@ Item {
                         Item { Layout.fillWidth: true }
                         QQC2.Button {
                             objectName: "versionAlternativeCancelButton"
-                            text: "取消"
+                            text: qsTrId("download.common.cancel")
                             enabled: !panel.ownBusy
                             onClicked: {
                                 panel.alternativesOpen = false
@@ -580,7 +722,7 @@ Item {
                         }
                         QQC2.Button {
                             objectName: "versionAlternativeConfirmButton"
-                            text: "确认换成兼容版本"
+                            text: qsTrId("download.versionPanel.alternatives.confirm")
                             icon.name: "dialog-ok-apply"
                             highlighted: true
                             enabled: !panel.ownBusy && panel.editable && panel.alternatives.length > 0
@@ -623,19 +765,19 @@ Item {
                             objectName: "versionInstallCurrentVersionLabel"
                             Layout.fillWidth: true
                             wrapMode: Text.WrapAnywhere
-                            text: "游戏版本：" + panel.currentVersionText
+                            text: qsTrId("download.versionPanel.summary.version").arg(panel.currentVersionText)
                         }
                         QQC2.Label {
                             objectName: "versionInstallCurrentLoaderLabel"
                             Layout.fillWidth: true
                             wrapMode: Text.WrapAnywhere
-                            text: "模组加载器：" + panel.currentLoaderText
+                            text: qsTrId("download.versionPanel.summary.loader").arg(panel.currentLoaderText)
                         }
                         QQC2.Label {
                             objectName: "versionInstallCurrentOptiFineLabel"
                             Layout.fillWidth: true
                             wrapMode: Text.WrapAnywhere
-                            text: "OptiFine：" + panel.currentOptiFineText
+                            text: qsTrId("download.versionPanel.summary.optiFine").arg(panel.currentOptiFineText)
                         }
                     }
                 }
@@ -646,13 +788,13 @@ Item {
                     Layout.fillWidth: true
                     visible: panel.mode === "change"
                     spacing: Kirigami.Units.smallSpacing
-                    Kirigami.Heading { level: 3; text: "游戏版本"; color: Kirigami.Theme.textColor }
+                    Kirigami.Heading { level: 3; text: qsTrId("download.common.gameVersion"); color: Kirigami.Theme.textColor }
                     QQC2.Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.neutralTextColor
-                        text: "从官网清单选择要安装或切换到的版本；已安装的本地版本可直接切换，不会改写共享原版 JAR。"
+                        text: qsTrId("download.versionPanel.version.intro")
                     }
 
                     // 本地已有版本：立即切换（由 InstanceVersionPane 释放安装会话后调用 action localVersion）。
@@ -665,7 +807,7 @@ Item {
                             Layout.fillWidth: true
                             font.bold: true
                             color: Kirigami.Theme.textColor
-                            text: "本地已有版本"
+                            text: qsTrId("download.versionPanel.local.title")
                         }
                         Repeater {
                             model: panel.localVersions
@@ -706,7 +848,7 @@ Item {
                                     }
                                     QQC2.Button {
                                         objectName: "versionLocalUseButton-" + localRow.index
-                                        text: "使用此版本"
+                                        text: qsTrId("download.versionPanel.local.use")
                                         enabled: !panel.ownBusy && panel.editable
                                         onClicked: panel.requestLocalVersion(String(localRow.modelData.path || ""))
                                     }
@@ -723,7 +865,7 @@ Item {
                             id: versionSearchField
                             objectName: "versionInstallSearchField"
                             Layout.fillWidth: true
-                            placeholderText: "搜索官方版本（如 1.20.1）…"
+                            placeholderText: qsTrId("download.versionPanel.search.placeholder")
                             enabled: panel.versionModelReady && !panel.ownBusy
                             selectByMouse: true
                             onTextEdited: panel.setSearch(text)
@@ -734,7 +876,7 @@ Item {
                         }
                         QQC2.Button {
                             objectName: "versionInstallCatalogRetryButton"
-                            text: "重试"
+                            text: qsTrId("download.common.retry")
                             visible: panel.catalogError.length > 0 && !panel.catalogLoading
                             enabled: !panel.busy
                             onClicked: panel.retryCatalog()
@@ -748,11 +890,11 @@ Item {
                         color: panel.catalogError.length > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
                         font: Kirigami.Theme.smallFont
                         text: {
-                            if (panel.catalogLoading && !panel.catalogLoaded) return "正在读取官方版本清单…"
-                            if (panel.catalogError.length > 0) return "无法读取版本清单：" + panel.catalogError
-                            if (panel.catalogLoaded && panel.versionListEmpty && panel.versionSearchText.length > 0) return "没有匹配「" + panel.versionSearchText + "」的版本。"
-                            if (panel.catalogLoaded && panel.versionListEmpty) return "官方版本清单为空。"
-                            if (!panel.versionModelReady) return "版本清单不可用。"
+                            if (panel.catalogLoading && !panel.catalogLoaded) return qsTrId("download.common.readingCatalog")
+                            if (panel.catalogError.length > 0) return qsTrId("download.common.catalogReadFailed").arg(panel.catalogError)
+                            if (panel.catalogLoaded && panel.versionListEmpty && panel.versionSearchText.length > 0) return qsTrId("download.common.noMatchingVersionFor").arg(panel.versionSearchText)
+                            if (panel.catalogLoaded && panel.versionListEmpty) return qsTrId("download.versionPanel.catalog.empty")
+                            if (!panel.versionModelReady) return qsTrId("download.versionPanel.catalog.unavailable")
                             return ""
                         }
                     }
@@ -798,8 +940,10 @@ Item {
                                 objectName: versionRow.isHeader ? "versionInstallPartition-" + versionRow.partition : "versionInstallVersion-" + versionRow.versionId
                                 Accessible.role: versionRow.isHeader ? Accessible.Button : Accessible.ListItem
                                 Accessible.name: versionRow.isHeader
-                                    ? (versionRow.label + "，" + versionRow.count + " 个版本，" + (versionRow.expanded ? "已展开" : "已折叠"))
-                                    : (versionRow.versionId + "，" + versionRow.tag + (versionRow.isLatestRelease ? "，最新正式版" : ""))
+                                    ? Format.formatArgs(qsTrId("download.versionPanel.a11y.header"), [versionRow.label, versionRow.count, versionRow.expanded ? qsTrId("download.common.expanded") : qsTrId("download.common.collapsed")])
+                                    : (versionRow.isLatestRelease
+                                       ? Format.formatArgs(qsTrId("download.versionPanel.a11y.rowLatestRelease"), [versionRow.versionId, versionRow.tag])
+                                       : Format.formatArgs(qsTrId("download.versionPanel.a11y.rowPlain"), [versionRow.versionId, versionRow.tag]))
                                 Accessible.selected: versionRow.selected
                                 Accessible.onPressAction: {
                                     if (versionRow.isHeader) {
@@ -822,7 +966,7 @@ Item {
                                     }
                                     QQC2.Label {
                                         Layout.fillWidth: true
-                                        text: versionRow.label + "（" + versionRow.count + "）"
+                                        text: Format.formatArgs(qsTrId("download.common.groupCount"), [versionRow.label, versionRow.count])
                                         font.bold: true
                                         elide: Text.ElideRight
                                         color: Kirigami.Theme.textColor
@@ -843,7 +987,7 @@ Item {
                                     }
                                     QQC2.Label {
                                         visible: versionRow.isLatestRelease
-                                        text: "最新"
+                                        text: qsTrId("download.versionPanel.version.latest")
                                         font: Kirigami.Theme.smallFont
                                         color: versionRow.selected ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.highlightColor
                                     }
@@ -876,20 +1020,20 @@ Item {
                     Layout.fillWidth: true
                     visible: panel.mode !== "optifine"
                     spacing: Kirigami.Units.smallSpacing
-                    Kirigami.Heading { level: 3; text: "模组加载器"; color: Kirigami.Theme.textColor }
+                    Kirigami.Heading { level: 3; text: qsTrId("download.common.modLoader"); color: Kirigami.Theme.textColor }
                     QQC2.Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.neutralTextColor
-                        text: "选择「原版」表示不安装加载器；加载器与所选游戏版本、OptiFine 的兼容性由版本管理核对。"
+                        text: qsTrId("download.versionPanel.loader.intro")
                     }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: 2
                         columnSpacing: Kirigami.Units.smallSpacing
                         rowSpacing: Kirigami.Units.smallSpacing
-                        QQC2.Label { text: "加载器族"; color: Kirigami.Theme.textColor }
+                        QQC2.Label { text: qsTrId("download.common.loaderFamily"); color: Kirigami.Theme.textColor }
                         QQC2.ComboBox {
                             id: loaderFamilyCombo
                             objectName: "versionInstallLoaderFamilyCombo"
@@ -901,7 +1045,7 @@ Item {
                             enabled: panel.ctrl !== null && !panel.busy && panel.editable && !panel.loadersLoading
                             onActivated: panel.chooseFamily(currentIndex)
                         }
-                        QQC2.Label { text: "构建"; color: Kirigami.Theme.textColor }
+                        QQC2.Label { text: qsTrId("download.common.build"); color: Kirigami.Theme.textColor }
                         QQC2.ComboBox {
                             id: loaderBuildCombo
                             objectName: "versionInstallLoaderBuildCombo"
@@ -936,14 +1080,14 @@ Item {
                         wrapMode: Text.WordWrap
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.neutralTextColor
-                        text: "OptiFine 需要对应发行版的本地安装包（从官网下载）；选择发行版后指定本地安装包，或选择「不安装 OptiFine」。"
+                        text: qsTrId("download.versionPanel.optiFine.intro")
                     }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: 2
                         columnSpacing: Kirigami.Units.smallSpacing
                         rowSpacing: Kirigami.Units.smallSpacing
-                        QQC2.Label { text: "OptiFine 版本"; color: Kirigami.Theme.textColor }
+                        QQC2.Label { text: qsTrId("download.versionPanel.optiFine.version"); color: Kirigami.Theme.textColor }
                         QQC2.ComboBox {
                             id: optiFineCombo
                             objectName: "versionInstallOptiFineCombo"
@@ -955,27 +1099,27 @@ Item {
                             enabled: panel.ctrl !== null && !panel.busy && panel.editable && !panel.optiFineLoading
                             onActivated: panel.chooseOptiFine(currentIndex)
                         }
-                        QQC2.Label { text: "本地安装包"; color: Kirigami.Theme.textColor }
+                        QQC2.Label { text: qsTrId("download.versionPanel.optiFine.package"); color: Kirigami.Theme.textColor }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Kirigami.Units.smallSpacing
                             QQC2.Label {
                                 objectName: "versionInstallOptiFinePackagePathLabel"
                                 Layout.fillWidth: true
-                                text: panel.optiFinePackagePath.length > 0 ? panel.optiFinePackagePath : "尚未选择本地安装包"
+                                text: panel.optiFinePackagePath.length > 0 ? panel.optiFinePackagePath : qsTrId("download.versionPanel.optiFine.packageNotSelected")
                                 elide: Text.ElideMiddle
                                 font: Kirigami.Theme.smallFont
                                 color: panel.optiFinePackagePath.length > 0 ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
                             }
                             QQC2.Button {
                                 objectName: "versionInstallOptiFinePackageButton"
-                                text: panel.optiFinePackagePath.length > 0 ? "更换本地安装包…" : "选择本地安装包…"
+                                text: panel.optiFinePackagePath.length > 0 ? qsTrId("download.common.replaceOptiFinePackage") : qsTrId("download.common.selectOptiFinePackage")
                                 enabled: panel.ctrl !== null && !panel.busy && panel.editable && panel.optiFineEnabled
                                 onClicked: optiFineFileDialog.open()
                             }
                             QQC2.Button {
                                 objectName: "versionInstallOptiFineClearButton"
-                                text: "清除"
+                                text: qsTrId("download.versionPanel.optiFine.clear")
                                 visible: panel.optiFinePackagePath.length > 0
                                 enabled: panel.ctrl !== null && !panel.busy && panel.editable
                                 onClicked: panel.clearOptiFinePackage()
@@ -1009,7 +1153,7 @@ Item {
                         visible: panel.optiFineEnabled && panel.optiFinePageUrl.length > 0
                         spacing: Kirigami.Units.smallSpacing
                         QQC2.Label {
-                            text: "官方下载页";
+                            text: qsTrId("download.common.officialSite");
                             color: Kirigami.Theme.textColor
                         }
                         QQC2.Label {
@@ -1022,7 +1166,7 @@ Item {
                         }
                         QQC2.Button {
                             objectName: "versionInstallOptiFineSiteButton"
-                            text: "打开官网"
+                            text: qsTrId("download.common.openOfficialSite")
                             icon.name: "internet-web-browser"
                             enabled: panel.optiFinePageUrl.length > 0
                             onClicked: Qt.openUrlExternally(panel.optiFinePageUrl)
@@ -1046,13 +1190,13 @@ Item {
                     if (panel.blockReason.length > 0) return panel.blockReason
                     if (panel.localNotice.length > 0) return panel.localNotice
                     if (panel.managerStatus.length > 0) return panel.managerStatus
-                    if (panel.applyEnabled) return "选择完成后点击「安装并应用」；仅在点击后才会下载并切换。"
+                    if (panel.applyEnabled) return qsTrId("download.versionPanel.footer.hint")
                     return panel.applyDisabledReason
                 }
             }
             QQC2.Button {
                 objectName: "versionInstallApplyButton"
-                text: panel.ownBusy ? "正在应用…" : "安装并应用"
+                text: panel.ownBusy ? qsTrId("download.versionPanel.applying") : qsTrId("download.versionPanel.apply")
                 icon.name: "dialog-ok-apply"
                 highlighted: true
                 enabled: panel.applyEnabled
@@ -1068,12 +1212,14 @@ Item {
     FileDialog {
         id: optiFineFileDialog
         objectName: "versionInstallOptiFinePackageDialog"
-        title: "选择 OptiFine 本地安装包"
+        title: qsTrId("download.common.optiFinePackageDialogTitle")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["OptiFine 安装包 (*.jar)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("download.common.fileFilter.optiFine"), qsTrId("download.common.fileFilter.all")]
         onAccepted: {
             if (!panel.editable) {
-                panel.localNotice = panel.blockReason
+                panel.setLocalNotice(function() { return panel.blockReason })
                 return
             }
             if (panel.ctrl && typeof panel.ctrl.selectOptiFinePackage === "function")

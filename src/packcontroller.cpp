@@ -1,4 +1,5 @@
 #include "packcontroller.h"
+#include "i18n.h"
 
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -30,7 +31,7 @@ QVariantList rows(const QList<packs::Selection> &items)
     for (const auto &entry : items) {
         const auto &f = entry.file;
         const auto title = !f.title.isEmpty() ? f.title : !f.path.isEmpty() ? f.path
-            : QStringLiteral("%1 · %2 / %3").arg(f.platform, f.projectId, f.versionId);
+            : i18n::text("packio.controller.entry.title.format").arg(f.platform, f.projectId, f.versionId);
         QVariantMap row{{"index", int(result.size())}, {"path", f.path}, {"title", title},
             {"platform", f.platform}, {"projectId", f.projectId}, {"versionId", f.versionId},
             {"required", f.required}, {"selected", entry.selected}, {"local", !f.source.isEmpty()},
@@ -79,9 +80,39 @@ QVariantMap PackController::exportInfo() const
     return info;
 }
 
-bool PackController::fail(const QString &reason)
+QVariantMap PackController::snapshot(const i18n::Message &value, qint64 token) const
 {
-    failure = reason;
+    if (token == 0 || value.isEmpty()) return {};
+    return {{QStringLiteral("token"), token}, {QStringLiteral("text"), value.render()}};
+}
+
+qint64 PackController::retainMessage(const i18n::Message &value)
+{
+    if (value.isEmpty()) return 0;
+    const qint64 next = nextMessageToken++;
+    retainedMessages.insert(next, value);
+    while (retainedMessages.size() > 128) retainedMessages.erase(retainedMessages.begin());
+    return next;
+}
+
+void PackController::setState(i18n::Message &slot, qint64 &token, const i18n::Message &value)
+{
+    slot = value;
+    token = retainMessage(value);
+}
+
+QVariantMap PackController::statusMessage() const { return snapshot(message, messageToken); }
+QVariantMap PackController::errorMessage() const { return snapshot(failure, failureToken); }
+
+QString PackController::messageText(qint64 token) const
+{
+    const auto found = retainedMessages.constFind(token);
+    return found == retainedMessages.constEnd() ? QString() : found->render();
+}
+
+bool PackController::fail(const i18n::Message &error)
+{
+    setState(failure, failureToken, error);
     emit errorChanged();
     return false;
 }
@@ -90,34 +121,34 @@ bool PackController::canWrite()
 {
     if (working) return false;
     const QString problem = guard ? guard() : QString();
-    return problem.isEmpty() || fail(problem);
+    return problem.isEmpty() || fail(i18n::Message::raw(problem));
 }
 
-void PackController::started(const QString &label)
+void PackController::started(const i18n::Message &label)
 {
     working = true;
     fraction = -1;
-    message = label;
-    failure.clear();
+    setState(message, messageToken, label);
+    setState(failure, failureToken, i18n::Message());
     emit busyChanged();
     emit errorChanged();
     emit progressChanged();
 }
 
-void PackController::finished(const QString &status, const QString &error)
+void PackController::finished(const i18n::Message &status, const i18n::Message &error)
 {
     token.reset();
     working = false;
     creating = false;
-    message = status;
-    failure = error;
+    setState(message, messageToken, status);
+    setState(failure, failureToken, error);
     fraction = error.isEmpty() ? 1 : -1;
     emit errorChanged();
     emit progressChanged();
     emit busyChanged();
 }
 
-void PackController::run(const QString &label, Work work, Done done)
+void PackController::run(const i18n::Message &label, Work work, Done done)
 {
     packs::Context ctx;
     ctx.cancel = token = std::make_shared<DownloadCancel>();
@@ -129,7 +160,7 @@ void PackController::run(const QString &label, Work work, Done done)
         QMetaObject::invokeMethod(this, [this, current, text, n, total] {
             if (current != token || current->isCancelled()) return;
             fraction = total > 0 ? qBound(0., double(n) / double(total), 1.) : -1;
-            message = text;
+            setState(message, messageToken, i18n::Message::raw(text));
             emit progressChanged();
         }, Qt::QueuedConnection);
     };
@@ -139,7 +170,8 @@ void PackController::run(const QString &label, Work work, Done done)
         auto result = watcher->result();
         watcher->deleteLater();
         if (token->isCancelled()) {
-            finished(QStringLiteral("任务已取消"), QStringLiteral("已取消，原始文件未改变。"));
+            finished(i18n::message("packio.controller.cancel.title"),
+                     i18n::message("packio.controller.cancel.detail"));
             return;
         }
         done(result);
@@ -173,7 +205,7 @@ void PackController::cancel()
 {
     if (!working) return;
     if (token) token->cancel();
-    message = QStringLiteral("正在取消…");
+    setState(message, messageToken, i18n::message("packio.controller.cancelling"));
     emit progressChanged();
     if (creating && cancelCreate) cancelCreate();
 }
@@ -183,8 +215,8 @@ void PackController::reset()
     if (working) return;
     source = {};
     emit previewChanged();
-    message.clear();
-    failure.clear();
+    setState(message, messageToken, i18n::Message());
+    setState(failure, failureToken, i18n::Message());
     fraction = -1;
     emit progressChanged();
     emit errorChanged();
@@ -201,20 +233,22 @@ void PackController::setCreator(std::function<bool()> start, std::function<void(
 bool PackController::createInstance(const QString &name, const QString &group, const QString &icon)
 {
     if (!canWrite()) return false;
-    if (name.trimmed().isEmpty() || name.trimmed().size() > 48) return fail(QStringLiteral("请输入 1 至 48 个字符的实例名。"));
+    if (name.trimmed().isEmpty() || name.trimmed().size() > 48)
+        return fail(i18n::message("packio.controller.instance.nameInvalid"));
     pending = {};
     pending.name = name.trimmed();
     pending.group = group.trimmed();
     pending.icon = icon.trimmed();
     creating = true;
-    started(QStringLiteral("正在安装所选版本…"));
+    started(i18n::message("packio.controller.install.starting"));
     if (create && create()) return true;
     if (working) {
         // 安装未能开始（版本/加载器尚未就绪，或目录暂时不可用）：转达下载控制器的具体原因，
         // 不把它替换成笼统提示，玩家才知道该选版本、等预览还是切换目录。
         QString reason = createError ? createError().trimmed() : QString();
-        if (reason.isEmpty()) reason = QStringLiteral("请确认所选版本和加载器已可安装。");
-        finished({}, reason);
+        finished({}, reason.isEmpty()
+                     ? i18n::message("packio.controller.install.notAvailable")
+                     : i18n::Message::raw(reason));
     }
     return false;
 }
@@ -224,11 +258,13 @@ void PackController::finishCreation(const InstallResult &result, const QString &
     if (!creating) return;
     // 取消与在途任务保持同一口径：不创建实例、不报成安装失败，原始文件保留断点。
     if (result.cancelled) {
-        finished(QStringLiteral("任务已取消"), QStringLiteral("已取消，原始文件未改变。"));
+        finished(i18n::message("packio.controller.cancel.title"),
+                 i18n::message("packio.controller.cancel.detail"));
         return;
     }
     if (!result.ok || !error.isEmpty()) {
-        finished({}, error.isEmpty() ? QStringLiteral("本次安装未完成。") : error);
+        finished({}, error.isEmpty() ? i18n::message("packio.controller.install.incomplete")
+                                     : i18n::Message::raw(error));
         return;
     }
     pending.versionDirectory = result.versionDirectory;
@@ -246,11 +282,14 @@ void PackController::finishCreation(const InstallResult &result, const QString &
                                 "mods/" + placement.fileName, {}, &reason)) {
             store.remove(item.id);
             if (!previous.isEmpty()) store.select(previous);
-            if (reason.isEmpty()) reason = QStringLiteral("无法安装组合模组。");
+            if (reason.isEmpty()) reason = i18n::text("packio.controller.install.modPlacementFailed");
             item = {};
         }
     }
-    finished(item.isValid() ? QStringLiteral("已创建 %1").arg(item.name) : QString(), reason);
+    finished(item.isValid()
+                 ? i18n::message("packio.controller.install.created", {item.name})
+                 : i18n::Message(),
+             reason.isEmpty() ? i18n::Message() : i18n::Message::raw(reason));
     if (item.isValid()) emit created(item.id);
 }
 
@@ -258,15 +297,17 @@ bool PackController::inspectSource(const QString &input)
 {
     if (working) return false;
     reset();
-    if (input.trimmed().isEmpty()) return fail(QStringLiteral("请选择整合包文件、文件夹或 HTTPS 直链。"));
-    run(QStringLiteral("读取整合包…"), [input](const packs::Context &ctx) {
+    if (input.trimmed().isEmpty()) return fail(i18n::message("packio.controller.import.sourceRequired"));
+    run(i18n::message("packio.controller.import.reading"), [input](const packs::Context &ctx) {
         Result r;
         r.data = packs::inspectSource(input.trimmed(), ctx, &r.error);
+        if (r.error.isEmpty() && r.data.root.isEmpty())
+            r.keyedError = i18n::message("packio.controller.import.unreadable");
         return r;
     }, [this](Result &r) {
-        if (r.error.isEmpty() && r.data.root.isEmpty()) r.error = QStringLiteral("无法读取整合包。");
         source = std::move(r.data);
-        finished(r.error.isEmpty() ? QStringLiteral("请确认要导入的内容。") : QString(), r.error);
+        const i18n::Message error = !r.error.isEmpty() ? i18n::Message::raw(r.error) : r.keyedError;
+        finished(error.isEmpty() ? i18n::message("packio.controller.import.confirmContent") : i18n::Message(), error);
         emit previewChanged();
     });
     return true;
@@ -290,7 +331,7 @@ void PackController::replaceFile(int index, const QString &url)
     if (!entry.file.source.isEmpty()) return;
     const auto path = localPath(url);
     if (!url.isEmpty() && (!QFileInfo(path).isFile() || QFileInfo(path).isSymLink())) {
-        fail(QStringLiteral("请选择可读取的本地文件。"));
+        fail(i18n::message("packio.controller.import.localFileRequired"));
         return;
     }
     entry.replacement = path;
@@ -302,14 +343,15 @@ void PackController::replaceFile(int index, const QString &url)
 bool PackController::importPack(const QString &name, const QString &group, const QString &icon)
 {
     if (!canWrite()) return false;
-    if (source.root.isEmpty()) return fail(QStringLiteral("请先读取整合包。"));
+    if (source.root.isEmpty()) return fail(i18n::message("packio.controller.import.previewRequired"));
     const QString displayName = name.trimmed().isEmpty() ? source.manifest.name : name.trimmed();
-    if (displayName.size() > 48) return fail(QStringLiteral("实例名不能超过 48 个字符。"));
-    run(QStringLiteral("准备新实例…"), [data = source, env = setup](const packs::Context &ctx) {
+    if (displayName.size() > 48) return fail(i18n::message("packio.controller.import.nameTooLong"));
+    run(i18n::message("packio.controller.import.preparing"), [data = source, env = setup](const packs::Context &ctx) {
         Result r;
         r.data = data;
         r.prepared = packs::prepare(&r.data, env, ctx, &r.error);
-        if (!r.prepared.staging && r.error.isEmpty()) r.error = QStringLiteral("整合包准备失败。");
+        if (!r.prepared.staging && r.error.isEmpty())
+            r.keyedError = i18n::message("packio.controller.import.prepareFailed");
         return r;
     }, [this, displayName, group, icon](Result &r) {
         source = std::move(r.data);
@@ -329,7 +371,11 @@ bool PackController::importPack(const QString &name, const QString &group, const
             item = packs::commit(store, request, r.prepared, &r.error);
         }
         if (item.isValid()) source = {};
-        finished(item.isValid() ? QStringLiteral("已导入 %1").arg(item.name) : QString(), r.error);
+        const i18n::Message error = !r.error.isEmpty() ? i18n::Message::raw(r.error) : r.keyedError;
+        finished(item.isValid()
+                     ? i18n::message("packio.controller.import.imported", {item.name})
+                     : i18n::Message(),
+                 error);
         emit previewChanged();
         if (item.isValid()) emit imported(item.id);
     });
@@ -345,14 +391,14 @@ bool PackController::prepareExport(const QString &id)
     exportId = id;
     output = {};
     emit exportChanged();
-    if (!item.isValid()) return fail(QStringLiteral("找不到选定的实例。"));
-    run(QStringLiteral("读取实例目录…"), [item](const packs::Context &) {
+    if (!item.isValid()) return fail(i18n::message("packio.controller.export.instanceNotFound"));
+    run(i18n::message("packio.controller.export.reading"), [item](const packs::Context &) {
         Result r;
         r.data = packs::forExport(item, &r.error);
         return r;
     }, [this](Result &r) {
         output = std::move(r.data);
-        finished({}, r.error);
+        finished({}, r.error.isEmpty() ? i18n::Message() : i18n::Message::raw(r.error));
         emit exportChanged();
     });
     return true;
@@ -366,7 +412,8 @@ bool PackController::exportValid()
     const auto instance = store.instance(exportId);
     const QFileInfo root(output.root);
     if (!instance.isValid() || !root.isDir() || root.isSymLink()
-        || root.absoluteFilePath() != instance.directory) return fail(QStringLiteral("请重新打开要导出的实例。"));
+        || root.absoluteFilePath() != instance.directory)
+        return fail(i18n::message("packio.controller.export.reopenInstance"));
     return true;
 }
 
@@ -668,7 +715,7 @@ void PackController::setModIds(int index, const QString &platform, const QString
 bool PackController::identifyMods()
 {
     if (!exportValid()) return false;
-    run(QStringLiteral("按文件指纹查找模组…"), [data = output](const packs::Context &ctx) {
+    run(i18n::message("packio.controller.identify.searching"), [data = output](const packs::Context &ctx) {
         Result r;
         r.data = data;
         int matched = 0, unknown = 0;
@@ -678,7 +725,7 @@ bool PackController::identifyMods()
             if (!row.isMod || row.isDir || row.isPatch || row.mode != QLatin1String("manifest")) continue;
             if (!row.file.projectId.isEmpty() && !row.file.versionId.isEmpty()) continue;
             const auto path = data.root + "/" + row.file.path;
-            if (ctx.progress) ctx.progress(QStringLiteral("识别 %1").arg(row.file.path), i, r.data.entries.size());
+            if (ctx.progress) ctx.progress(i18n::text("packio.controller.identify.item").arg(row.file.path), i, r.data.entries.size());
             packs::File identified = row.file;
             if (exportAncestorsSafe(data.root, row.file.path) && !QFileInfo(path).isSymLink()
                 && packs::identify(path, &identified, ctx, &row.error)) {
@@ -692,11 +739,12 @@ bool PackController::identifyMods()
                 ++unknown;
             }
         }
-        r.status = QStringLiteral("已识别 %1 个，%2 个需手填 ID、改为随包或明确排除。").arg(matched).arg(unknown);
+        r.keyedStatus = i18n::message("packio.controller.identify.summary", {matched, unknown});
         return r;
     }, [this](Result &r) {
         output = std::move(r.data);
-        finished(r.status, r.error);
+        finished(r.keyedStatus.isEmpty() ? i18n::Message() : r.keyedStatus,
+                 r.error.isEmpty() ? i18n::Message() : i18n::Message::raw(r.error));
         emit exportChanged();
     });
     return true;
@@ -707,21 +755,24 @@ bool PackController::exportPack(const QString &url, const QString &name, const Q
 {
     if (!exportValid()) return false;
     QString path = localPath(url);
-    if (path.isEmpty()) return fail(QStringLiteral("请先选择本地保存位置。"));
+    if (path.isEmpty()) return fail(i18n::message("packio.controller.export.outputRequired"));
     if (!path.endsWith(".7z", Qt::CaseInsensitive)) path += ".7z";
     auto &m = output.manifest;
     m.name = name.trimmed();
     m.icon = icon.trimmed();
     m.description = description;
     m.version = version.trimmed();
-    run(QStringLiteral("正在压缩整合包…"), [data = output, path](const packs::Context &ctx) {
+    run(i18n::message("packio.controller.export.compressing"), [data = output, path](const packs::Context &ctx) {
         Result r;
         if (!packs::exportSelected(data, path, ctx, &r.error) && r.error.isEmpty())
-            r.error = QStringLiteral("导出失败，请检查保存位置。");
+            r.keyedError = i18n::message("packio.controller.export.failed");
         return r;
     }, [this, path](Result &r) {
-        finished(r.error.isEmpty() ? QStringLiteral("已导出 %1").arg(path) : QString(), r.error);
-        if (r.error.isEmpty()) emit exported(path);
+        const i18n::Message error = !r.error.isEmpty() ? i18n::Message::raw(r.error) : r.keyedError;
+        finished(error.isEmpty() ? i18n::message("packio.controller.export.exported", {path})
+                                 : i18n::Message(),
+                 error);
+        if (error.isEmpty()) emit exported(path);
     });
     return true;
 }

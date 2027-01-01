@@ -270,7 +270,7 @@ private slots:
         const QList<QPair<QString, QString>> tabs = {
             {QStringLiteral("Minecraft 日志"), QStringLiteral("instancePane-logs")},
             {QStringLiteral("版本"), QStringLiteral("instancePane-version")},
-            {QStringLiteral("Mod"), QStringLiteral("instancePane-mods")},
+            {QStringLiteral("模组"), QStringLiteral("instancePane-mods")},
             {QStringLiteral("资源包"), QStringLiteral("instancePane-resourcepacks")},
             {QStringLiteral("光影包"), QStringLiteral("instancePane-shaderpacks")},
             {QStringLiteral("备注"), QStringLiteral("instancePane-notes")},

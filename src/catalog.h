@@ -27,6 +27,9 @@ struct Catalog {
     bool fromCache = false;
     QStringList notes;
     QString error;
+    // 稳定键消息：error/notes 为创建时的译文，已保存的清单在语言切换后按消息重译。
+    i18n::Message errorMessage;
+    QVector<i18n::Message> noteMessages;
 
     bool ok() const { return error.isEmpty(); }
 };
@@ -65,14 +68,17 @@ struct VersionPreview {
     QString type;
     bool loaded = false;       // 版本描述已成功读取并解析
     QString error;             // 读取失败时说明原因，界面据此提供重试
+    i18n::Message errorMessage;  // 稳定键消息；外部取数错误用 Message::raw 原样直通
     bool fromCache = false;
 
     // 锁定来源无法提供版本描述时，预览在此暂停：列出锁定来源、失败原因与
     // 可执行的恢复动作（重试或仅为该元数据临时改用另一来源）。
     bool gated = false;
-    QString gateCategory;
+    QString gateCategory;      // 机器值（内置简中原值），展示时用 installCategoryDisplayName()
     QString gateError;
+    i18n::Message gateErrorMessage;  // 稳定键消息；外部取数错误用 Message::raw 原样直通
     QStringList recovery;
+    QVector<i18n::Message> recoveryMessages;
 
     bool javaDeclared = false;
     int javaMajor = 0;
@@ -93,6 +99,9 @@ struct VersionPreview {
     int unknownItems = 0;
     QStringList unknown;       // 明确标出的未知项
     QStringList notes;
+    // 未知项与说明的稳定键消息；来自加载器/历史兜底等外部模块的说明用 Message::raw 直通。
+    QVector<i18n::Message> unknownMessages;
+    QVector<i18n::Message> noteMessages;
 
     // 选定加载器时的分层信息。loaderError 非空表示所选加载器不可用，界面不得开始安装。
     QString loaderFamily;          // 例如 Fabric Loader；空表示原版预览
@@ -100,6 +109,7 @@ struct VersionPreview {
     QString loaderFullId;
     QString loaderVersionDirectory;
     QString loaderError;
+    i18n::Message loaderErrorMessage;  // 稳定键消息；加载器模块返回的文本用 Message::raw 直通
 
     const PreviewCategory *category(const QString &name) const;
 };

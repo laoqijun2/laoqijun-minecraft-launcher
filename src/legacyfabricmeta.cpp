@@ -1,5 +1,6 @@
 #include "loader.h"
 
+#include "i18n.h"
 #include "install.h"
 #include "legacy.h"
 #include "versionmeta.h"
@@ -28,8 +29,6 @@ constexpr qint64 kMaxBodyBytes = 64LL * 1024 * 1024;
 const QString legacyFabricMetaHost = QStringLiteral("meta.legacyfabric.net");
 const QString legacyFabricLoaderPrefix = QStringLiteral("net.fabricmc:fabric-loader:");
 const QString legacyIntermediaryPrefix = QStringLiteral("net.legacyfabric:intermediary:");
-const QString fabricLoaderCategory = QStringLiteral("Legacy Fabric Loader");
-const QString fabricDependencyCategory = QStringLiteral("Legacy Fabric 依赖库");
 
 QString cacheKey(const QString &value)
 {
@@ -58,16 +57,16 @@ bool writeBody(const QString &path, const QByteArray &body)
 bool fetchJson(const QUrl &url, const CatalogFetch &fetch, QByteArray *body, QString *error)
 {
     if (!fetch) {
-        *error = QStringLiteral("未配置取数实现");
+        *error = i18n::text("loaders.common.fetch_not_configured");
         return false;
     }
     QString failure;
     if (!fetch(url, body, &failure)) {
-        *error = failure.isEmpty() ? QStringLiteral("取数失败") : failure;
+        *error = failure.isEmpty() ? i18n::text("loaders.common.fetch_failed") : failure;
         return false;
     }
     if (body->size() > kMaxBodyBytes) {
-        *error = QStringLiteral("响应过大");
+        *error = i18n::text("loaders.common.response_too_large");
         return false;
     }
     return true;
@@ -113,7 +112,7 @@ void addPlanFile(InstallPlan *plan, const DownloadItem &item, bool reusable)
     }
     if (item.size < 0) {
         ++plan->unknownSizes;
-        plan->notes << QStringLiteral("%1 未声明大小，预计下载量未包含它").arg(item.label);
+        plan->notes << i18n::text("loaders.common.unknown_size").arg(item.label);
     } else {
         plan->totalBytes += item.size;
     }
@@ -238,19 +237,18 @@ bool LegacyFabricPlan::chooseBuild()
         const auto *recommended = catalog.latestStable();
         if (!recommended) {
             return fail(catalog.error.isEmpty()
-                            ? QStringLiteral("Legacy Fabric 没有适用于 Minecraft %1 的稳定发行版，"
-                                             "请明确选择一个构建")
+                            ? i18n::text("loaders.legacy_fabric.build.no_stable_release")
                                   .arg(baseVersion.id)
                             : catalog.error);
         }
         buildVersion = recommended->build;
     }
     if (!mcmeta::safeRelative(buildVersion) || buildVersion.contains('/'))
-        return fail(QStringLiteral("Legacy Fabric 构建标识无效：%1").arg(buildVersion));
+        return fail(i18n::text("loaders.legacy_fabric.build.invalid_build_id").arg(buildVersion));
     result.kind = LoaderKind::LegacyFabric;
     result.gameVersion = baseVersion.id;
     result.build = buildVersion;
-    result.notes << QStringLiteral("Legacy Fabric %1（来自官方 meta.legacyfabric.net）")
+    result.notes << i18n::text("loaders.legacy_fabric.build.resolved_from_official")
                         .arg(buildVersion);
     return true;
 }
@@ -265,44 +263,40 @@ bool LegacyFabricPlan::readBuildInfo(QJsonObject *single)
     QString fetchError;
     if (!fetchJson(metaUrl(baseVersion.id, buildVersion, {}), fetch, &body, &fetchError)) {
         if (!path.isEmpty() && readBody(path, &body)) {
-            result.notes << QStringLiteral(
-                "网络不可用，使用上次缓存的 Legacy Fabric 构建信息。");
+            result.notes << i18n::text("loaders.legacy_fabric.build.using_cached_build_info");
         } else {
-            return fail(QStringLiteral("无法获取 Legacy Fabric %1 的构建信息：%2")
+            return fail(i18n::text("loaders.legacy_fabric.build.build_info_fetch_failed")
                             .arg(buildVersion, fetchError));
         }
     } else if (!path.isEmpty() && !writeBody(path, body)) {
-        result.notes << QStringLiteral("无法把 Legacy Fabric 构建信息写入本地缓存。");
+        result.notes << i18n::text("loaders.legacy_fabric.build.build_info_cache_write_failed");
     }
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isObject())
-        return fail(QStringLiteral("Legacy Fabric %1 的构建信息不是有效的 JSON 对象")
+        return fail(i18n::text("loaders.legacy_fabric.build.invalid_build_info")
                         .arg(buildVersion));
     *single = document.object();
     const auto loader = single->value(QStringLiteral("loader")).toObject();
     if (loader.value(QStringLiteral("version")).toString() != buildVersion)
-        return fail(QStringLiteral("Legacy Fabric %1 的构建信息与请求的构建不一致")
+        return fail(i18n::text("loaders.legacy_fabric.build.build_info_mismatch")
                         .arg(buildVersion));
     const auto loaderMaven = loader.value(QStringLiteral("maven")).toString();
     if (loaderMaven != legacyFabricLoaderPrefix + buildVersion) {
-        return fail(QStringLiteral("Legacy Fabric %1 的构建信息没有指向预期的加载器工件"
-                                   "（%2），发现 %3")
+        return fail(i18n::text("loaders.legacy_fabric.build.unexpected_loader_artifact")
                         .arg(buildVersion, legacyFabricLoaderPrefix + buildVersion,
-                             loaderMaven.isEmpty() ? QStringLiteral("空") : loaderMaven));
+                             loaderMaven.isEmpty() ? i18n::text("loaders.common.empty_value") : loaderMaven));
     }
     // 映射必须是 Legacy Fabric 的 intermediary；出现现代 Fabric 的映射即拒绝。
     const auto intermediary = single->value(QStringLiteral("intermediary")).toObject();
     const auto intermediaryMaven = intermediary.value(QStringLiteral("maven")).toString();
     if (intermediaryMaven.startsWith(QStringLiteral("net.fabricmc:intermediary:"))) {
-        return fail(QStringLiteral("Legacy Fabric %1 的构建信息给出了现代 Fabric 的映射 %2；"
-                                   "不会按现代 Fabric 安装")
+        return fail(i18n::text("loaders.legacy_fabric.build.modern_fabric_mapping_rejected")
                         .arg(buildVersion, intermediaryMaven));
     }
     if (intermediaryMaven != legacyIntermediaryPrefix + baseVersion.id) {
-        return fail(QStringLiteral("Legacy Fabric %1 的构建信息缺少 Legacy Fabric 映射"
-                                   "（net.legacyfabric:intermediary:%2），发现 %3")
+        return fail(i18n::text("loaders.legacy_fabric.build.missing_legacy_mapping")
                         .arg(buildVersion, baseVersion.id,
-                             intermediaryMaven.isEmpty() ? QStringLiteral("空") : intermediaryMaven));
+                             intermediaryMaven.isEmpty() ? i18n::text("loaders.common.empty_value") : intermediaryMaven));
     }
     result.requiredJavaMajor =
         single->value(QStringLiteral("launcherMeta")).toObject()
@@ -321,18 +315,17 @@ bool LegacyFabricPlan::readProfile(QJsonObject *profile)
     if (!fetchJson(metaUrl(baseVersion.id, buildVersion, QStringLiteral("/profile/json")), fetch,
                    &body, &fetchError)) {
         if (!path.isEmpty() && readBody(path, &body)) {
-            result.notes << QStringLiteral(
-                "网络不可用，使用上次缓存的 Legacy Fabric 配置。");
+            result.notes << i18n::text("loaders.legacy_fabric.build.using_cached_profile");
         } else {
-            return fail(QStringLiteral("无法获取 Legacy Fabric %1 的安装配置：%2")
+            return fail(i18n::text("loaders.legacy_fabric.build.profile_fetch_failed")
                             .arg(buildVersion, fetchError));
         }
     } else if (!path.isEmpty() && !writeBody(path, body)) {
-        result.notes << QStringLiteral("无法把 Legacy Fabric 安装配置写入本地缓存。");
+        result.notes << i18n::text("loaders.legacy_fabric.build.profile_cache_write_failed");
     }
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isObject())
-        return fail(QStringLiteral("Legacy Fabric %1 的安装配置不是有效的 JSON 对象")
+        return fail(i18n::text("loaders.legacy_fabric.build.invalid_profile")
                         .arg(buildVersion));
     *profile = document.object();
     return true;
@@ -343,26 +336,26 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
 {
     const auto fullId = profile.value(QStringLiteral("id")).toString();
     if (fullId.isEmpty() || !mcmeta::safeRelative(fullId) || fullId.contains('/'))
-        return fail(QStringLiteral("Legacy Fabric 配置中的版本标识无效：%1").arg(fullId));
+        return fail(i18n::text("loaders.legacy_fabric.build.invalid_profile_version_id").arg(fullId));
     const auto inherits = profile.value(QStringLiteral("inheritsFrom")).toString();
     if (inherits != baseVersion.id) {
-        return fail(QStringLiteral("Legacy Fabric %1 针对的是 Minecraft %2，而不是 %3")
+        return fail(i18n::text("loaders.legacy_fabric.build.minecraft_version_mismatch")
                         .arg(buildVersion,
-                             inherits.isEmpty() ? QStringLiteral("未知") : inherits,
+                             inherits.isEmpty() ? i18n::text("loaders.common.unknown") : inherits,
                              baseVersion.id));
     }
     const auto mainClass = profile.value(QStringLiteral("mainClass")).toString();
     if (mainClass.isEmpty())
-        return fail(QStringLiteral("Legacy Fabric %1 的配置缺少主类").arg(buildVersion));
+        return fail(i18n::text("loaders.legacy_fabric.build.profile_missing_main_class").arg(buildVersion));
     const auto declaredMain =
         launcherMeta.value(QStringLiteral("mainClass")).toObject().value(QStringLiteral("client"))
             .toString();
     if (!declaredMain.isEmpty() && mainClass != declaredMain) {
-        return fail(QStringLiteral("Legacy Fabric %1 的安装配置主类（%2）与构建信息（%3）不一致")
+        return fail(i18n::text("loaders.legacy_fabric.build.profile_main_class_mismatch")
                         .arg(buildVersion, mainClass, declaredMain));
     }
     if (!profile.value(QStringLiteral("libraries")).isArray())
-        return fail(QStringLiteral("Legacy Fabric %1 的配置缺少依赖库列表").arg(buildVersion));
+        return fail(i18n::text("loaders.legacy_fabric.build.profile_missing_libraries").arg(buildVersion));
 
     result.fullId = fullId;
     result.versionDirectory = QDir(gameRoot).filePath(QStringLiteral("versions/") + fullId);
@@ -389,8 +382,7 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
         const auto library = entry.toObject();
         const auto name = library.value(QStringLiteral("name")).toString();
         if (name.startsWith(QStringLiteral("net.fabricmc:intermediary:"))) {
-            return fail(QStringLiteral("Legacy Fabric 配置引用了现代 Fabric 的映射依赖 %1；"
-                                       "不会按现代 Fabric 安装")
+            return fail(i18n::text("loaders.legacy_fabric.build.modern_fabric_dependency_rejected")
                             .arg(name));
         }
         if (name == expectedLoader) hasLoader = true;
@@ -399,8 +391,8 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
         const auto baseText = library.value(QStringLiteral("url")).toString();
         const QUrl baseUrl(baseText);
         if (!allowedLegacyMaven(baseUrl)) {
-            return fail(QStringLiteral("Legacy Fabric 依赖库 %1 的来源不在允许的官方 Maven 内：%2")
-                            .arg(name, baseText.isEmpty() ? QStringLiteral("缺少地址")
+            return fail(i18n::text("loaders.legacy_fabric.build.library_source_not_allowed")
+                            .arg(name, baseText.isEmpty() ? i18n::text("loaders.common.missing_address")
                                                           : baseText));
         }
         // 加载器层条目可能只声明 natives 映射（LWJGL 2 兼容库）：没有 downloads，
@@ -410,8 +402,7 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
             const auto classifier =
                 legacy::nativeClassifier(library, targetPlatform, targetArch);
             if (classifier.isEmpty()) {
-                return fail(QStringLiteral("Legacy Fabric 依赖库 %1 没有适用于当前平台"
-                                           "（%2/%3）的原生库")
+                return fail(i18n::text("loaders.legacy_fabric.build.no_native_library_for_platform")
                                 .arg(name, targetPlatform, targetArch));
             }
             artifactName += ':' + classifier;
@@ -419,7 +410,7 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
         QString path;
         QUrl url;
         if (!loaderMavenArtifact(artifactName, baseText, &path, &url))
-            return fail(QStringLiteral("Legacy Fabric 依赖库的坐标无效：%1").arg(name));
+            return fail(i18n::text("loaders.legacy_fabric.build.invalid_library_coordinate").arg(name));
         if (seen.contains(path)) continue;
         seen.insert(path);
 
@@ -427,9 +418,9 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
         item.relativePath = QStringLiteral("libraries/") + path;
         item.label = artifactName == name ? name : name + QLatin1Char(':')
                 + artifactName.section(':', -1);
-        item.category =
-            name.startsWith(legacyFabricLoaderPrefix) ? fabricLoaderCategory
-                                                      : fabricDependencyCategory;
+        item.category = name.startsWith(legacyFabricLoaderPrefix)
+            ? i18n::source("loaders.category.legacy_fabric_loader")
+            : i18n::source("loaders.category.legacy_fabric_libraries");
         item.url = url;
         item.sha1 = library.value(QStringLiteral("sha1")).toString().trimmed().toLower();
         item.size = library.value(QStringLiteral("size")).toInteger(-1);
@@ -442,25 +433,24 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
             QString hashError;
             if (!fetchJson(QUrl(item.url.toString() + QStringLiteral(".sha1")), fetch, &hashBody,
                            &hashError)) {
-                return fail(QStringLiteral("无法取得 Legacy Fabric 依赖 %1 的 SHA1 校验值：%2")
+                return fail(i18n::text("loaders.legacy_fabric.build.library_sha1_fetch_failed")
                                 .arg(item.label, hashError));
             }
             if (!hashText(hashBody, &item.sha1))
-                return fail(QStringLiteral("Legacy Fabric 依赖 %1 的 SHA1 校验值无效")
+                return fail(i18n::text("loaders.legacy_fabric.build.invalid_library_sha1")
                                 .arg(item.label));
         }
         result.files.append(item);
         if (plan) addPlanFile(plan, item, alreadyPresent(gameRoot, reuseRoot, item));
     }
     if (result.files.isEmpty())
-        return fail(QStringLiteral("Legacy Fabric %1 的配置没有依赖库").arg(buildVersion));
+        return fail(i18n::text("loaders.legacy_fabric.build.profile_without_libraries").arg(buildVersion));
     if (!hasLoader) {
-        return fail(QStringLiteral("Legacy Fabric %1 的安装配置没有引用对应的加载器依赖 %2")
+        return fail(i18n::text("loaders.legacy_fabric.build.profile_missing_loader_dependency")
                         .arg(buildVersion, expectedLoader));
     }
     if (!hasIntermediary) {
-        return fail(QStringLiteral("Legacy Fabric %1 的安装配置没有引用 Legacy 映射依赖 %2；"
-                                   "不会按现代 Fabric 安装")
+        return fail(i18n::text("loaders.legacy_fabric.build.profile_missing_mapping_dependency")
                         .arg(buildVersion, expectedIntermediary));
     }
 
@@ -472,27 +462,16 @@ bool LegacyFabricPlan::collectLibraries(const QJsonObject &single, const QJsonOb
         layerItem.sha1 = QString::fromLatin1(
             QCryptographicHash::hash(layerBody, QCryptographicHash::Sha1).toHex());
         layerItem.size = layerBody.size();
-        layerItem.category = QStringLiteral("加载器描述");
+        layerItem.category = i18n::source("loaders.category.loader_description");
         layerItem.label = fullId + QStringLiteral(".json");
         addPlanFile(plan, layerItem, alreadyPresent(gameRoot, reuseRoot, layerItem));
 
-        result.notes << QStringLiteral(
-            "Legacy Fabric 依赖库来自 Fabric 官方 Maven（maven.fabricmc.net）与 "
-            "Legacy Fabric 官方 Maven（maven.legacyfabric.net，由官方跳转到 "
-            "repo.legacyfabric.net）；BMCLAPI 未镜像这些路径，Legacy Fabric 资源只从"
-            "发布方的官方来源取得，不经过镜像改写。");
-        result.notes << QStringLiteral(
-            "加载器工件仍是 net.fabricmc:fabric-loader:%1（Legacy Fabric 官方发行），"
-            "映射与 LWJGL 2 兼容库使用 net.legacyfabric:intermediary:%2；没有使用现代 "
-            "Fabric 的 net.fabricmc:intermediary，也没有回落到 meta.fabricmc.net。")
+        result.notes << i18n::text("loaders.legacy_fabric.build.note_dependencies_from_official_maven");
+        result.notes << i18n::text("loaders.legacy_fabric.build.note_artifact_and_mapping")
                             .arg(buildVersion, baseVersion.id);
-        result.notes << QStringLiteral(
-            "Legacy Fabric 的配置通过 inheritsFrom 继承 Minecraft %1；启动流程按该版本"
-            "描述选择 Java 与启动参数（1.12.2 为旧版启动参数、旧资源布局与 Java 8）。")
+        result.notes << i18n::text("loaders.legacy_fabric.build.note_inherits_minecraft")
                             .arg(baseVersion.id);
-        result.notes << QStringLiteral(
-            "Legacy Fabric API 是前置库，不随 Legacy Fabric 安装；需要它的模组会在依赖"
-            "补齐时单独判断（工单 26）。");
+        result.notes << i18n::text("loaders.legacy_fabric.build.note_api_prerequisite");
         plan->notes << result.notes;
     }
     return true;
@@ -524,7 +503,7 @@ LoaderCatalog legacyFabricLoaderCatalog(const QString &gameVersion, const Catalo
     catalog.gameVersion = gameVersion;
     catalog.familyName = loaderKindName(LoaderKind::LegacyFabric);
     if (gameVersion.trimmed().isEmpty()) {
-        catalog.error = QStringLiteral("没有指定游戏版本，无法查找 Legacy Fabric");
+        catalog.error = i18n::text("loaders.legacy_fabric.catalog.missing_game_version");
         return catalog;
     }
 
@@ -539,27 +518,25 @@ LoaderCatalog legacyFabricLoaderCatalog(const QString &gameVersion, const Catalo
     if (!fetchJson(listUrl, fetch, &body, &fetchError)) {
         if (!cacheFile.isEmpty() && readBody(cacheFile, &body)) {
             fromCache = true;
-            catalog.notes << QStringLiteral(
-                "网络不可用，使用上次缓存的 Legacy Fabric 发行版列表。");
+            catalog.notes << i18n::text("loaders.legacy_fabric.catalog.using_cached_release_list");
         } else if (isUnsupportedResponse(fetchError)) {
             // 未支持的游戏版本没有发行版：保留玩家选择并说明原因。
-            catalog.error = QStringLiteral("Legacy Fabric 没有适用于 Minecraft %1 的发行版"
-                                           "（Legacy Fabric Meta 未收录该游戏版本）")
+            catalog.error = i18n::text("loaders.legacy_fabric.catalog.no_release_for_version")
                                 .arg(gameVersion);
             return catalog;
         } else {
-            catalog.error = QStringLiteral("无法获取 Legacy Fabric 发行版：%1").arg(fetchError);
+            catalog.error = i18n::text("loaders.legacy_fabric.catalog.fetch_failed").arg(fetchError);
             return catalog;
         }
     }
 
     const auto document = QJsonDocument::fromJson(body);
     if (!document.isArray()) {
-        catalog.error = QStringLiteral("Legacy Fabric 发行版响应不是有效的 JSON 数组");
+        catalog.error = i18n::text("loaders.legacy_fabric.catalog.invalid_response");
         return catalog;
     }
     if (!fromCache && !cacheFile.isEmpty() && !writeBody(cacheFile, body))
-        catalog.notes << QStringLiteral("无法把 Legacy Fabric 发行版列表写入本地缓存。");
+        catalog.notes << i18n::text("loaders.legacy_fabric.catalog.cache_write_failed");
 
     catalog.fromCache = fromCache;
     catalog.loaded = true;
@@ -585,16 +562,14 @@ LoaderCatalog legacyFabricLoaderCatalog(const QString &gameVersion, const Catalo
         catalog.entries.append(parsed);
     }
     if (catalog.entries.isEmpty()) {
-        catalog.error = QStringLiteral("Legacy Fabric 没有适用于 Minecraft %1 的发行版"
-                                       "（上游未返回可用的构建）")
+        catalog.error = i18n::text("loaders.legacy_fabric.catalog.no_usable_release")
                             .arg(gameVersion);
         return catalog;
     }
     if (auto *stable = const_cast<LoaderCatalogEntry *>(catalog.latestStable()))
         stable->recommended = true;
     else
-        catalog.notes << QStringLiteral(
-            "Legacy Fabric 目前没有标记为稳定的构建，界面会列出可选构建。");
+        catalog.notes << i18n::text("loaders.legacy_fabric.catalog.no_stable_release");
     return catalog;
 }
 
@@ -613,15 +588,15 @@ bool resolveLegacyFabricLoaderBuild(const LoaderSelection &selection,
         return false;
     };
     if (!selection.valid())
-        return failNow(QStringLiteral("没有选择模组加载器"));
+        return failNow(i18n::text("loaders.common.no_loader_selected"));
     if (selection.kind != LoaderKind::LegacyFabric)
-        return failNow(QStringLiteral("%1 不是 Legacy Fabric").arg(loaderKindName(selection.kind)));
+        return failNow(i18n::text("loaders.legacy_fabric.build.wrong_loader_kind").arg(loaderKindName(selection.kind)));
     if (baseVersion.id.isEmpty() || !mcmeta::safeRelative(baseVersion.id)
         || baseVersion.id.contains('/')) {
-        return failNow(QStringLiteral("游戏版本标识不能安全地用作路径：%1").arg(baseVersion.id));
+        return failNow(i18n::text("loaders.common.unsafe_version_path").arg(baseVersion.id));
     }
-    if (gameRoot.isEmpty()) return failNow(QStringLiteral("没有指定启动器管理的游戏目录"));
-    if (!fetch) return failNow(QStringLiteral("未配置取数实现"));
+    if (gameRoot.isEmpty()) return failNow(i18n::text("loaders.common.no_game_root"));
+    if (!fetch) return failNow(i18n::text("loaders.common.fetch_not_configured"));
 
     LegacyFabricPlan runner(selection, baseVersion, fetch, cache, gameRoot, reuseRoot, plan,
                             build);

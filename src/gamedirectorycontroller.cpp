@@ -1,4 +1,5 @@
 #include "gamedirectorycontroller.h"
+#include "i18n.h"
 #include "instances.h"
 
 #include <QDir>
@@ -12,6 +13,9 @@ GameDirectoryController::GameDirectoryController(const QString &index, QObject *
     m_index = store.filePath();
     m_path = store.managedGameRoot();
     m_legacy = store.needsMigration();
+    // 语言热切换：错误文案是 i18n::Message，getter 重新渲染后通知绑定。
+    if (I18n *context = I18n::instance())
+        connect(context, &I18n::languageChanged, this, [this] { emit errorChanged(); });
     connect(&m_copy, &QFutureWatcher<QString>::finished, this, [this] {
         const auto failure = m_copy.result();
         m_busy = false;
@@ -21,7 +25,7 @@ GameDirectoryController::GameDirectoryController(const QString &index, QObject *
             m_legacy = current.needsMigration();
             emit directoryChanged();
         } else {
-            setError(failure);
+            setError(i18n::Message::raw(failure));
         }
         emit busyChanged();
     });
@@ -40,18 +44,18 @@ QString GameDirectoryController::defaultPath() const
 
 QString GameDirectoryController::installationError() const
 {
-    if (m_busy) return QStringLiteral("请等待游戏目录归并完成。");
+    if (m_busy) return i18n::text("launch.gamedirectory.error.busy");
     const InstanceStore store(m_index);
     QString error;
     if (!store.storageAvailable(&error)) return error;
     if (store.managedGameRoot() != m_path)
-        return QStringLiteral("游戏目录已经更改，请重新启动后再安装。");
+        return i18n::text("launch.gamedirectory.error.changed_restart_to_install");
     return {};
 }
 
-void GameDirectoryController::setError(const QString &message)
+void GameDirectoryController::setError(const i18n::Message &message)
 {
-    if (m_error == message) return;
+    if (m_error.render() == message.render()) return;
     m_error = message;
     emit errorChanged();
 }
@@ -67,17 +71,17 @@ bool GameDirectoryController::confirm(const QString &target)
 {
     if (m_busy) return false;
     if (m_blocked && m_blocked()) {
-        setError(QStringLiteral("请先关闭游戏，等待检查、下载、导入等任务结束后再试。"));
+        setError(i18n::message("launch.gamedirectory.error.close_game_and_wait"));
         return false;
     }
     const auto destination = QDir::cleanPath(QDir::fromNativeSeparators(target.trimmed()));
     if (destination.isEmpty() || !QDir::isAbsolutePath(destination) || destination.startsWith(':')
         || QDir(destination).isRoot()) {
-        setError(QStringLiteral("请选择本机的游戏根目录，不要选择磁盘根目录或相对路径。"));
+        setError(i18n::message("launch.gamedirectory.error.invalid_path"));
         return false;
     }
     if (!m_legacy && destination == m_path) {
-        setError(QStringLiteral("已经在使用这个游戏目录。"));
+        setError(i18n::message("launch.gamedirectory.error.already_in_use"));
         return false;
     }
     setError({});
@@ -87,10 +91,10 @@ bool GameDirectoryController::confirm(const QString &target)
     m_copy.setFuture(QtConcurrent::run([index = m_index, source = m_path, destination] {
         InstanceStore store(index);
         if (store.managedGameRoot() != source)
-            return QStringLiteral("游戏目录已在其他窗口更改，请重新启动后再试。");
+            return i18n::text("launch.gamedirectory.error.changed_in_other_window");
         QString error;
         if (!store.relocate(destination, &error) && error.isEmpty())
-            return QStringLiteral("无法归并游戏目录，已保留原位置。");
+            return i18n::text("launch.gamedirectory.error.relocate_failed_kept_original");
         return error;
     }));
     return true;

@@ -1,4 +1,5 @@
 #include "packarchive.h"
+#include "i18n.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -89,7 +90,7 @@ public:
 QString archiveError(archive *reader)
 {
     const char *text = reader ? archive_error_string(reader) : nullptr;
-    return text && *text ? QString::fromUtf8(text) : QStringLiteral("未知错误");
+    return text && *text ? QString::fromUtf8(text) : i18n::text("packio.archive.unknownError");
 }
 
 QString entryPath(archive_entry *entry)
@@ -475,23 +476,23 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
                     QString *error, const UnpackLimits &limits)
 {
     setError(error, QString());
-    if (archivePath.isEmpty()) { setError(error, QStringLiteral("缺少要解压的整合包文件。")); return false; }
-    if (root.isEmpty()) { setError(error, QStringLiteral("缺少解压目标目录。")); return false; }
-    if (ctx.cancelled()) { setError(error, QStringLiteral("已取消")); return false; }
+    if (archivePath.isEmpty()) { setError(error, i18n::text("packio.archive.unpack.missingArchive")); return false; }
+    if (root.isEmpty()) { setError(error, i18n::text("packio.archive.unpack.missingTarget")); return false; }
+    if (ctx.cancelled()) { setError(error, i18n::text("packio.archive.cancelled")); return false; }
     const QFileInfo archiveInfo(archivePath);
-    if (!archiveInfo.isFile()) { setError(error, QStringLiteral("找不到整合包文件：%1").arg(archivePath)); return false; }
+    if (!archiveInfo.isFile()) { setError(error, i18n::text("packio.archive.unpack.archiveNotFound").arg(archivePath)); return false; }
     const QFileInfo rootInfo(root);
     if (rootInfo.exists() && !rootInfo.isDir()) {
-        setError(error, QStringLiteral("解压目标不是目录：%1").arg(root));
+        setError(error, i18n::text("packio.archive.unpack.targetNotDirectory").arg(root));
         return false;
     }
     if (!rootInfo.exists() && !QDir().mkpath(root)) {
-        setError(error, QStringLiteral("无法创建解压目录：%1").arg(root));
+        setError(error, i18n::text("packio.archive.unpack.createTargetFailed").arg(root));
         return false;
     }
     const QString rootAbs = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     if (rootAbs.isEmpty() || QDir(rootAbs).isRoot()) {
-        setError(error, QStringLiteral("不能直接解压到磁盘根目录。"));
+        setError(error, i18n::text("packio.archive.unpack.rootTargetRejected"));
         return false;
     }
     const QFileInfo cleanRoot(rootAbs);
@@ -500,13 +501,13 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
     }
     if (!QDir(rootAbs).entryList(QDir::AllEntries | QDir::Hidden | QDir::System
                                  | QDir::NoDotAndDotDot).isEmpty()) {
-        setError(error, QStringLiteral("解压目录必须为空：%1").arg(root));
+        setError(error, i18n::text("packio.archive.unpack.targetNotEmpty").arg(root));
         return false;
     }
 
     Utf8LocaleGuard locale;
     std::unique_ptr<archive, ReadCloser> reader(archive_read_new());
-    if (!reader) { setError(error, QStringLiteral("无法初始化压缩包读取器。")); return false; }
+    if (!reader) { setError(error, i18n::text("packio.archive.unpack.readerInitFailed")); return false; }
     archive_read_support_filter_all(reader.get());
     archive_read_support_format_zip(reader.get());
     archive_read_support_format_7zip(reader.get());
@@ -518,7 +519,7 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
 #endif
     if (opened != ARCHIVE_OK) {
         const QString detail = archiveError(reader.get());
-        setError(error, QStringLiteral("不是受支持的整合包压缩文件（仅支持 zip、mrpack 与 7z）：%1").arg(detail));
+        setError(error, i18n::text("packio.archive.unpack.unsupportedWithDetail").arg(detail));
         return false;
     }
 
@@ -533,20 +534,20 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
     bool formatSupported = false;
     auto cleanup = [&]() { removeCreated(createdFiles, createdDirs); };
     auto report = [&](const QString &name, qint64 done) {
-        if (ctx.progress) ctx.progress(QStringLiteral("解压 %1").arg(name), done, 0);
+        if (ctx.progress) ctx.progress(i18n::text("packio.archive.unpack.progress").arg(name), done, 0);
     };
 
     QByteArray buffer(kChunkSize, Qt::Uninitialized);
     archive_entry *entry = nullptr;
     int rc = ARCHIVE_OK;
     while (true) {
-        if (ctx.cancelled()) { cleanup(); setError(error, QStringLiteral("已取消")); return false; }
+        if (ctx.cancelled()) { cleanup(); setError(error, i18n::text("packio.archive.cancelled")); return false; }
         rc = archive_read_next_header(reader.get(), &entry);
         if (rc == ARCHIVE_EOF) break;
         if (rc != ARCHIVE_OK) {
             const QString detail = archiveError(reader.get());
             cleanup();
-            setError(error, QStringLiteral("压缩包损坏或无法读取：%1").arg(detail));
+            setError(error, i18n::text("packio.archive.unpack.corruptArchive").arg(detail));
             return false;
         }
         const int format = archive_format(reader.get());
@@ -556,7 +557,7 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
             formatSupported = base == ARCHIVE_FORMAT_ZIP || base == ARCHIVE_FORMAT_7ZIP;
             if (!formatSupported) {
                 cleanup();
-                setError(error, QStringLiteral("不是受支持的整合包压缩文件（仅支持 zip、mrpack 与 7z）。"));
+                setError(error, i18n::text("packio.archive.unpack.unsupported"));
                 return false;
             }
         }
@@ -564,35 +565,35 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
         ++entryCount;
         if (entryCount > limits.maxEntries) {
             cleanup();
-            setError(error, QStringLiteral("压缩包条目过多（超过 %1 项）。").arg(limits.maxEntries));
+            setError(error, i18n::text("packio.archive.unpack.tooManyEntries").arg(limits.maxEntries));
             return false;
         }
 
         QString name = entryPath(entry);
-        const QString displayName = name.isEmpty() ? QStringLiteral("(未知)") : name;
+        const QString displayName = name.isEmpty() ? i18n::text("packio.archive.unpack.unknownPath") : name;
         const auto filetype = archive_entry_filetype(entry);
         if (archive_entry_symlink(entry) != nullptr || archive_entry_hardlink(entry) != nullptr
             || filetype == AE_IFLNK) {
             cleanup();
-            setError(error, QStringLiteral("压缩包包含链接条目，已拒绝：%1").arg(displayName));
+            setError(error, i18n::text("packio.archive.unpack.linkEntryRejected").arg(displayName));
             return false;
         }
         const bool directory = filetype == AE_IFDIR || (filetype == 0 && name.endsWith(QLatin1Char('/')));
         if (!directory && filetype != 0 && filetype != AE_IFREG) {
             cleanup();
-            setError(error, QStringLiteral("压缩包包含不支持的文件类型：%1").arg(displayName));
+            setError(error, i18n::text("packio.archive.unpack.unsupportedEntryType").arg(displayName));
             return false;
         }
         if (directory && name.endsWith(QLatin1Char('/'))) name.chop(1);
         if (!safePath(name)) {
             cleanup();
-            setError(error, QStringLiteral("压缩包包含不安全的路径，已拒绝：%1").arg(displayName));
+            setError(error, i18n::text("packio.archive.unpack.unsafePathRejected").arg(displayName));
             return false;
         }
         const QString key = archiveKey(name);
         if (seen.contains(key)) {
             cleanup();
-            setError(error, QStringLiteral("压缩包包含重复的路径：%1").arg(name));
+            setError(error, i18n::text("packio.archive.unpack.duplicatePath").arg(name));
             return false;
         }
         seen.insert(key);
@@ -602,25 +603,25 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
             const QFileInfo info(target);
             if (info.isSymLink()) {
                 cleanup();
-                setError(error, QStringLiteral("解压目标包含符号链接：%1").arg(name));
+                setError(error, i18n::text("packio.archive.unpack.targetSymlink").arg(name));
                 return false;
             }
             if (info.exists()) {
                 if (!info.isDir()) {
                     cleanup();
-                    setError(error, QStringLiteral("压缩包路径冲突：%1").arg(name));
+                    setError(error, i18n::text("packio.archive.unpack.pathConflict").arg(name));
                     return false;
                 }
             } else {
                 QString bad;
                 if (!ensureParents(rootAbs, name, &createdDirs, &bad)) {
                     cleanup();
-                    setError(error, QStringLiteral("压缩包路径冲突或包含链接：%1").arg(bad));
+                    setError(error, i18n::text("packio.archive.unpack.pathConflictOrLink").arg(bad));
                     return false;
                 }
                 if (!QDir().mkdir(target)) {
                     cleanup();
-                    setError(error, QStringLiteral("无法创建目录：%1").arg(name));
+                    setError(error, i18n::text("packio.archive.unpack.createDirectoryFailed").arg(name));
                     return false;
                 }
                 createdDirs.append(target);
@@ -635,17 +636,17 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
             const qint64 declared = archive_entry_size(entry);
             if (declared < 0) {
                 cleanup();
-                setError(error, QStringLiteral("压缩包条目大小异常：%1").arg(name));
+                setError(error, i18n::text("packio.archive.unpack.entrySizeInvalid").arg(name));
                 return false;
             }
             if (declared > limits.maxEntryBytes) {
                 cleanup();
-                setError(error, QStringLiteral("压缩包单个文件过大：%1").arg(name));
+                setError(error, i18n::text("packio.archive.unpack.entryTooLarge").arg(name));
                 return false;
             }
             if (declared > limits.maxTotalBytes - totalDeclared) {
                 cleanup();
-                setError(error, QStringLiteral("压缩包解压后总大小超出上限。"));
+                setError(error, i18n::text("packio.archive.unpack.totalSizeExceeded"));
                 return false;
             }
             totalDeclared += declared;
@@ -653,19 +654,19 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
         QString bad;
         if (!ensureParents(rootAbs, name, &createdDirs, &bad)) {
             cleanup();
-            setError(error, QStringLiteral("压缩包路径冲突或包含链接：%1").arg(bad));
+            setError(error, i18n::text("packio.archive.unpack.pathConflictOrLink").arg(bad));
             return false;
         }
         const QFileInfo targetInfo(target);
         if (targetInfo.isSymLink() || targetInfo.exists()) {
             cleanup();
-            setError(error, QStringLiteral("压缩包路径重复或冲突：%1").arg(name));
+            setError(error, i18n::text("packio.archive.unpack.duplicateOrConflict").arg(name));
             return false;
         }
         QFile output(target);
         if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             cleanup();
-            setError(error, QStringLiteral("无法写入 %1：%2").arg(name, output.errorString()));
+            setError(error, i18n::text("packio.archive.writeFailed").arg(name, output.errorString()));
             return false;
         }
         createdFiles.append(target);
@@ -673,30 +674,30 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
         bool ok = true;
         QString failure;
         while (true) {
-            if (ctx.cancelled()) { ok = false; failure = QStringLiteral("已取消"); break; }
+            if (ctx.cancelled()) { ok = false; failure = i18n::text("packio.archive.cancelled"); break; }
             const la_ssize_t got = archive_read_data(reader.get(), buffer.data(), size_t(buffer.size()));
             if (got == 0) break;
             if (got < 0) {
                 ok = false;
-                failure = QStringLiteral("压缩包数据损坏：%1").arg(archiveError(reader.get()));
+                failure = i18n::text("packio.archive.unpack.dataCorrupt").arg(archiveError(reader.get()));
                 break;
             }
             entryWritten += got;
             totalWritten += got;
             if (entryWritten > limits.maxEntryBytes) {
                 ok = false;
-                failure = QStringLiteral("压缩包单个文件过大：%1").arg(name);
+                failure = i18n::text("packio.archive.unpack.entryTooLarge").arg(name);
                 break;
             }
             if (totalWritten > limits.maxTotalBytes) {
                 ok = false;
-                failure = QStringLiteral("压缩包解压后总大小超出上限。");
+                failure = i18n::text("packio.archive.unpack.totalSizeExceeded");
                 break;
             }
             const qint64 put = output.write(buffer.constData(), got);
             if (put != got) {
                 ok = false;
-                failure = QStringLiteral("写入 %1 失败：%2").arg(name, output.errorString());
+                failure = i18n::text("packio.archive.writeStreamFailed").arg(name, output.errorString());
                 break;
             }
             report(name, totalWritten);
@@ -711,7 +712,7 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
             const QString detail = output.errorString();
             output.close();
             cleanup();
-            setError(error, QStringLiteral("写入 %1 失败：%2").arg(name, detail));
+            setError(error, i18n::text("packio.archive.writeStreamFailed").arg(name, detail));
             return false;
         }
         if (archive_entry_mtime_is_set(entry)) {
@@ -732,7 +733,7 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
         const int base = archive_format(reader.get()) & ARCHIVE_FORMAT_BASE_MASK;
         if (base != ARCHIVE_FORMAT_ZIP && base != ARCHIVE_FORMAT_7ZIP) {
             cleanup();
-            setError(error, QStringLiteral("不是受支持的整合包压缩文件（仅支持 zip、mrpack 与 7z）。"));
+            setError(error, i18n::text("packio.archive.unpack.unsupported"));
             return false;
         }
     }
@@ -742,7 +743,7 @@ bool unpackInternal(const QString &archivePath, const QString &root, const Conte
         const auto &item = dirProperties.at(i);
         QFile::setPermissions(item.path, permissionsFromMode(item.mode));
     }
-    if (ctx.progress) ctx.progress(QStringLiteral("解压完成"), totalWritten, totalWritten);
+    if (ctx.progress) ctx.progress(i18n::text("packio.archive.unpack.completed"), totalWritten, totalWritten);
     return true;
 }
 
@@ -837,23 +838,23 @@ struct ExportCollector {
         if (remotePaths.contains(key)) return true; // 远程模组只记入 mods.txt
         if (blockedPaths.contains(key)) return true; // 组件专用文件不能随包
         if (dataKeys.contains(key)) {
-            error = QStringLiteral("导出路径重复：%1").arg(relative);
+            error = i18n::text("packio.archive.export.duplicatePath").arg(relative);
             return false;
         }
         if (info.isSymLink()) {
-            error = QStringLiteral("导出内容包含符号链接：%1").arg(relative);
+            error = i18n::text("packio.archive.export.containsSymlink").arg(relative);
             return false;
         }
         const QString canonical = info.canonicalFilePath();
         if (canonical.isEmpty() || !isUnder(canonical, rootCanonical)) {
-            error = QStringLiteral("导出路径越界或不可读：%1").arg(relative);
+            error = i18n::text("packio.archive.export.pathUnreadable").arg(relative);
             return false;
         }
         if (isOutput(full, canonical)) return true; // 不把输出文件自身打进包里
         if (isReplacementCopy(canonical)) {
             // 与已声明的替换 JAR 内容相同（文件名可以不同）：不能借普通文件重复分发替换 JAR。
             if (explicitSelection) {
-                error = QStringLiteral("替换 JAR 的同内容文件不能随包：%1").arg(relative);
+                error = i18n::text("packio.archive.export.replacementSameContentRejected").arg(relative);
                 return false;
             }
             return true; // 目录中跳过，与组件专用文件一致
@@ -878,7 +879,7 @@ struct ExportCollector {
     {
         const QString key = keyOf(relative);
         if (dataKeys.contains(key)) {
-            error = QStringLiteral("导出路径重复：%1").arg(relative);
+            error = i18n::text("packio.archive.export.duplicatePath").arg(relative);
             return false;
         }
         dataKeys.insert(key);
@@ -899,17 +900,17 @@ struct ExportCollector {
     bool walk(const QString &relative, int depth)
     {
         if (depth > kMaxWalkDepth) {
-            error = QStringLiteral("目录层级过深：%1").arg(relative);
+            error = i18n::text("packio.archive.export.directoryTooDeep").arg(relative);
             return false;
         }
         const QString full = root + QLatin1Char('/') + relative;
         const QFileInfo info(full);
         if (!info.isDir() || info.isSymLink()) {
-            error = QStringLiteral("无法读取目录：%1").arg(relative);
+            error = i18n::text("packio.archive.export.readDirectoryFailed").arg(relative);
             return false;
         }
         if (!info.isReadable()) {
-            error = QStringLiteral("无法读取目录：%1").arg(relative);
+            error = i18n::text("packio.archive.export.readDirectoryFailed").arg(relative);
             return false;
         }
         if (!addDirectory(relative, full, info)) return false;
@@ -920,7 +921,7 @@ struct ExportCollector {
             const QString name = child.fileName();
             const QString childRelative = relative + QLatin1Char('/') + name;
             if (child.isSymLink()) {
-                error = QStringLiteral("导出内容包含符号链接：%1").arg(childRelative);
+                error = i18n::text("packio.archive.export.containsSymlink").arg(childRelative);
                 return false;
             }
             const QString childKey = keyOf(childRelative);
@@ -931,11 +932,11 @@ struct ExportCollector {
             } else if (child.isFile()) {
                 if (!addFile(childRelative, child.filePath(), child, false)) return false;
             } else {
-                error = QStringLiteral("导出内容包含不支持的文件类型：%1").arg(childRelative);
+                error = i18n::text("packio.archive.export.unsupportedFileType").arg(childRelative);
                 return false;
             }
             if (entries.size() > kMaxExportEntries) {
-                error = QStringLiteral("导出内容过多，请减少勾选的目录。");
+                error = i18n::text("packio.archive.export.tooManyEntries");
                 return false;
             }
         }
@@ -951,31 +952,31 @@ struct ExportCollector {
             // 叶文件必须仍是普通文件，空目录必须仍是目录并只写空目录项；类型/存在性变化、
             // 符号链接与越界祖先一律拒绝，避免把预览后新增的内容带进包。
             if (info.isSymLink()) {
-                error = QStringLiteral("导出内容包含符号链接：%1").arg(relative);
+                error = i18n::text("packio.archive.export.containsSymlink").arg(relative);
                 return false;
             }
             if (!ancestorsPlainDirs(relative)) {
-                error = QStringLiteral("导出路径经过符号链接或不可用目录：%1").arg(relative);
+                error = i18n::text("packio.archive.export.pathViaSymlinkOrUnavailable").arg(relative);
                 return false;
             }
             const QString key = keyOf(relative);
             if (exactEmptyDirs.contains(key)) {
                 if (!info.exists()) {
-                    error = QStringLiteral("找不到要导出的目录：%1").arg(relative);
+                    error = i18n::text("packio.archive.export.directoryMissing").arg(relative);
                     return false;
                 }
                 if (!info.isDir()) {
-                    error = QStringLiteral("预览中的空目录已变化，请重新读取实例：%1").arg(relative);
+                    error = i18n::text("packio.archive.export.emptyDirectoryChanged").arg(relative);
                     return false;
                 }
                 return addDirectory(relative, full, info); // 只写空目录项：不扫描、不递归
             }
             if (!info.exists()) {
-                error = QStringLiteral("找不到要导出的内容：%1").arg(relative);
+                error = i18n::text("packio.archive.export.contentMissing").arg(relative);
                 return false;
             }
             if (!info.isFile()) {
-                error = QStringLiteral("预览中的文件已变化，请重新读取实例：%1").arg(relative);
+                error = i18n::text("packio.archive.export.fileChanged").arg(relative);
                 return false;
             }
             if (!exportablePathFor(relative, minecraft) || blockedPaths.contains(key)
@@ -984,7 +985,7 @@ struct ExportCollector {
             return addFile(relative, full, info, true);
         }
         if (!info.exists()) {
-            error = QStringLiteral("找不到要导出的内容：%1").arg(relative);
+            error = i18n::text("packio.archive.export.contentMissing").arg(relative);
             return false;
         }
         if (info.isDir()) return walk(relative, 0);
@@ -993,7 +994,7 @@ struct ExportCollector {
                 return true;
             return addFile(relative, full, info, true);
         }
-        error = QStringLiteral("不支持的文件类型：%1").arg(relative);
+        error = i18n::text("packio.archive.export.fileTypeUnsupported").arg(relative);
         return false;
     }
 };
@@ -1087,16 +1088,16 @@ bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QStrin
     const QString trimmed = raw.trimmed();
     if (trimmed.isEmpty()) return true;
     if (trimmed.toUtf8().size() > kMaxComponentPlanBytes)
-        return fail(QStringLiteral("组件声明过长。"));
+        return fail(i18n::text("packio.archive.component.tooLong"));
     for (const QChar ch : trimmed) {
         const ushort u = ch.unicode();
         if (u == 0 || u == 0x0a || u == 0x0d)
-            return fail(QStringLiteral("组件声明必须是单行 UTF-8 JSON。"));
+            return fail(i18n::text("packio.archive.component.singleLineJsonRequired"));
     }
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(trimmed.toUtf8(), &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject())
-        return fail(QStringLiteral("组件声明不是有效的 JSON 对象。"));
+        return fail(i18n::text("packio.archive.component.invalidJson"));
     const QJsonObject object = document.object();
     static const QSet<QString> allowedKeys = {
         QStringLiteral("schema"), QStringLiteral("lwjgl"), QStringLiteral("optiFine"),
@@ -1104,7 +1105,7 @@ bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QStrin
     };
     for (const QString &key : object.keys()) {
         if (!allowedKeys.contains(key))
-            return fail(QStringLiteral("组件声明包含未知组件：%1。").arg(key));
+            return fail(i18n::text("packio.archive.component.unknownComponent").arg(key));
     }
 
     struct Patch {
@@ -1125,7 +1126,7 @@ bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QStrin
     const QJsonValue schemaValue = object.value(QStringLiteral("schema"));
     if (!schemaValue.isUndefined() && !schemaValue.isNull()) {
         if (!schemaValue.isDouble() || schemaValue.toDouble() != 1.0)
-            return fail(QStringLiteral("schema 必须为整数 1。"));
+            return fail(i18n::text("packio.archive.component.schemaInteger"));
         hasSchema = true;
     }
 
@@ -1133,11 +1134,11 @@ bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QStrin
     auto readToken = [&](const QString &key, bool *present, QString *out) -> bool {
         const QJsonValue value = object.value(key);
         if (value.isUndefined() || value.isNull()) return true;
-        if (!value.isString()) return fail(QStringLiteral("%1 必须是字符串。").arg(key));
+        if (!value.isString()) return fail(i18n::text("packio.archive.component.valueMustBeString").arg(key));
         const QString text = value.toString();
         if (text.isEmpty()) return true;
         if (!validComponentToken(text))
-            return fail(QStringLiteral("%1 组件值不合法（不能包含 URL、绝对路径、命令或 Java 参数）。").arg(key));
+            return fail(i18n::text("packio.archive.component.invalidValue").arg(key));
         *present = true;
         *out = text;
         return true;
@@ -1147,52 +1148,52 @@ bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QStrin
 
     const QJsonValue patchesValue = object.value(QStringLiteral("patches"));
     if (!patchesValue.isUndefined() && !patchesValue.isNull()) {
-        if (!patchesValue.isArray()) return fail(QStringLiteral("patches 必须是数组。"));
+        if (!patchesValue.isArray()) return fail(i18n::text("packio.archive.component.patchesMustBeArray"));
         const QJsonArray array = patchesValue.toArray();
-        if (array.size() > kMaxComponentPatches) return fail(QStringLiteral("补丁数量过多。"));
+        if (array.size() > kMaxComponentPatches) return fail(i18n::text("packio.archive.component.tooManyPatches"));
         hasPatches = true;
         QSet<QString> hashSeen;
         for (const QJsonValue &item : array) {
-            if (!item.isObject()) return fail(QStringLiteral("补丁条目必须是对象。"));
+            if (!item.isObject()) return fail(i18n::text("packio.archive.component.patchMustBeObject"));
             const QJsonObject patchObject = item.toObject();
             for (const QString &key : patchObject.keys()) {
                 if (key != QStringLiteral("hash") && key != QStringLiteral("name")
                     && key != QStringLiteral("enabled") && key != QStringLiteral("bundled"))
-                    return fail(QStringLiteral("补丁包含未知字段：%1。").arg(key));
+                    return fail(i18n::text("packio.archive.component.unknownPatchField").arg(key));
             }
             Patch patch;
             const QJsonValue hashValue = patchObject.value(QStringLiteral("hash"));
-            if (!hashValue.isString()) return fail(QStringLiteral("补丁缺少有效的 hash。"));
+            if (!hashValue.isString()) return fail(i18n::text("packio.archive.component.patchHashMissing"));
             const QString rawHash = hashValue.toString().trimmed();
             if (rawHash != rawHash.toLower()) hashesLower = false;
             patch.hash = rawHash.toLower();
             if (!validComponentHash(patch.hash))
-                return fail(QStringLiteral("补丁 hash 必须为 64 位 SHA256：%1。").arg(rawHash));
+                return fail(i18n::text("packio.archive.component.patchHashInvalid").arg(rawHash));
             const QJsonValue nameValue = patchObject.value(QStringLiteral("name"));
-            if (!nameValue.isString()) return fail(QStringLiteral("补丁缺少有效的名称。"));
+            if (!nameValue.isString()) return fail(i18n::text("packio.archive.component.patchNameMissing"));
             patch.name = nameValue.toString();
             if (!validComponentName(patch.name))
-                return fail(QStringLiteral("补丁名称不合法：%1（只接受纯 JAR 文件名，不能包含路径、URL 或命令）。").arg(patch.name));
+                return fail(i18n::text("packio.archive.component.patchNameInvalid").arg(patch.name));
             const QJsonValue enabledValue = patchObject.value(QStringLiteral("enabled"));
             if (!enabledValue.isUndefined() && !enabledValue.isNull()) {
-                if (!enabledValue.isBool()) return fail(QStringLiteral("补丁的 enabled 必须是布尔值。"));
+                if (!enabledValue.isBool()) return fail(i18n::text("packio.archive.component.patchEnabledMustBeBool"));
                 patch.hasEnabled = true;
                 patch.enabled = enabledValue.toBool();
             }
             const QJsonValue bundledValue = patchObject.value(QStringLiteral("bundled"));
             if (!bundledValue.isUndefined() && !bundledValue.isNull()) {
-                if (!bundledValue.isBool()) return fail(QStringLiteral("补丁的 bundled 必须是布尔值。"));
+                if (!bundledValue.isBool()) return fail(i18n::text("packio.archive.component.patchBundledMustBeBool"));
                 patch.hasBundled = true;
                 patch.bundled = bundledValue.toBool();
             }
             if (patch.bundled && forbiddenBundleName(patch.name.toLower(), minecraftLower))
-                return fail(QStringLiteral("该文件不能作为随包补丁分发：%1。").arg(patch.name));
+                return fail(i18n::text("packio.archive.component.patchNotDistributable").arg(patch.name));
             if (hashSeen.contains(patch.hash))
-                return fail(QStringLiteral("补丁 hash 重复：%1。").arg(patch.hash));
+                return fail(i18n::text("packio.archive.component.duplicatePatchHash").arg(patch.hash));
             hashSeen.insert(patch.hash);
             const QString nameKey = patch.name.toLower();
             if (componentNames.contains(nameKey))
-                return fail(QStringLiteral("组件名称重复：%1。").arg(patch.name));
+                return fail(i18n::text("packio.archive.component.duplicateName").arg(patch.name));
             componentNames.insert(nameKey);
             patches.append(patch);
         }
@@ -1200,34 +1201,34 @@ bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QStrin
 
     const QJsonValue replacementValue = object.value(QStringLiteral("replacement"));
     if (!replacementValue.isUndefined() && !replacementValue.isNull()) {
-        if (!replacementValue.isObject()) return fail(QStringLiteral("replacement 必须是对象。"));
+        if (!replacementValue.isObject()) return fail(i18n::text("packio.archive.component.replacementMustBeObject"));
         const QJsonObject replacementObject = replacementValue.toObject();
         for (const QString &key : replacementObject.keys()) {
             if (key == QStringLiteral("hash") || key == QStringLiteral("name")
                 || key == QStringLiteral("enabled"))
                 continue;
             if (key == QStringLiteral("bundled"))
-                return fail(QStringLiteral("替换 JAR 不可随包：replacement 不能设置 bundled。"));
-            return fail(QStringLiteral("replacement 包含未知字段：%1。").arg(key));
+                return fail(i18n::text("packio.archive.component.replacementCannotBundle"));
+            return fail(i18n::text("packio.archive.component.unknownReplacementField").arg(key));
         }
         hasReplacement = true;
         const QJsonValue hashValue = replacementObject.value(QStringLiteral("hash"));
-        if (!hashValue.isString()) return fail(QStringLiteral("替换组件缺少有效的 hash。"));
+        if (!hashValue.isString()) return fail(i18n::text("packio.archive.component.replacementHashMissing"));
         const QString rawHash = hashValue.toString().trimmed();
         if (rawHash != rawHash.toLower()) hashesLower = false;
         replacementHash = rawHash.toLower();
         if (!validComponentHash(replacementHash))
-            return fail(QStringLiteral("替换组件的 hash 必须为 64 位 SHA256：%1。").arg(rawHash));
+            return fail(i18n::text("packio.archive.component.replacementHashInvalid").arg(rawHash));
         const QJsonValue nameValue = replacementObject.value(QStringLiteral("name"));
-        if (!nameValue.isString()) return fail(QStringLiteral("替换组件缺少有效的名称。"));
+        if (!nameValue.isString()) return fail(i18n::text("packio.archive.component.replacementNameMissing"));
         replacementName = nameValue.toString();
         if (!validComponentName(replacementName))
-            return fail(QStringLiteral("替换组件名称不合法：%1（只接受纯 JAR 文件名）。").arg(replacementName));
+            return fail(i18n::text("packio.archive.component.replacementNameInvalid").arg(replacementName));
         if (componentNames.contains(replacementName.toLower()))
-            return fail(QStringLiteral("组件名称重复：%1。").arg(replacementName));
+            return fail(i18n::text("packio.archive.component.duplicateName").arg(replacementName));
         const QJsonValue enabledValue = replacementObject.value(QStringLiteral("enabled"));
         if (!enabledValue.isUndefined() && !enabledValue.isNull()) {
-            if (!enabledValue.isBool()) return fail(QStringLiteral("替换组件的 enabled 必须是布尔值。"));
+            if (!enabledValue.isBool()) return fail(i18n::text("packio.archive.component.replacementEnabledMustBeBool"));
             replacementHasEnabled = true;
             replacementEnabled = enabledValue.toBool();
         }
@@ -1238,7 +1239,7 @@ bool normalizeComponentPlan(const QString &raw, const QString &minecraft, QStrin
     if (hasReplacement) {
         for (const Patch &patch : std::as_const(patches)) {
             if (patch.hash == replacementHash)
-                return fail(QStringLiteral("补丁与替换 JAR 的 hash 重复：%1。").arg(replacementHash));
+                return fail(i18n::text("packio.archive.component.patchReplacementHashDuplicate").arg(replacementHash));
         }
     }
 
@@ -1300,79 +1301,79 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
               const QString &target, const Context &ctx, QString *error)
 {
     setError(error, QString());
-    if (ctx.cancelled()) { setError(error, QStringLiteral("已取消")); return false; }
+    if (ctx.cancelled()) { setError(error, i18n::text("packio.archive.cancelled")); return false; }
     if (!safePath(source)) {
-        setError(error, QStringLiteral("源路径不安全：%1").arg(source));
+        setError(error, i18n::text("packio.archive.copy.sourceUnsafe").arg(source));
         return false;
     }
     if (!safePath(target)) {
-        setError(error, QStringLiteral("目标路径不安全：%1").arg(target));
+        setError(error, i18n::text("packio.archive.copy.targetUnsafe").arg(target));
         return false;
     }
     const QFileInfo sourceRootInfo(sourceRoot);
     if (sourceRoot.isEmpty() || !sourceRootInfo.isDir()) {
-        setError(error, QStringLiteral("源目录不可用：%1").arg(sourceRoot));
+        setError(error, i18n::text("packio.archive.copy.sourceDirectoryUnavailable").arg(sourceRoot));
         return false;
     }
     if (targetRoot.isEmpty()) {
-        setError(error, QStringLiteral("目标目录不可用。"));
+        setError(error, i18n::text("packio.archive.copy.targetDirectoryUnavailable"));
         return false;
     }
     const QFileInfo targetRootInfo(targetRoot);
     if (targetRootInfo.exists() && !targetRootInfo.isDir()) {
-        setError(error, QStringLiteral("目标目录不可用：%1").arg(targetRoot));
+        setError(error, i18n::text("packio.archive.copy.targetDirectoryUnavailableWithPath").arg(targetRoot));
         return false;
     }
     if (!targetRootInfo.exists() && !QDir().mkpath(targetRoot)) {
-        setError(error, QStringLiteral("无法创建目标目录：%1").arg(targetRoot));
+        setError(error, i18n::text("packio.archive.copy.createTargetDirectoryFailed").arg(targetRoot));
         return false;
     }
     const QString sourceRootAbs = QDir::cleanPath(sourceRootInfo.absoluteFilePath());
     const QString targetRootAbs = QDir::cleanPath(QFileInfo(targetRoot).absoluteFilePath());
     if (QDir(sourceRootAbs).isRoot() || QDir(targetRootAbs).isRoot()) {
-        setError(error, QStringLiteral("不能直接在磁盘根目录复制文件。"));
+        setError(error, i18n::text("packio.archive.copy.rootTargetRejected"));
         return false;
     }
     const QString sourceRootCanonical = QFileInfo(sourceRootAbs).canonicalFilePath();
     const QString targetRootCanonical = QFileInfo(targetRootAbs).canonicalFilePath();
     if (sourceRootCanonical.isEmpty() || targetRootCanonical.isEmpty()) {
-        setError(error, QStringLiteral("源目录或目标目录不可用。"));
+        setError(error, i18n::text("packio.archive.copy.directoriesUnavailable"));
         return false;
     }
 
     QString bad;
     if (componentsHaveSymlink(sourceRootAbs, source, true, &bad)) {
-        setError(error, QStringLiteral("不允许复制符号链接或经由符号链接读取：%1").arg(bad));
+        setError(error, i18n::text("packio.archive.copy.symlinkRejected").arg(bad));
         return false;
     }
     const QString sourcePath = sourceRootAbs + QLatin1Char('/') + source;
     const QFileInfo sourceInfo(sourcePath);
     if (!sourceInfo.exists() || sourceInfo.isSymLink()) {
-        setError(error, QStringLiteral("找不到源文件：%1").arg(source));
+        setError(error, i18n::text("packio.archive.copy.sourceMissing").arg(source));
         return false;
     }
     if (!sourceInfo.isFile()) {
-        setError(error, QStringLiteral("源路径不是普通文件：%1").arg(source));
+        setError(error, i18n::text("packio.archive.copy.sourceNotRegularFile").arg(source));
         return false;
     }
     const QString sourceCanonical = sourceInfo.canonicalFilePath();
     if (sourceCanonical.isEmpty() || !isUnder(sourceCanonical, sourceRootCanonical)) {
-        setError(error, QStringLiteral("源路径越界：%1").arg(source));
+        setError(error, i18n::text("packio.archive.copy.sourceOutOfBounds").arg(source));
         return false;
     }
 
     if (componentsHaveSymlink(targetRootAbs, target, false, &bad)) {
-        setError(error, QStringLiteral("目标路径不能经由符号链接：%1").arg(bad));
+        setError(error, i18n::text("packio.archive.copy.targetViaSymlink").arg(bad));
         return false;
     }
     const QString targetPath = targetRootAbs + QLatin1Char('/') + target;
     const QFileInfo targetInfo(targetPath);
     if (targetInfo.isSymLink()) {
-        setError(error, QStringLiteral("拒绝覆盖符号链接：%1").arg(target));
+        setError(error, i18n::text("packio.archive.copy.overwriteSymlinkRejected").arg(target));
         return false;
     }
     if (targetInfo.exists()) {
-        setError(error, QStringLiteral("目标已存在，拒绝覆盖：%1").arg(target));
+        setError(error, i18n::text("packio.archive.copy.targetExists").arg(target));
         return false;
     }
 
@@ -1388,20 +1389,20 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
                 const QFileInfo info(directory);
                 if (info.isSymLink()) {
                     removeCreated({}, createdDirs);
-                    setError(error, QStringLiteral("目标路径不能经由符号链接：%1").arg(prefix));
+                    setError(error, i18n::text("packio.archive.copy.targetViaSymlink").arg(prefix));
                     return false;
                 }
                 if (info.exists()) {
                     if (!info.isDir()) {
                         removeCreated({}, createdDirs);
-                        setError(error, QStringLiteral("目标路径被同名文件占用：%1").arg(prefix));
+                        setError(error, i18n::text("packio.archive.copy.targetOccupied").arg(prefix));
                         return false;
                     }
                     continue;
                 }
                 if (!QDir().mkdir(directory)) {
                     removeCreated({}, createdDirs);
-                    setError(error, QStringLiteral("无法创建目标目录：%1").arg(prefix));
+                    setError(error, i18n::text("packio.archive.copy.createTargetDirectoryFailed").arg(prefix));
                     return false;
                 }
                 createdDirs.append(directory);
@@ -1412,20 +1413,20 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
     if (parentCanonical.isEmpty()
         || (parentCanonical != targetRootCanonical && !isUnder(parentCanonical, targetRootCanonical))) {
         removeCreated({}, createdDirs);
-        setError(error, QStringLiteral("目标路径越界：%1").arg(target));
+        setError(error, i18n::text("packio.archive.copy.targetOutOfBounds").arg(target));
         return false;
     }
 
     QFile input(sourcePath);
     if (!input.open(QIODevice::ReadOnly)) {
         removeCreated({}, createdDirs);
-        setError(error, QStringLiteral("无法读取源文件 %1：%2").arg(source, input.errorString()));
+        setError(error, i18n::text("packio.archive.copy.readSourceFailed").arg(source, input.errorString()));
         return false;
     }
     QFile output(targetPath);
     if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         removeCreated({}, createdDirs);
-        setError(error, QStringLiteral("无法写入 %1：%2").arg(target, output.errorString()));
+        setError(error, i18n::text("packio.archive.writeFailed").arg(target, output.errorString()));
         return false;
     }
     QList<QString> createdFiles{targetPath};
@@ -1434,11 +1435,11 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
     bool ok = true;
     QString failure;
     auto report = [&](qint64 done) {
-        if (ctx.progress) ctx.progress(QStringLiteral("复制 %1").arg(source), done, total);
+        if (ctx.progress) ctx.progress(i18n::text("packio.archive.copy.progress").arg(source), done, total);
     };
     report(0);
     while (ok) {
-        if (ctx.cancelled()) { ok = false; failure = QStringLiteral("已取消"); break; }
+        if (ctx.cancelled()) { ok = false; failure = i18n::text("packio.archive.cancelled"); break; }
         const QByteArray chunk = input.read(kChunkSize);
         if (chunk.isEmpty()) break;
         qint64 offset = 0;
@@ -1446,7 +1447,7 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
             const qint64 put = output.write(chunk.constData() + offset, chunk.size() - offset);
             if (put <= 0) {
                 ok = false;
-                failure = QStringLiteral("写入 %1 失败：%2").arg(target, output.errorString());
+                failure = i18n::text("packio.archive.writeStreamFailed").arg(target, output.errorString());
                 break;
             }
             offset += put;
@@ -1457,15 +1458,15 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
     }
     if (ok && input.error() != QFileDevice::NoError) {
         ok = false;
-        failure = QStringLiteral("读取源文件 %1 失败：%2").arg(source, input.errorString());
+        failure = i18n::text("packio.archive.copy.readSourceStreamFailed").arg(source, input.errorString());
     }
     if (ok && written != total) {
         ok = false;
-        failure = QStringLiteral("源文件在复制期间发生变化：%1").arg(source);
+        failure = i18n::text("packio.archive.copy.sourceChanged").arg(source);
     }
     if (ok && !output.flush()) {
         ok = false;
-        failure = QStringLiteral("写入 %1 失败：%2").arg(target, output.errorString());
+        failure = i18n::text("packio.archive.writeStreamFailed").arg(target, output.errorString());
     }
     if (ok) {
         const QDateTime modified = sourceInfo.lastModified();
@@ -1479,7 +1480,7 @@ bool copyFile(const QString &sourceRoot, const QString &source, const QString &t
         return false;
     }
     QFile::setPermissions(targetPath, permissionsFromMode(unixModeFromInfo(sourceInfo, false)));
-    if (ctx.progress) ctx.progress(QStringLiteral("复制完成"), total, total);
+    if (ctx.progress) ctx.progress(i18n::text("packio.archive.copy.completed"), total, total);
     setError(error, QString());
     return true;
 }
@@ -1495,8 +1496,8 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
               const QMap<QString, QString> &patchFiles)
 {
     setError(error, QString());
-    if (ctx.cancelled()) { setError(error, QStringLiteral("已取消")); return false; }
-    if (output.isEmpty()) { setError(error, QStringLiteral("请先选择保存位置。")); return false; }
+    if (ctx.cancelled()) { setError(error, i18n::text("packio.archive.cancelled")); return false; }
+    if (output.isEmpty()) { setError(error, i18n::text("packio.archive.export.outputRequired")); return false; }
 
     // ---- 元数据校验 ----
     const QString name = manifest.name.trimmed();
@@ -1507,22 +1508,22 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     if (loader.isEmpty() || loader == QStringLiteral("vanilla")) loader = QStringLiteral("none");
     // 原版整合包按 LQJ 契约不写 loaderVersion；即使调用方传入了残留值也清空。
     const QString loaderVersion = loader == QStringLiteral("none") ? QString() : manifest.loaderVersion.trimmed();
-    if (name.isEmpty()) { setError(error, QStringLiteral("请填写整合包名称。")); return false; }
-    if (version.isEmpty()) { setError(error, QStringLiteral("请填写整合包版本。")); return false; }
-    if (minecraft.isEmpty()) { setError(error, QStringLiteral("整合包没有指定游戏版本。")); return false; }
-    if (hasLineBreakOrNul(name)) { setError(error, QStringLiteral("整合包名称不能包含换行。")); return false; }
-    if (hasLineBreakOrNul(icon)) { setError(error, QStringLiteral("图标不能包含换行。")); return false; }
-    if (hasLineBreakOrNul(version)) { setError(error, QStringLiteral("整合包版本不能包含换行。")); return false; }
-    if (hasLineBreakOrNul(minecraft)) { setError(error, QStringLiteral("游戏版本不能包含换行。")); return false; }
-    if (hasLineBreakOrNul(loader)) { setError(error, QStringLiteral("模组加载器不能包含换行。")); return false; }
-    if (hasLineBreakOrNul(loaderVersion)) { setError(error, QStringLiteral("加载器版本不能包含换行。")); return false; }
-    if (hasNul(manifest.description)) { setError(error, QStringLiteral("整合包描述包含无效字符。")); return false; }
+    if (name.isEmpty()) { setError(error, i18n::text("packio.archive.export.nameRequired")); return false; }
+    if (version.isEmpty()) { setError(error, i18n::text("packio.archive.export.versionRequired")); return false; }
+    if (minecraft.isEmpty()) { setError(error, i18n::text("packio.archive.export.minecraftRequired")); return false; }
+    if (hasLineBreakOrNul(name)) { setError(error, i18n::text("packio.archive.export.nameLineBreakRejected")); return false; }
+    if (hasLineBreakOrNul(icon)) { setError(error, i18n::text("packio.archive.export.iconLineBreakRejected")); return false; }
+    if (hasLineBreakOrNul(version)) { setError(error, i18n::text("packio.archive.export.versionLineBreakRejected")); return false; }
+    if (hasLineBreakOrNul(minecraft)) { setError(error, i18n::text("packio.archive.export.minecraftLineBreakRejected")); return false; }
+    if (hasLineBreakOrNul(loader)) { setError(error, i18n::text("packio.archive.export.loaderLineBreakRejected")); return false; }
+    if (hasLineBreakOrNul(loaderVersion)) { setError(error, i18n::text("packio.archive.export.loaderVersionLineBreakRejected")); return false; }
+    if (hasNul(manifest.description)) { setError(error, i18n::text("packio.archive.export.descriptionInvalidChars")); return false; }
 
     // ---- 组件计划：校验声明；随包补丁只能来自实例 .launcher/components 并按 SHA256 授权 ----
     QString normalizedPlan;
     QString planError;
     if (!normalizeComponentPlan(manifest.componentPlan, minecraft, &normalizedPlan, &planError)) {
-        setError(error, QStringLiteral("组件声明无效：%1").arg(planError));
+        setError(error, i18n::text("packio.archive.export.componentPlanInvalid").arg(planError));
         return false;
     }
     QList<QPair<QString, QString>> bundledPatches; // 小写 SHA256、纯文件名
@@ -1549,12 +1550,12 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
         if (!componentKind.isEmpty()) {
             if (componentKind != QStringLiteral("patch") && componentKind != QStringLiteral("replacement")
                 && componentKind != QStringLiteral("optifine")) {
-                setError(error, QStringLiteral("未知组件类型：%1").arg(file.componentKind));
+                setError(error, i18n::text("packio.archive.export.unknownComponentType").arg(file.componentKind));
                 return false;
             }
             if (componentKind != QStringLiteral("patch") && !file.path.isEmpty()) {
                 if (!safePath(file.path) || file.path.startsWith(QStringLiteral(".lqj-patches/"))) {
-                    setError(error, QStringLiteral("组件专用文件路径不安全：%1").arg(file.path));
+                    setError(error, i18n::text("packio.archive.export.componentFilePathUnsafe").arg(file.path));
                     return false;
                 }
                 blockedPaths.insert(archiveKey(file.path));
@@ -1566,16 +1567,16 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
             || platform == QStringLiteral("curseforge") || platform == QStringLiteral("ftb");
         const QString label = file.path.isEmpty() ? file.title : file.path;
         if (!supported || file.projectId.trimmed().isEmpty() || file.versionId.trimmed().isEmpty()) {
-            setError(error, QStringLiteral("导出清单只能包含带明确来源 ID 的远程模组：%1").arg(label));
+            setError(error, i18n::text("packio.archive.export.remoteModSourceIdRequired").arg(label));
             return false;
         }
         if (!file.path.startsWith(QStringLiteral("mods/")) || !safePath(file.path)) {
-            setError(error, QStringLiteral("远程模组路径不安全或不在 mods/ 下：%1").arg(label));
+            setError(error, i18n::text("packio.archive.export.remoteModPathInvalid").arg(label));
             return false;
         }
         const QString key = archiveKey(file.path);
         if (remotePaths.contains(key)) {
-            setError(error, QStringLiteral("远程模组路径重复：%1").arg(file.path));
+            setError(error, i18n::text("packio.archive.export.remoteModPathDuplicate").arg(file.path));
             return false;
         }
         remotePaths.insert(key);
@@ -1585,13 +1586,13 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
         normalized.versionId = file.versionId.trimmed();
         const QString line = modLine(normalized);
         if (line.isEmpty() || hasLineBreakOrNul(line)) {
-            setError(error, QStringLiteral("无法生成远程模组记录：%1").arg(label));
+            setError(error, i18n::text("packio.archive.export.remoteModRecordFailed").arg(label));
             return false;
         }
         QJsonParseError parseError;
         const QJsonDocument document = QJsonDocument::fromJson(line.toUtf8(), &parseError);
         if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-            setError(error, QStringLiteral("无法生成远程模组记录：%1").arg(label));
+            setError(error, i18n::text("packio.archive.export.remoteModRecordFailed").arg(label));
             return false;
         }
         modLines.append(line);
@@ -1600,27 +1601,27 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     // ---- 实例根目录与输出位置 ----
     const QFileInfo rootInfo(instanceRoot);
     if (instanceRoot.isEmpty() || !rootInfo.isDir()) {
-        setError(error, QStringLiteral("找不到选定的游戏实例。"));
+        setError(error, i18n::text("packio.archive.export.instanceNotFound"));
         return false;
     }
     const QString rootAbs = QDir::cleanPath(rootInfo.absoluteFilePath());
     const QString rootCanonical = rootInfo.canonicalFilePath();
     if (rootCanonical.isEmpty() || QDir(rootAbs).isRoot()) {
-        setError(error, QStringLiteral("选定的游戏实例不可用。"));
+        setError(error, i18n::text("packio.archive.export.instanceUnavailable"));
         return false;
     }
     const QFileInfo outputInfo(output);
     if (outputInfo.isSymLink()) {
-        setError(error, QStringLiteral("保存位置不能是符号链接：%1").arg(output));
+        setError(error, i18n::text("packio.archive.export.outputSymlinkRejected").arg(output));
         return false;
     }
     if (outputInfo.exists() && !outputInfo.isFile()) {
-        setError(error, QStringLiteral("保存位置不是普通文件：%1").arg(output));
+        setError(error, i18n::text("packio.archive.export.outputNotRegularFile").arg(output));
         return false;
     }
     const QFileInfo outputParent(outputInfo.absolutePath());
     if (!outputParent.isDir()) {
-        setError(error, QStringLiteral("保存位置所在目录不存在：%1").arg(outputParent.absoluteFilePath()));
+        setError(error, i18n::text("packio.archive.export.outputDirectoryMissing").arg(outputParent.absoluteFilePath()));
         return false;
     }
     const QString outputAbs = QDir::cleanPath(outputInfo.absoluteFilePath());
@@ -1634,7 +1635,7 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     QSet<QString> seenAncestors;
     for (const QString &raw : paths) {
         if (!safePath(raw)) {
-            setError(error, QStringLiteral("导出路径不安全：%1").arg(raw));
+            setError(error, i18n::text("packio.archive.export.pathUnsafe").arg(raw));
             return false;
         }
         const QString key = archiveKey(raw);
@@ -1644,17 +1645,17 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
             if (seenKeys.contains(key.left(slash))) overlap = true;
         }
         if (overlap) {
-            setError(error, QStringLiteral("导出路径重复或重叠：%1").arg(raw));
+            setError(error, i18n::text("packio.archive.export.pathDuplicateOrOverlap").arg(raw));
             return false;
         }
         // 显式选中的路径不能是启动器内部、账号、凭据、日志、原版核心、OptiFine 或保留区；
         // 勾选普通目录时，内部这些名称由 walk() 跳过。
         if (!exportablePathFor(raw, minecraft)) {
-            setError(error, QStringLiteral("不能导出启动器内部、账号、凭据、日志、原版核心或 OptiFine 内容：%1").arg(raw));
+            setError(error, i18n::text("packio.archive.export.forbiddenContent").arg(raw));
             return false;
         }
         if (blockedPaths.contains(key)) {
-            setError(error, QStringLiteral("替换 JAR、OptiFine 组件或探针不能随包：%1").arg(raw));
+            setError(error, i18n::text("packio.archive.export.blockedComponent").arg(raw));
             return false;
         }
         seenKeys.insert(key);
@@ -1679,16 +1680,16 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     if (ctx.exactSnapshot) {
         for (const QString &dir : ctx.snapshotDirs) {
             if (!safePath(dir)) {
-                setError(error, QStringLiteral("导出路径不安全：%1").arg(dir));
+                setError(error, i18n::text("packio.archive.export.pathUnsafe").arg(dir));
                 return false;
             }
             collector.exactEmptyDirs.insert(archiveKey(dir));
         }
     }
     for (const QString &raw : paths) {
-        if (ctx.cancelled()) { setError(error, QStringLiteral("已取消")); return false; }
+        if (ctx.cancelled()) { setError(error, i18n::text("packio.archive.cancelled")); return false; }
         if (!collector.take(raw)) {
-            setError(error, collector.error.isEmpty() ? QStringLiteral("无法收集导出内容：%1").arg(raw)
+            setError(error, collector.error.isEmpty() ? i18n::text("packio.archive.export.collectFailed").arg(raw)
                                                       : collector.error);
             return false;
         }
@@ -1700,13 +1701,13 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
         const QFileInfo componentsInfo(rootAbs + QStringLiteral("/.launcher/components"));
         if (launcherInfo.isSymLink() || !launcherInfo.isDir()
             || componentsInfo.isSymLink() || !componentsInfo.isDir()) {
-            setError(error, QStringLiteral("实例缺少可用的 .launcher/components 目录，无法归档随包补丁。"));
+            setError(error, i18n::text("packio.archive.export.componentsDirectoryMissing"));
             return false;
         }
         const QString componentsCanonical = componentsInfo.canonicalFilePath();
         const QString expectedComponents = rootCanonical + QStringLiteral("/.launcher/components");
         if (componentsCanonical.isEmpty() || !samePath(componentsCanonical, expectedComponents)) {
-            setError(error, QStringLiteral("实例的 .launcher/components 目录不可信，无法归档随包补丁。"));
+            setError(error, i18n::text("packio.archive.export.componentsDirectoryUntrusted"));
             return false;
         }
         // 键统一按小写 SHA256 查找；未被组件声明引用的条目一律忽略。
@@ -1721,30 +1722,30 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
             const QString &patchName = patch.second;
             const QString given = authorized.value(hash);
             if (given.isEmpty()) {
-                setError(error, QStringLiteral("缺少随包补丁文件：%1").arg(patchName));
+                setError(error, i18n::text("packio.archive.export.bundledPatchMissing").arg(patchName));
                 return false;
             }
             if (!QDir::isAbsolutePath(given)) {
-                setError(error, QStringLiteral("随包补丁路径必须是已授权的本地绝对路径：%1").arg(patchName));
+                setError(error, i18n::text("packio.archive.export.bundledPatchPathNotAuthorized").arg(patchName));
                 return false;
             }
             const QFileInfo patchInfo(given);
             if (patchInfo.isSymLink() || !patchInfo.isFile()) {
-                setError(error, QStringLiteral("随包补丁不是可读取的普通文件：%1").arg(patchName));
+                setError(error, i18n::text("packio.archive.export.bundledPatchNotReadable").arg(patchName));
                 return false;
             }
             const QString sourceLower = patchInfo.fileName().toLower();
             if (isForbiddenPatchSourceName(sourceLower) || !sourceLower.endsWith(QStringLiteral(".jar"))) {
-                setError(error, QStringLiteral("不能把启动器内部、账号、日志、OptiFine、探针或非 JAR 文件作为随包补丁：%1").arg(patchName));
+                setError(error, i18n::text("packio.archive.export.bundledPatchForbidden").arg(patchName));
                 return false;
             }
             const QString canonical = patchInfo.canonicalFilePath();
             if (canonical.isEmpty() || !canonical.startsWith(componentsCanonical + QLatin1Char('/'))) {
-                setError(error, QStringLiteral("随包补丁必须位于实例的 .launcher/components 目录：%1").arg(patchName));
+                setError(error, i18n::text("packio.archive.export.bundledPatchOutsideComponents").arg(patchName));
                 return false;
             }
             if (patchInfo.size() <= 0 || patchInfo.size() > kMaxPatchBytes) {
-                setError(error, QStringLiteral("随包补丁文件大小无效：%1").arg(patchName));
+                setError(error, i18n::text("packio.archive.export.bundledPatchSizeInvalid").arg(patchName));
                 return false;
             }
             QString actualHash;
@@ -1752,20 +1753,20 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
                 QFile patchFile(canonical);
                 QCryptographicHash hashOf(QCryptographicHash::Sha256);
                 if (!patchFile.open(QIODevice::ReadOnly) || !hashOf.addData(&patchFile)) {
-                    setError(error, QStringLiteral("无法读取随包补丁文件：%1").arg(patchName));
+                    setError(error, i18n::text("packio.archive.export.bundledPatchReadFailed").arg(patchName));
                     return false;
                 }
                 actualHash = QString::fromLatin1(hashOf.result().toHex());
             }
             if (actualHash != hash) {
-                setError(error, QStringLiteral("随包补丁 SHA256 校验失败：%1").arg(patchName));
+                setError(error, i18n::text("packio.archive.export.bundledPatchHashMismatch").arg(patchName));
                 return false;
             }
             const QString relativeKey = QStringLiteral(".lqj-patches/") + hash + QStringLiteral(".jar");
             const QString archivePath = QStringLiteral("data/") + relativeKey;
             const QString key = archiveKey(relativeKey);
             if (collector.dataKeys.contains(key)) {
-                setError(error, QStringLiteral("导出路径重复：%1").arg(archivePath));
+                setError(error, i18n::text("packio.archive.export.duplicatePath").arg(archivePath));
                 return false;
             }
             collector.dataKeys.insert(key);
@@ -1858,14 +1859,14 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
     // ---- 写入同目录临时文件，成功后原子替换输出 ----
     QSaveFile outputFile(output);
     if (!outputFile.open(QIODevice::WriteOnly)) {
-        setError(error, QStringLiteral("无法写入导出文件 %1：%2").arg(output, outputFile.errorString()));
+        setError(error, i18n::text("packio.archive.compress.openOutputFailed").arg(output, outputFile.errorString()));
         return false;
     }
     Utf8LocaleGuard locale;
     archive *writer = archive_write_new();
     if (!writer) {
         outputFile.cancelWriting();
-        setError(error, QStringLiteral("无法初始化压缩器。"));
+        setError(error, i18n::text("packio.archive.compress.writerInitFailed"));
         return false;
     }
     auto failWrite = [&](const QString &message) {
@@ -1876,22 +1877,22 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
         return false;
     };
     if (archive_write_set_format_7zip(writer) != ARCHIVE_OK)
-        return failWrite(QStringLiteral("无法配置 7z 格式：%1").arg(archiveError(writer)));
+        return failWrite(i18n::text("packio.archive.compress.configure7zFailed").arg(archiveError(writer)));
     if (archive_write_set_options(writer, "compression=lzma2") != ARCHIVE_OK
         || archive_write_set_options(writer, "compression-level=9") != ARCHIVE_OK)
-        return failWrite(QStringLiteral("无法配置 LZMA2 高压缩：%1").arg(archiveError(writer)));
+        return failWrite(i18n::text("packio.archive.compress.configureLzma2Failed").arg(archiveError(writer)));
     if (archive_write_open2(writer, &outputFile, saveOpen, saveWrite, saveClose, nullptr) != ARCHIVE_OK)
-        return failWrite(QStringLiteral("无法写入导出文件：%1").arg(archiveError(writer)));
+        return failWrite(i18n::text("packio.archive.compress.openOutputWithDetailFailed").arg(archiveError(writer)));
 
     qint64 done = 0;
     auto report = [&](const QString &path) {
-        if (ctx.progress) ctx.progress(QStringLiteral("正在压缩 %1").arg(path), done, total);
+        if (ctx.progress) ctx.progress(i18n::text("packio.archive.compress.progress").arg(path), done, total);
     };
     for (const ExportEntry &item : std::as_const(items)) {
-        if (ctx.cancelled()) return failWrite(QStringLiteral("已取消"));
+        if (ctx.cancelled()) return failWrite(i18n::text("packio.archive.cancelled"));
         if (item.kind != ExportKind::Directory) report(item.archivePath);
         archive_entry *entry = archive_entry_new();
-        if (!entry) return failWrite(QStringLiteral("内存不足，无法继续压缩。"));
+        if (!entry) return failWrite(i18n::text("packio.archive.compress.outOfMemory"));
         const QByteArray pathUtf8 = item.archivePath.toUtf8();
         archive_entry_set_pathname_utf8(entry, pathUtf8.constData());
         archive_entry_set_mtime(entry, time_t(item.mtimeSecs), long(item.mtimeNsec));
@@ -1907,7 +1908,7 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
         if (rc != ARCHIVE_OK) {
             const QString detail = archiveError(writer);
             archive_entry_free(entry);
-            return failWrite(QStringLiteral("无法写入 %1：%2").arg(item.archivePath, detail));
+            return failWrite(i18n::text("packio.archive.writeFailed").arg(item.archivePath, detail));
         }
         if (item.kind == ExportKind::Meta) {
             if (item.size > 0) {
@@ -1915,7 +1916,7 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
                 if (put != item.size) {
                     const QString detail = archiveError(writer);
                     archive_entry_free(entry);
-                    return failWrite(QStringLiteral("无法写入 %1：%2").arg(item.archivePath, detail));
+                    return failWrite(i18n::text("packio.archive.writeFailed").arg(item.archivePath, detail));
                 }
                 done += item.size;
                 report(item.archivePath);
@@ -1925,7 +1926,7 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
             if (!input.open(QIODevice::ReadOnly)) {
                 const QString detail = input.errorString();
                 archive_entry_free(entry);
-                return failWrite(QStringLiteral("无法读取文件 %1：%2").arg(item.archivePath, detail));
+                return failWrite(i18n::text("packio.archive.compress.readInputFailed").arg(item.archivePath, detail));
             }
             const qint64 expected = item.size;
             qint64 fed = 0;
@@ -1934,7 +1935,7 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
             while (true) {
                 if (ctx.cancelled()) {
                     archive_entry_free(entry);
-                    return failWrite(QStringLiteral("已取消"));
+                    return failWrite(i18n::text("packio.archive.cancelled"));
                 }
                 const QByteArray chunk = input.read(kChunkSize);
                 if (chunk.isEmpty()) break;
@@ -1949,7 +1950,7 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
                 report(item.archivePath);
                 if (fed > expected) {
                     dataOk = false;
-                    detail = QStringLiteral("文件在导出期间变大");
+                    detail = i18n::text("packio.archive.compress.fileGrew");
                     break;
                 }
             }
@@ -1957,24 +1958,24 @@ bool writeLqj(const QString &instanceRoot, const Manifest &manifest, const QStri
             const QString readDetail = input.errorString();
             if (!dataOk || readFailed || fed != expected) {
                 archive_entry_free(entry);
-                return failWrite(QStringLiteral("无法完整读取文件 %1（文件可能在导出期间被修改）：%2")
+                return failWrite(i18n::text("packio.archive.compress.readIncomplete")
                                      .arg(item.archivePath, dataOk ? readDetail : detail));
             }
         }
         archive_entry_free(entry);
     }
-    if (ctx.progress) ctx.progress(QStringLiteral("正在完成压缩包…"), total, total);
+    if (ctx.progress) ctx.progress(i18n::text("packio.archive.compress.finishing"), total, total);
     const int closeResult = archive_write_close(writer);
     const QString closeDetail = closeResult == ARCHIVE_OK ? QString() : archiveError(writer);
     archive_write_free(writer);
     writer = nullptr;
     if (closeResult != ARCHIVE_OK) {
         outputFile.cancelWriting();
-        setError(error, QStringLiteral("无法完成压缩包：%1").arg(closeDetail));
+        setError(error, i18n::text("packio.archive.compress.finishFailed").arg(closeDetail));
         return false;
     }
     if (!outputFile.commit()) {
-        setError(error, QStringLiteral("无法保存导出文件 %1：%2").arg(output, outputFile.errorString()));
+        setError(error, i18n::text("packio.archive.compress.saveFailed").arg(output, outputFile.errorString()));
         return false;
     }
     setError(error, QString());

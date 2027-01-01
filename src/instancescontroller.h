@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "checksettings.h"
 #include "componentstate.h"
+#include "i18n.h"
 #include "instances.h"
 #include "java.h"
 #include "launch.h"
@@ -24,6 +25,40 @@ class GameLauncher;
 class QFileSystemWatcher;
 class QThreadPool;
 
+// 控制器状态里保存的界面文案。稳定键消息（i18n::Message）在 getter 读取时按当前语言渲染；
+// 需要拼接/多行/带前缀的复合文案用 builder 在渲染时从稳定状态重算，绝不把一次性译文写死，
+// 也不从已翻译字符串反查键。外部模块文本（启动、检查、存储、Java、加载器与版本清单的原因）
+// 以及路径、实例名、玩家数据用 InstancesText::raw 原样直通，不查表、不格式化。
+class InstancesText {
+public:
+    InstancesText() = default;
+    // 稳定键消息：保存键与原始参数，render() 时才按当前语言替换占位符。
+    InstancesText(const i18n::Message &message) : m_message(message) {}
+    // 复合文案：builder 只捕获原始状态（键、参数、原始数据），读取时按当前语言重算。
+    static InstancesText fromBuilder(std::function<QString()> builder)
+    {
+        InstancesText text;
+        text.m_builder = std::move(builder);
+        return text;
+    }
+    // 原文直通：外部原因、路径、实例名、玩家内容与外部模块已渲染的文本。
+    static InstancesText raw(const QString &text) { return InstancesText(i18n::Message::raw(text)); }
+
+    QString render() const { return m_builder ? m_builder() : m_message.render(); }
+    bool isEmpty() const { return m_builder ? m_builder().isEmpty() : m_message.isEmpty(); }
+    void clear()
+    {
+        m_message.clear();
+        m_builder = nullptr;
+    }
+    bool operator==(const InstancesText &other) const { return render() == other.render(); }
+    bool operator!=(const InstancesText &other) const { return !(*this == other); }
+
+private:
+    i18n::Message m_message;
+    std::function<QString()> m_builder;
+};
+
 // 首页实例与启动控制器的构造选项：全部可选，测试用显式路径隔离数据。
 // instancesFile/instancesRoot 为空时使用应用数据目录；windowSettingsFile 为空时使用默认 window.json；
 // readOnboardingJava 为 true 时初始 Java 路径沿用 setup.json 的引导选择（没有则系统 java）。
@@ -41,11 +76,12 @@ struct InstancesControllerOptions {
 // readyState 取值：ready（就绪）/ problem（需处理）/ checking（检查中）/ unchecked（待检查）。
 struct InstanceView {
     GameInstance instance;
-    QString loaderText;
-    QString javaText;
-    QString javaTip;
+    // 列表/详情里由启动器生成的说明：保存稳定键消息，语言切换后按当前语言重译。
+    InstancesText loaderText;
+    InstancesText javaText;
+    InstancesText javaTip;
     QString readyState;
-    QString readyText;
+    InstancesText readyText;
     int problemCount = 0;
     bool selected = false;
 };
@@ -82,6 +118,8 @@ public:
 
     void setRows(const QList<InstanceView> &rows);
     const QList<InstanceView> &rows() const { return m_rows; }
+    // 语言热切换：行里保存的是稳定键消息，通知视图重新读取文本角色（不增删行、不改选择）。
+    void retranslate();
 
 private:
     QList<InstanceView> m_rows;
@@ -181,6 +219,9 @@ public:
                                                             const QString &javaPath)>;
     using CancelableRegistrar = std::function<QString(const QString &kind, const QString &label,
                                                       std::function<void()> cancel)>;
+    using CancelableMessageRegistrar = std::function<QString(const QString &kind,
+                                                             const i18n::Message &label,
+                                                             std::function<void()> cancel)>;
     using CancelableRemover = std::function<void(const QString &id)>;
     using OptionsReadinessCheck = std::function<QFuture<Readiness>(
         const QString &gamePath, const QString &javaPath, const ReadinessOptions &options)>;
@@ -194,6 +235,10 @@ public:
     void setOpenFolderHandler(std::function<bool(const QString &directory)> handler);
     void setCatalogSetup(const CatalogSetup &setup);
     void setCancelableRegistry(CancelableRegistrar registrar, CancelableRemover remover);
+    // message 版本的任务说明（对应 AppController::registerCancelableMessage）：任务标签按稳定键
+    // 保存，读取时按当前语言重新渲染，已打开的退出确认随语言切换重译。未注入时退回
+    // setCancelableRegistry 并在登记时渲染说明。
+    void setCancelableMessageRegistry(CancelableMessageRegistrar registrar);
     void setAutoCheckOnRestore(bool enabled) { m_autoCheckOnRestore = enabled; }
     void setJavaRoot(const QString &javaRoot) { m_javaRoot = javaRoot; }
     // 组件、安装或目录切换等占用实例的任务检查：返回 true 时该实例暂不能启动或删除。
@@ -211,12 +256,12 @@ public:
     QString currentInstanceLoaderText() const;
     QString currentInstanceDirectory() const;
     QString currentInstanceVersionDirectory() const;
-    QString currentInstanceJavaText() const { return m_currentJavaText; }
-    QString currentInstanceJavaTip() const { return m_currentJavaTip; }
+    QString currentInstanceJavaText() const { return m_currentJavaText.render(); }
+    QString currentInstanceJavaTip() const { return m_currentJavaTip.render(); }
     bool currentInstanceHasJavaChoice() const { return m_currentHasJavaChoice; }
     bool canAssignJava() const { return m_canAssignJava; }
     bool canFollowJava() const { return m_canFollowJava; }
-    QVariantList compatibleJavaChoices() const { return m_javaChoices; }
+    QVariantList compatibleJavaChoices() const;
 
     QString gamePath() const { return m_gamePath; }
     QString javaPath() const { return m_javaPath; }
@@ -235,11 +280,11 @@ public:
         // 报告必须仍适用于当前实例/路径：切换实例、同版多实例的不同 Java/开关或全局开关变化后失效。
         return reportFresh();
     }
-    QString badgeText() const { return m_badgeText; }
+    QString badgeText() const { return m_badgeText.render(); }
     int badgeLevel() const { return m_badgeLevel; }
-    QString statusText() const { return m_statusText; }
+    QString statusText() const { return m_statusText.render(); }
     QString reportSummary() const;
-    QStringList issues() const { return m_issues; }
+    QStringList issues() const;
     bool hasIssues() const { return !m_issues.isEmpty(); }
     QString reportVersion() const { return m_report.version; }
     QString reportLoaderName() const { return m_report.loaderName; }
@@ -251,13 +296,13 @@ public:
     QStringList reportNotes() const { return m_report.notes; }
     QStringList versionChoices() const { return m_versionChoices; }
     QString diagnosticsText() const;
-    QString diagnosticsCopyStatus() const { return m_diagnosticsCopyStatus; }
+    QString diagnosticsCopyStatus() const { return m_diagnosticsCopyStatus.render(); }
 
     QString launchState() const { return m_launchState; }
-    QString launchPhaseText() const { return m_launchPhaseText; }
-    QString launchDetail() const { return m_launchDetail; }
-    QString launchFailureReason() const { return m_launchFailureReason; }
-    QString launchSuggestion() const { return m_launchSuggestion; }
+    QString launchPhaseText() const { return m_launchPhaseText.render(); }
+    QString launchDetail() const { return m_launchDetail.render(); }
+    QString launchFailureReason() const { return m_launchFailureReason.render(); }
+    QString launchSuggestion() const { return m_launchSuggestion.render(); }
     QString launchLogExcerpt() const { return m_launchLogExcerpt; }
     bool running() const;
     QString runningInstanceId() const { return m_runningInstanceId; }
@@ -275,8 +320,8 @@ public:
     QString latestRelease() const { return m_latestRelease; }
     QString latestSnapshot() const { return m_latestSnapshot; }
     bool versionsRefreshing() const { return m_versionsRefreshing; }
-    QString versionsError() const { return m_versionsError; }
-    QString actionError() const { return m_actionError; }
+    QString versionsError() const { return m_versionsError.render(); }
+    QString actionError() const { return m_actionError.render(); }
 
     // 退出协作：游戏是否在运行；把运行中的游戏交给系统继续运行（AppController 关闭/退出时调用）。
     bool gameRunning() const;
@@ -347,14 +392,14 @@ signals:
     void gameEnded();
 
 private:
-    void noteSelectionChange(const QString &launchCancelReason = QString());
+    void noteSelectionChange(const InstancesText &launchCancelReason = InstancesText());
     void resetReport();
     void beginCheck(bool automatic);
     void showReport();
     void launchPreparationFinished();
     void showPhase(LaunchPhase phase, const QString &detail);
     void versionRefreshFinished();
-    bool ensureInstance(QString *error);
+    bool ensureInstance(InstancesText *error);
     bool componentBusyFor(const QString &id) const;
     bool blockLaunchForInstanceJava(const GameInstance &chosen, const EffectiveChecks &checks);
     bool resolveIdentity(LaunchIdentity *identity, QString *playerName);
@@ -377,21 +422,25 @@ private:
     void refreshModel();
     void publishInstances();
     QList<InstanceView> buildRows() const;
-    void setStatus(const QString &text);
-    void setBadge(const QString &text, int level);
-    void setActionError(const QString &text);
-    void failAction(const QString &message);
-    void failLaunchBeforeStart(const QString &title, const QString &reason, const QString &suggestion,
-                               const QStringList &report, const QString &badge = QStringLiteral("启动失败"),
+    void setStatus(const InstancesText &text);
+    void setBadge(const InstancesText &text, int level);
+    void setActionError(const InstancesText &text);
+    void failAction(const InstancesText &message);
+    void failLaunchBeforeStart(const InstancesText &title, const InstancesText &reason,
+                               const InstancesText &suggestion, const QVector<InstancesText> &report,
+                               const i18n::Message &badge = i18n::message("instance.badge.launch_failed"),
                                int badgeLevel = 3, bool affectsSelection = true);
-    void cancelPendingLaunch(const QString &reason);
+    void cancelPendingLaunch(const InstancesText &reason = InstancesText());
     void restoreBadge();
+    // 语言热切换：只按当前语言重算已保存的文案并发出只读通知；不读盘、不重查、不重启动、
+    // 不清除检查报告与启动状态，播放中的启动阶段与候选流程保持不变。
+    void retranslate();
     QString instanceNameForReport() const;
     QString managedJavaRoot() const;
     QVariantList choiceList(const QVector<JavaRuntime> &choices) const;
     QVector<JavaRuntime> compatibleChoicesFor(const GameInstance &chosen,
                                               const JavaRequirement &requirement) const;
-    void registerTask(const QString &slot, const QString &kind, const QString &label,
+    void registerTask(const QString &slot, const QString &kind, const i18n::Message &label,
                       std::function<void()> cancel);
     void unregisterTask(const QString &slot);
     void setStatusAndBadge(const QString &badge, int level, const QString &status);
@@ -416,6 +465,7 @@ private:
     std::function<bool(const QString &)> m_openFolderHandler;
     std::function<bool(const QString &)> m_componentBusyCheck;
     CancelableRegistrar m_cancelableRegistrar;
+    CancelableMessageRegistrar m_cancelableMessageRegistrar;
     CancelableRemover m_cancelableRemover;
     QHash<QString, QString> m_taskIds;
     CatalogSetup m_catalogSetup;
@@ -424,8 +474,9 @@ private:
     // 报告对应的有效检查开关与 Java；切换设置或实例 Java 后报告立即失效。
     EffectiveChecks m_reportOptions;
     QString m_reportJavaPath;
-    QStringList m_issues;
-    QStringList m_failureReport;
+    // 检查/启动失败报告：每行可能是稳定键文案或外部原文，读取时按当前语言渲染。
+    QVector<InstancesText> m_issues;
+    QVector<InstancesText> m_failureReport;
     QStringList m_versionChoices;
     QStringList m_reportNotes;
     QString m_gamePath;
@@ -433,15 +484,16 @@ private:
     QString m_onboardingJavaPath;
     QString m_javaRoot;
     QString m_windowSettingsPath;
-    QString m_badgeText = QStringLiteral("等待检查");
+    InstancesText m_badgeText = i18n::message("instance.badge.waiting");
     int m_badgeLevel = 0;
-    QString m_statusText = QStringLiteral("检查不会修改文件，也不会启动游戏。");
-    QString m_diagnosticsCopyStatus;
-    QString m_actionError;
+    InstancesText m_statusText = i18n::message("instance.status.check_no_change");
+    InstancesText m_diagnosticsCopyStatus;
+    InstancesText m_actionError;
     QString m_lastCheckedJava;
-    QString m_currentJavaText;
-    QString m_currentJavaTip;
-    QVariantList m_javaChoices;
+    InstancesText m_currentJavaText;
+    InstancesText m_currentJavaTip;
+    // 兼容的 Java 运行时：保存原始运行时，展示行在读取时按当前语言生成。
+    QVector<JavaRuntime> m_javaChoiceRuntimes;
     bool m_currentHasJavaChoice = false;
     bool m_canAssignJava = false;
     bool m_canFollowJava = false;
@@ -465,10 +517,11 @@ private:
     int m_launchRequestEpoch = 0;
     std::shared_ptr<LaunchCancellation> m_launchCancel;
     QString m_launchState = QStringLiteral("idle");
-    QString m_launchPhaseText;
-    QString m_launchDetail;
-    QString m_launchFailureReason;
-    QString m_launchSuggestion;
+    InstancesText m_launchPhaseText;
+    InstancesText m_launchDetail;
+    InstancesText m_launchFailureReason;
+    InstancesText m_launchSuggestion;
+    // 原始日志摘录：外部输出，原样直通，绝不查表。
     QString m_launchLogExcerpt;
     bool m_launchSuppressed = false;
     int m_launchCount = 0;
@@ -492,5 +545,5 @@ private:
     QString m_latestRelease;
     QString m_latestSnapshot;
     bool m_versionsRefreshing = false;
-    QString m_versionsError;
+    InstancesText m_versionsError;
 };

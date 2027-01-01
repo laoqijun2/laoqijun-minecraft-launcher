@@ -1,5 +1,6 @@
 #include "neoforgeinstall.h"
 
+#include "i18n.h"
 #include "neoforgemeta.h"
 #include "versionmeta.h"
 #include "zip.h"
@@ -32,12 +33,12 @@ QString tailText(const QByteArray &output, int limit = 1200)
 bool writeFile(const QString &path, const QByteArray &body, QString *error)
 {
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
-        *error = QStringLiteral("无法建立目录 %1").arg(QFileInfo(path).absolutePath());
+        *error = i18n::text("forge.common.error.mkdir_failed").arg(QFileInfo(path).absolutePath());
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(body) != body.size() || !file.commit()) {
-        *error = QStringLiteral("无法写入 %1：%2").arg(path, file.errorString());
+        *error = i18n::text("forge.common.error.write_failed").arg(path, file.errorString());
         return false;
     }
     return true;
@@ -48,7 +49,7 @@ bool parseObject(const QByteArray &body, const QString &label, QJsonObject *obje
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(body, &parseError);
     if (!document.isObject()) {
-        *error = QStringLiteral("安装器内的 %1 不是有效的 JSON 对象：%2")
+        *error = i18n::text("forge.neoforge.install.error.invalid_installer_json")
                      .arg(label, parseError.errorString());
         return false;
     }
@@ -84,7 +85,7 @@ bool collectInstallerLibraries(const QJsonObject &profileData, const QJsonObject
             const auto sha1 = artifact.value(QStringLiteral("sha1")).toString().toLower();
             const auto size = artifact.value(QStringLiteral("size")).toInteger(-1);
             if (!mcmeta::safeRelative(path) || path.startsWith(QStringLiteral("versions/"))) {
-                *error = QStringLiteral("安装器声明的依赖库路径无效：%1（%2）").arg(name, path);
+                *error = i18n::text("forge.neoforge.install.error.invalid_declared_library_path").arg(name, path);
                 return false;
             }
             if (seen.contains(path)) continue;
@@ -92,8 +93,7 @@ bool collectInstallerLibraries(const QJsonObject &profileData, const QJsonObject
                 || (url.scheme() != QStringLiteral("https")
                     && url.scheme() != QStringLiteral("http"))
                 || !validSha1(sha1) || size < 0) {
-                *error = QStringLiteral("安装器声明的依赖库 %1 缺少可核对的地址、SHA1 或大小，"
-                                        "不能在运行前预置")
+                *error = i18n::text("forge.neoforge.install.error.declared_library_unverifiable")
                              .arg(name.isEmpty() ? path : name);
                 return false;
             }
@@ -103,13 +103,13 @@ bool collectInstallerLibraries(const QJsonObject &profileData, const QJsonObject
             item.url = url;
             item.sha1 = sha1;
             item.size = size;
-            item.category = QStringLiteral("NeoForge 安装器依赖库");
+            item.category = i18n::source("forge.neoforge.install.category.installer_deps");
             item.label = name.isEmpty() ? path : name;
             items->append(item);
         }
     }
     if (items->isEmpty()) {
-        *error = QStringLiteral("安装器没有声明任何可预置的依赖库，无法离线安装");
+        *error = i18n::text("forge.neoforge.install.error.no_declared_libraries");
         return false;
     }
     if (extraArguments) *extraArguments << QStringLiteral("--offline");
@@ -127,21 +127,21 @@ bool runGpg(const QString &gpg, const QString &home, const QStringList &argument
     process.setProcessChannelMode(QProcess::MergedChannels);
     process.start();
     if (!process.waitForStarted(10000)) {
-        *error = QStringLiteral("无法启动 gpg：%1").arg(process.errorString());
+        *error = i18n::text("forge.neoforge.install.error.gpg_start_failed").arg(process.errorString());
         return false;
     }
     if (!process.waitForFinished(kGpgTimeoutMs)) {
         process.kill();
         process.waitForFinished(3000);
-        *error = QStringLiteral("gpg 校验超时");
+        *error = i18n::text("forge.neoforge.install.error.gpg_timeout");
         return false;
     }
     *output = process.readAll();
     if (process.exitCode() != 0) {
         const auto detail = tailText(*output);
-        *error = QStringLiteral("gpg 退出码 %1：%2")
+        *error = i18n::text("forge.neoforge.install.error.gpg_exit_code")
                      .arg(process.exitCode())
-                     .arg(detail.isEmpty() ? QStringLiteral("没有输出") : detail);
+                     .arg(detail.isEmpty() ? i18n::text("forge.common.no_output") : detail);
         return false;
     }
     return true;
@@ -160,20 +160,20 @@ bool prepareNeoForgeOfflineInstall(const QString &installerPath, const QString &
         return false;
     };
     if (build.kind != LoaderKind::NeoForge)
-        return fail(QStringLiteral("只有 NeoForge 构建需要预置安装器依赖库"));
+        return fail(i18n::text("forge.neoforge.install.error.not_neoforge_build"));
     QByteArray profileBody;
     QByteArray versionBody;
     QString readError;
     bool found = false;
     if (!readZipEntry(installerPath, QStringLiteral("install_profile.json"), &profileBody, &found,
                       &readError) || !found)
-        return fail(QStringLiteral("NeoForge 安装器缺少 install_profile.json：%1")
-                        .arg(found ? readError : QStringLiteral("压缩包内没有该条目")));
+        return fail(i18n::text("forge.neoforge.install.error.missing_install_profile")
+                        .arg(found ? readError : i18n::text("forge.neoforge.install.error.zip_entry_missing")));
     found = false;
     if (!readZipEntry(installerPath, QStringLiteral("version.json"), &versionBody, &found,
                       &readError) || !found)
-        return fail(QStringLiteral("NeoForge 安装器缺少 version.json：%1")
-                        .arg(found ? readError : QStringLiteral("压缩包内没有该条目")));
+        return fail(i18n::text("forge.neoforge.install.error.missing_version_json")
+                        .arg(found ? readError : i18n::text("forge.neoforge.install.error.zip_entry_missing")));
     QJsonObject profileData;
     QJsonObject versionData;
     if (!parseObject(profileBody, QStringLiteral("install_profile.json"), &profileData, &readError))
@@ -188,21 +188,20 @@ bool prepareNeoForgeOfflineInstall(const QString &installerPath, const QString &
     const auto versionId = versionData.value(QStringLiteral("id")).toString();
     const auto inherits = versionData.value(QStringLiteral("inheritsFrom")).toString();
     if (profileMinecraft != build.gameVersion || inherits != build.gameVersion)
-        return fail(QStringLiteral("NeoForge 安装器针对的是 Minecraft %1（version.json 继承 %2），"
-                                    "与目标游戏版本 %3 不匹配")
-                        .arg(profileMinecraft.isEmpty() ? QStringLiteral("未知") : profileMinecraft,
-                             inherits.isEmpty() ? QStringLiteral("未知") : inherits,
+        return fail(i18n::text("forge.neoforge.install.error.installer_game_version_mismatch")
+                        .arg(profileMinecraft.isEmpty() ? i18n::text("forge.common.unknown") : profileMinecraft,
+                             inherits.isEmpty() ? i18n::text("forge.common.unknown") : inherits,
                              build.gameVersion));
     if (profileVersion != build.fullId || versionId != build.fullId)
-        return fail(QStringLiteral("NeoForge 安装器声明的是 %1 / %2，与所选构建 %3 不匹配")
-                        .arg(profileVersion.isEmpty() ? QStringLiteral("未知") : profileVersion,
-                             versionId.isEmpty() ? QStringLiteral("未知") : versionId,
+        return fail(i18n::text("forge.neoforge.install.error.installer_build_mismatch")
+                        .arg(profileVersion.isEmpty() ? i18n::text("forge.common.unknown") : profileVersion,
+                             versionId.isEmpty() ? i18n::text("forge.common.unknown") : versionId,
                              build.fullId));
     const auto mainClass = versionData.value(QStringLiteral("mainClass")).toString();
     if (mainClass.isEmpty())
-        return fail(QStringLiteral("NeoForge 安装器内的版本描述缺少主类"));
+        return fail(i18n::text("forge.neoforge.install.error.installer_profile_missing_main_class"));
     if (versionData.value(QStringLiteral("libraries")).toArray().isEmpty())
-        return fail(QStringLiteral("NeoForge 安装器内的版本描述没有依赖库"));
+        return fail(i18n::text("forge.neoforge.install.error.installer_profile_no_libraries"));
 
     QVector<DownloadItem> items;
     QString collectError;
@@ -210,7 +209,7 @@ bool prepareNeoForgeOfflineInstall(const QString &installerPath, const QString &
         return fail(collectError);
 
     if (setup.progress)
-        setup.progress(QStringLiteral("正在按安装器声明预置 %1 个 NeoForge 依赖库…")
+        setup.progress(i18n::text("forge.neoforge.install.status.seeding_libraries")
                            .arg(items.size()));
     // 与安装器下载一致：遵守来源策略；锁定来源缺项时暂停，可重试、使用经校验的本地
     // 补件或仅为该文件临时换源。其他文件与之后的安装继续遵守锁定。
@@ -220,7 +219,7 @@ bool prepareNeoForgeOfflineInstall(const QString &installerPath, const QString &
         items, staging, setup.download, setup.source.preferred,
         [&setup](const DownloadProgress &progress) {
             if (setup.progress)
-                setup.progress(QStringLiteral("预置 NeoForge 安装器依赖库 %1/%2")
+                setup.progress(i18n::text("forge.neoforge.install.status.seeding_library_progress")
                                    .arg(progress.completed)
                                    .arg(progress.total));
         },
@@ -248,28 +247,23 @@ bool prepareNeoForgeOfflineInstall(const QString &installerPath, const QString &
             QStringList paused;
             for (const auto &file : downloads.files) {
                 if (file.paused)
-                    paused << QStringLiteral("%1（%2）").arg(file.label, file.relativePath);
+                    paused << i18n::text("forge.common.parenthesized").arg(file.label, file.relativePath);
             }
-            return fail(QStringLiteral("%1 个 NeoForge 安装器依赖库因锁定来源缺项暂停：%2。可重试、"
-                                       "为暂停文件选择经 SHA1 校验的本地补件，或仅为该文件临时改用"
-                                       "另一来源；其他文件与之后的安装仍遵守%3锁定")
+            return fail(i18n::text("forge.neoforge.install.error.libraries_paused")
                             .arg(downloads.paused)
-                            .arg(paused.join(QStringLiteral("，")))
+                            .arg(paused.join(i18n::text("forge.common.comma_separator")))
                             .arg(setup.source.name()));
         }
-        return fail(QStringLiteral("NeoForge 安装器声明的依赖库未能全部取得并校验：%1。已校验的文件"
-                                   "保留在暂存目录，重试只补缺失项")
-                        .arg(downloads.error.isEmpty() ? downloads.failures.join(QStringLiteral("；"))
+        return fail(i18n::text("forge.neoforge.install.error.libraries_incomplete")
+                        .arg(downloads.error.isEmpty() ? downloads.failures.join(i18n::text("forge.common.semicolon_separator"))
                                                        : downloads.error));
     }
     if (result) {
-        result->notes << QStringLiteral("NeoForge 安装器声明 %1 个依赖库，已由启动器按所选来源预置并"
-                                        "通过 SHA1 校验（%2）")
+        result->notes << i18n::text("forge.neoforge.install.note.libraries_seeded")
                              .arg(items.size())
                              .arg(downloads.sourceSummary());
         if (downloads.switched > 0)
-            result->notes << QStringLiteral("预置依赖库中有 %1 个文件自动换源（仅为选定文件，"
-                                            "其他文件仍遵守锁定）")
+            result->notes << i18n::text("forge.neoforge.install.note.libraries_switched")
                                  .arg(downloads.switched);
     }
     if (error) error->clear();
@@ -286,10 +280,9 @@ bool verifyNeoForgedSignature(const QString &installerPath, const QString &signa
     auto gpg = QStandardPaths::findExecutable(QStringLiteral("gpg"));
     if (gpg.isEmpty()) gpg = QStandardPaths::findExecutable(QStringLiteral("gpg2"));
     if (gpg.isEmpty())
-        return fail(QStringLiteral("系统没有 GnuPG（gpg），无法核对 NeoForged 官方签名；请改用可访问"
-                                   "官方 Maven 的网络或安装 GnuPG 后重试"));
+        return fail(i18n::text("forge.neoforge.install.error.gpg_missing"));
     QTemporaryDir home;
-    if (!home.isValid()) return fail(QStringLiteral("无法建立临时的 GnuPG 主目录"));
+    if (!home.isValid()) return fail(i18n::text("forge.neoforge.install.error.gpg_home_failed"));
     QFile::setPermissions(home.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner
                                            | QFileDevice::ExeOwner);
     const auto keyFile = home.filePath(QStringLiteral("neoforged-key.asc"));
@@ -301,17 +294,17 @@ bool verifyNeoForgedSignature(const QString &installerPath, const QString &signa
     QByteArray output;
     if (!runGpg(gpg, home.path(), QStringList{QStringLiteral("--import"), keyFile}, &output,
                 &writeError))
-        return fail(QStringLiteral("无法导入内置的 NeoForged 公钥：%1").arg(writeError));
+        return fail(i18n::text("forge.neoforge.install.error.gpg_key_import_failed").arg(writeError));
     if (!runGpg(gpg, home.path(),
                 QStringList{QStringLiteral("--status-fd"),
                             QStringLiteral("1"), QStringLiteral("--verify"), sigFile,
                             QFileInfo(installerPath).absoluteFilePath()},
                 &output, &writeError))
-        return fail(QStringLiteral("NeoForged 官方签名校验失败：%1").arg(writeError));
+        return fail(i18n::text("forge.neoforge.install.error.signature_verification_failed").arg(writeError));
     const auto status = QString::fromUtf8(output);
     if (!status.contains(QStringLiteral("VALIDSIG ") + neoforgedKeyFingerprint(),
                          Qt::CaseInsensitive))
-        return fail(QStringLiteral("NeoForged 官方签名不是由内置公钥签出的（需要 %1）")
+        return fail(i18n::text("forge.neoforge.install.error.signature_wrong_key")
                         .arg(neoforgedKeyFingerprint()));
     if (error) error->clear();
     return true;
@@ -326,17 +319,17 @@ bool verifyNeoForgeInstallerSignature(const QString &installerPath, const ForgeB
         return false;
     };
     if (build.kind != LoaderKind::NeoForge)
-        return fail(QStringLiteral("只有 NeoForge 安装器支持官方 PGP 签名校验"));
-    if (!setup.download) return fail(QStringLiteral("未配置下载实现，无法取得官方签名"));
+        return fail(i18n::text("forge.neoforge.install.error.pgp_not_supported"));
+    if (!setup.download) return fail(i18n::text("forge.neoforge.install.error.download_not_configured_for_signature"));
     const auto signatureUrl = neoforgeInstallerSignatureUrl(build.installerUrl);
     if (signatureUrl.isEmpty())
-        return fail(QStringLiteral("NeoForge 安装器地址无效，无法取得官方签名"));
+        return fail(i18n::text("forge.neoforge.install.error.invalid_installer_url_for_signature"));
     QByteArray armored;
     QStringList failures;
     QString usedSource;
     // 签名属于官方发布内容的镜像：按来源策略选择目标（锁定来源时只问锁定来源）。
     for (const auto &target : downloadTargets(signatureUrl, setup.source.preferred,
-                                              QStringLiteral("NeoForge 安装器签名"))) {
+                                              i18n::source("forge.neoforge.category.installer_signature"))) {
         if (!setup.source.allows(target.source)) continue;
         QByteArray body;
         QString failure;
@@ -350,18 +343,17 @@ bool verifyNeoForgeInstallerSignature(const QString &installerPath, const ForgeB
             usedSource = downloadSourceName(target.source);
             break;
         }
-        failures << QStringLiteral("%1：%2")
+        failures << i18n::text("forge.common.source_failure")
                         .arg(downloadSourceName(target.source),
-                             failure.isEmpty() ? QStringLiteral("内容不可用") : failure);
+                             failure.isEmpty() ? i18n::text("forge.common.content_unavailable") : failure);
     }
     if (armored.isEmpty()) {
-        return fail(QStringLiteral("无法获取 NeoForge 官方安装器签名（%1）；官方 SHA1 也不可用，"
-                                   "不能验证安装器来源%2")
-                        .arg(failures.join(QStringLiteral("；")),
-                             setup.source.locked()
-                                 ? QStringLiteral("（当前锁定") + setup.source.name()
-                                       + QStringLiteral("，未向其他来源请求）")
-                                 : QString()));
+        const auto lockedNote = setup.source.locked()
+            ? i18n::text("forge.neoforge.install.error.source_locked_note").arg(setup.source.name())
+            : QString();
+        return fail(i18n::text("forge.neoforge.install.error.signature_source_unavailable")
+                        .arg(failures.join(i18n::text("forge.common.semicolon_separator")),
+                             lockedNote));
     }
     const auto key = neoforgedPublicKeyArmored();
     QString verifyError;
@@ -370,16 +362,15 @@ bool verifyNeoForgeInstallerSignature(const QString &installerPath, const ForgeB
                                          &verifyError)
         : verifyNeoForgedSignature(installerPath, QString::fromUtf8(armored), key, &verifyError);
     if (!verified)
-        return fail(QStringLiteral("NeoForge 官方签名校验未通过：%1")
-                        .arg(verifyError.isEmpty() ? QStringLiteral("签名无效") : verifyError));
+        return fail(i18n::text("forge.neoforge.install.error.signature_check_failed")
+                        .arg(verifyError.isEmpty() ? i18n::text("forge.neoforge.install.error.signature_invalid") : verifyError));
     QFile jar(installerPath);
-    if (!jar.open(QIODevice::ReadOnly)) return fail(QStringLiteral("无法读取已下载的安装器"));
+    if (!jar.open(QIODevice::ReadOnly)) return fail(i18n::text("forge.neoforge.install.error.installer_unreadable"));
     const auto sha1 = QString::fromLatin1(
         QCryptographicHash::hash(jar.readAll(), QCryptographicHash::Sha1).toHex());
     if (result) {
         result->installerSha1 = sha1;
-        result->notes << QStringLiteral("官方 SHA1 不可用；已用 NeoForged 官方 PGP 签名核对安装器"
-                                        "（公钥 %1，签名来自%2；安装器 SHA1 %3）")
+        result->notes << i18n::text("forge.neoforge.install.note.signed_by_official_pgp")
                              .arg(neoforgedKeyFingerprint(), usedSource, sha1);
     }
     if (error) error->clear();

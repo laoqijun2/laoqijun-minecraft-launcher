@@ -1,5 +1,7 @@
 #include "lwjglcomponents.h"
 
+#include "i18n.h"
+
 #include "gameruntime.h"
 #include "legacy.h"
 #include "versionmeta.h"
@@ -200,8 +202,8 @@ QString roleDescription(const QString &role)
     const int bar = role.indexOf('|');
     const QString family = bar < 0 ? role : role.left(bar);
     const QString kind = bar < 0 ? QString() : role.mid(bar + 1);
-    return family + (kind == QStringLiteral("native") ? QStringLiteral("（原生库）")
-                                                     : QStringLiteral("（基础 JAR）"));
+    return family + (kind == QStringLiteral("native") ? i18n::text("compat.lwjgl.role.native")
+                                                     : i18n::text("compat.lwjgl.role.base"));
 }
 
 // ---- 版本描述扫描与缓存 ----------------------------------------------------
@@ -374,42 +376,42 @@ bool verifySelectedFiles(const QString &root, const QVector<SelectedLibrary> &li
     const QString librariesRoot = QDir(root).filePath(QStringLiteral("libraries"));
     for (const auto &library : libraries) {
         if (library.path.isEmpty() || !mcmeta::safeRelative(library.path)) {
-            if (error) *error = QStringLiteral("依赖 %1 的文件路径无效").arg(library.name);
+            if (error) *error = i18n::text("compat.lwjgl.error.invalid_library_path").arg(library.name);
             return false;
         }
         const QString path = QDir(librariesRoot).filePath(library.path);
         const QFileInfo info(path);
         if (!info.exists() || !info.isFile()) {
-            if (error) *error = QStringLiteral("本机缺少 libraries/%1").arg(library.path);
+            if (error) *error = i18n::text("compat.lwjgl.error.missing_library_file").arg(library.path);
             return false;
         }
         if (library.size >= 0 && info.size() != library.size) {
             if (error)
-                *error = QStringLiteral("libraries/%1 大小不符（期望 %2 字节，实际 %3 字节）")
+                *error = i18n::text("compat.lwjgl.error.library_size_mismatch")
                              .arg(library.path).arg(library.size).arg(info.size());
             return false;
         }
         const QString expected = library.sha1.trimmed().toLower();
         if (!expected.isEmpty()) {
             if (!validSha1(expected)) {
-                if (error) *error = QStringLiteral("libraries/%1 的摘要声明无效").arg(library.path);
+                if (error) *error = i18n::text("compat.lwjgl.error.invalid_checksum_declaration").arg(library.path);
                 return false;
             }
             bool ok = false;
             const QString actual = cachedSha1(path, info.size(),
                                               info.lastModified().toMSecsSinceEpoch(), &ok);
             if (!ok) {
-                if (error) *error = QStringLiteral("无法读取 libraries/%1").arg(library.path);
+                if (error) *error = i18n::text("compat.lwjgl.error.unreadable_library").arg(library.path);
                 return false;
             }
             if (actual != expected) {
-                if (error) *error = QStringLiteral("libraries/%1 的 SHA-1 摘要不符").arg(library.path);
+                if (error) *error = i18n::text("compat.lwjgl.error.checksum_mismatch").arg(library.path);
                 return false;
             }
         } else {
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly)) {
-                if (error) *error = QStringLiteral("无法读取 libraries/%1").arg(library.path);
+                if (error) *error = i18n::text("compat.lwjgl.error.unreadable_library").arg(library.path);
                 return false;
             }
         }
@@ -443,7 +445,7 @@ NativeLookup resolveNative(const QString &gameRoot, const QJsonObject &version,
     QString wanted;
     if (layered) {
         if (!mcmeta::safeRelative(inherits) || inherits.contains('/')) {
-            result.error = QStringLiteral("继承版本标识无效：%1").arg(inherits);
+            result.error = i18n::text("compat.lwjgl.error.invalid_inherits").arg(inherits);
             result.hardError = true;
             return result;
         }
@@ -455,7 +457,7 @@ NativeLookup resolveNative(const QString &gameRoot, const QJsonObject &version,
     }
     if (root.isEmpty()) {
         if (layered) {
-            result.error = QStringLiteral("无法确定游戏目录，不能解析继承版本 %1").arg(wanted);
+            result.error = i18n::text("compat.lwjgl.error.no_game_dir_for_inherits").arg(wanted);
             result.hardError = true;
         }
         return result;
@@ -494,8 +496,8 @@ NativeLookup resolveNative(const QString &gameRoot, const QJsonObject &version,
         mcmeta::LayeredVersion resolved;
         QString reason;
         if (!mcmeta::resolveVersion(direct, &resolved, &reason)) {
-            result.error = QStringLiteral("无法解析%1版本 %2：%3")
-                               .arg(layered ? QStringLiteral("继承的") : QStringLiteral("原"),
+            result.error = i18n::text("compat.lwjgl.error.resolve_version_failed")
+                               .arg(layered ? i18n::text("compat.lwjgl.word.inherited") : i18n::text("compat.lwjgl.word.original"),
                                     wanted, reason);
             result.hardError = layered;
             return result;
@@ -506,7 +508,7 @@ NativeLookup resolveNative(const QString &gameRoot, const QJsonObject &version,
         return result;
     }
     if (layered) {
-        result.error = QStringLiteral("找不到继承的原版版本 %1").arg(wanted);
+        result.error = i18n::text("compat.lwjgl.error.missing_inherited_version").arg(wanted);
         result.hardError = true;
     }
     return result;
@@ -593,8 +595,8 @@ bool validateCandidate(const CandidateGroup &group, const TargetContext &target,
     }
     if (!missingFamilies.isEmpty()) {
         missingFamilies.sort();
-        return fail(QStringLiteral("候选 LWJGL %1 缺少原版本的组件：%2")
-                        .arg(group.version, missingFamilies.join(QStringLiteral("、"))));
+        return fail(i18n::text("compat.lwjgl.error.candidate_missing_components")
+                        .arg(group.version, missingFamilies.join(i18n::text("compat.lwjgl.list.separator_ideographic_comma"))));
     }
     QJsonArray libraries;
     QVector<QJsonObject> chosen;
@@ -605,17 +607,17 @@ bool validateCandidate(const CandidateGroup &group, const TargetContext &target,
     }
     const auto selection = selectForHost(libraries);
     if (!selection.problems.isEmpty()) {
-        return fail(QStringLiteral("候选 LWJGL %1 的依赖描述无效：%2")
-                        .arg(group.version, selection.problems.join(QStringLiteral("；"))));
+        return fail(i18n::text("compat.lwjgl.error.candidate_invalid_libraries")
+                        .arg(group.version, selection.problems.join(i18n::text("compat.lwjgl.list.separator_semicolon"))));
     }
     if (!selection.missingFamilies.isEmpty()) {
         QStringList missing = selection.missingFamilies;
         missing.sort();
         const auto &environment = hostEnvironment();
-        return fail(QStringLiteral("候选 LWJGL %1 缺少当前平台（%2/%3）需要的原生库：%4")
+        return fail(i18n::text("compat.lwjgl.error.candidate_missing_natives")
                         .arg(group.version, environment.capabilities.platform,
                              environment.capabilities.hostArchitecture,
-                             missing.join(QStringLiteral("、"))));
+                             missing.join(i18n::text("compat.lwjgl.list.separator_ideographic_comma"))));
     }
     const auto candidateRoles = rolesOf(selection);
     QStringList missingRoles;
@@ -626,12 +628,12 @@ bool validateCandidate(const CandidateGroup &group, const TargetContext &target,
         missingRoles.sort();
         QStringList readable;
         for (const auto &role : missingRoles) readable.append(roleDescription(role));
-        return fail(QStringLiteral("候选 LWJGL %1 没有覆盖原组件在当前平台的文件：%2")
-                        .arg(group.version, readable.join(QStringLiteral("、"))));
+        return fail(i18n::text("compat.lwjgl.error.candidate_missing_roles")
+                        .arg(group.version, readable.join(i18n::text("compat.lwjgl.list.separator_ideographic_comma"))));
     }
     QString fileError;
     if (!verifySelectedFiles(gameRoot, selection.libraries, &fileError)) {
-        return fail(QStringLiteral("候选 LWJGL %1 的本地文件不可用：%2")
+        return fail(i18n::text("compat.lwjgl.error.candidate_files_unusable")
                         .arg(group.version, fileError));
     }
     if (subset) *subset = chosen;
@@ -660,7 +662,7 @@ bool findValidCandidate(const QVector<CandidateGroup> &groups, const QString &wa
         return a.key < b.key;
     });
     if (matches.isEmpty()) {
-        if (error) *error = QStringLiteral("本机没有安装提供 LWJGL %1 的游戏版本。").arg(wanted);
+        if (error) *error = i18n::text("compat.lwjgl.error.not_installed").arg(wanted);
         return false;
     }
     QString firstError;
@@ -719,7 +721,7 @@ bool applyLwjgl(QJsonObject *version, const QString &gameRoot, const QString &re
         if (error) *error = message;
         return false;
     };
-    if (!version) return fail(QStringLiteral("内部错误：没有可修改的版本描述。"));
+    if (!version) return fail(i18n::text("compat.lwjgl.error.no_version_description"));
     const ScanSnapshot scan = scanProfiles(gameRoot);
     const TargetContext target = buildTarget(*version, gameRoot, scan);
     if (!target.error.isEmpty()) return fail(target.error);
@@ -734,10 +736,10 @@ bool applyLwjgl(QJsonObject *version, const QString &gameRoot, const QString &re
         for (const auto &entry : target.native) replacement.append(entry.json);
     } else {
         if (target.referenceVersion.isEmpty() || target.originalFamilies.isEmpty())
-            return fail(QStringLiteral("该版本没有可替换的 LWJGL 组件。"));
+            return fail(i18n::text("compat.lwjgl.error.no_replaceable_components"));
         const QString reference = target.referenceVersion;
         if (generationOf(wanted).base.isEmpty() || !sameGeneration(wanted, reference))
-            return fail(QStringLiteral("LWJGL %1 与当前版本（%2）不同代或版本号无法识别，不能替换。")
+            return fail(i18n::text("compat.lwjgl.error.generation_mismatch")
                             .arg(wanted, reference));
         const auto groups = candidateGroups(scan, reference);
         bool installed = false;
@@ -748,10 +750,10 @@ bool applyLwjgl(QJsonObject *version, const QString &gameRoot, const QString &re
             }
         }
         if (!installed)
-            return fail(QStringLiteral("本机没有安装提供 LWJGL %1 的游戏版本。").arg(wanted));
+            return fail(i18n::text("compat.lwjgl.error.not_installed").arg(wanted));
         QString reason;
         if (!findValidCandidate(groups, wanted, target, gameRoot, &replacement, &reason))
-            return fail(reason.isEmpty() ? QStringLiteral("LWJGL %1 无法通过兼容性验证，不能替换。").arg(wanted)
+            return fail(reason.isEmpty() ? i18n::text("compat.lwjgl.error.verification_failed").arg(wanted)
                                          : reason);
     }
     // 原位替换：新子集放在原第一个 LWJGL 条目的位置；其余条目保持原对象与相对顺序。

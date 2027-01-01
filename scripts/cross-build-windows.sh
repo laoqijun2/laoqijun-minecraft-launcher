@@ -245,12 +245,32 @@ check_deps() {
 }
 
 # 读取 .pro 中某个变量（支持反斜杠续行与 +=）。
+# 手工扫描器只读字面赋值，不展开 include()；.pro 通过 include() 引入的 src/i18n.pri
+# 在此补读（展开 $$PWD），以免 i18n 源码/头与内置 zh_CN.lang 资源被静默漏掉。
+# 其他 .pri（packs/components）仍不展开：Windows Qt 包未备 libarchive，不能顺手引入。
 pro_var() {
-    awk -v var="$2" '
+    awk -v var="$2" -v pro_dir="$(dirname "$1")" '
         function emit(text,   n, i, parts) {
             n = split(text, parts, /[ \t]+/)
             for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
         }
+        function emit_i18n_pri(inc,   pri, line, pri_dir) {
+            if (inc ~ /^\$\$PWD\//) inc = substr(inc, 7)
+            pri = pro_dir "/" inc
+            pri_dir = inc
+            sub(/\/[^\/]*$/, "", pri_dir)
+            if (pri_dir == "") pri_dir = "."
+            while ((getline line < pri) > 0) {
+                sub(/^[ \t]+/, "", line)
+                if (line ~ ("^" var "[ \t]*[+*]?=")) {
+                    sub(("^" var "[ \t]*[+*]?=[ \t]*"), "", line)
+                    gsub(/\$\$PWD/, pri_dir, line)
+                    emit(line)
+                }
+            }
+            close(pri)
+        }
+        BEGIN { collecting = 0; i18n_inc = "" }
         collecting {
             line = $0
             sub(/^[ \t]+/, "", line)
@@ -259,12 +279,21 @@ pro_var() {
             if ($0 !~ /\\[ \t]*$/) { emit(text); collecting = 0 }
             next
         }
+        /^[ \t]*#/ { next }
+        /^[ \t]*include\(/ && /i18n\.pri/ {
+            inc = $0
+            sub(/^[ \t]*include\([ \t]*/, "", inc)
+            sub(/[ \t]*\).*$/, "", inc)
+            i18n_inc = inc
+            next
+        }
         $0 ~ ("^" var "[ \t]*[+]?=") {
             text = $0
             sub("^" var "[ \t]*[+]?=[ \t]*", "", text)
             if (text ~ /\\[ \t]*$/) { sub(/\\[ \t]*$/, "", text); collecting = 1; next }
             emit(text)
         }
+        END { if (i18n_inc != "") emit_i18n_pri(i18n_inc) }
     ' "$1"
 }
 
@@ -303,7 +332,9 @@ spawn() {
 }
 
 # 生成 moc/rcc；输出使用源文件绝对路径（-p/-f），不依赖生成目录的层级。
-# 用法：generate_code <pro 文件> <源码基准目录> <生成目录> <是否含 rcc>
+# rcc 与 qmake 一样读取 .pro 的 RESOURCES（含 i18n.pri 带入的 assets/i18n.qrc），
+# 不再硬编码只处理 assets/art.qrc。
+# 用法：generate_code <pro 文件> <源码基准目录> <生成目录> <是否处理 rcc>
 generate_code() {
     pro="$1"
     basedir="$2"
@@ -320,12 +351,17 @@ generate_code() {
             "$path" -o "$gen/moc_$base.cpp"
     done
     if [ "$with_rcc" = 1 ]; then
-        log "rcc assets/art.qrc"
-        "$HOST_QT_BIN/rcc" -name art "$ROOT/assets/art.qrc" -o "$gen/qrc_art.cpp"
+        for res in $(pro_var "$pro" RESOURCES); do
+            path="$basedir/$res"
+            [ -f "$path" ] || die "资源文件不存在：$path"
+            rname=$(basename "$path" .qrc)
+            log "rcc $res"
+            "$HOST_QT_BIN/rcc" -name "$rname" "$path" -o "$gen/qrc_$rname.cpp"
+        done
     fi
 }
 
-# 用法：compile_target <名称> <pro 文件> <源码基准目录> <是否含 rcc> <gui|cli>
+# 用法：compile_target <名称> <pro 文件> <源码基准目录> <是否处理 rcc> <gui|cli>
 compile_target() {
     name="$1"
     pro="$2"
@@ -455,7 +491,7 @@ build_zlib
 
 compile_target gui "$ROOT/launcher.pro" "$ROOT" 1 gui
 if [ "$SKIP_CLI" = 0 ]; then
-    compile_target cli "$ROOT/tools/cli.pro" "$ROOT/tools" 0 cli
+    compile_target cli "$ROOT/tools/cli.pro" "$ROOT/tools" 1 cli
 fi
 stage_dist
 summarize

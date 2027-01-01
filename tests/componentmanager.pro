@@ -6,6 +6,8 @@ unix: LIBS += -larchive -lz
 win32-msvc: LIBS += archive.lib zlib.lib
 win32-g++|win32-clang-g++: LIBS += -larchive -lz
 INCLUDEPATH += ../src
+# 语言资源与翻译注册由 src/i18n.pri 统一提供（应用、CLI 与独立 QtTest 共用）。
+include(../src/i18n.pri)
 SOURCES += tst_componentmanager.cpp \
            ../src/componentmanager.cpp ../src/componentmanagerinstall.cpp \
            ../src/componentjars.cpp ../src/lwjglcomponents.cpp \

@@ -7,6 +7,7 @@
 #include "gamedirectorycontroller.h"
 #include "instances.h"
 #include "downloadcontroller.h"
+#include "i18n.h"
 #include "installgroups.h"
 #include "onboarding.h"
 #include "optifinemeta.h"
@@ -34,6 +35,7 @@
 #include <QThread>
 #include <QGuiApplication>
 #include <QUrl>
+#include <QVariantList>
 #include <QWindow>
 
 #include <functional>
@@ -515,6 +517,11 @@ struct IsolatedHome {
     }
 };
 
+// 语言切换用例结束时恢复简中，避免影响后续用例；在隔离数据目录仍有效时执行。
+struct LanguageResetGuard {
+    ~LanguageResetGuard() { i18n::selectLanguage(QStringLiteral("zh_CN")); }
+};
+
 // 假设置控制器：只用于验证 Main.qml 的 settings.onboardingRequested 守卫与重开引导。
 class FakeSettings : public QObject {
     Q_OBJECT
@@ -936,6 +943,238 @@ private slots:
         QTRY_COMPARE(root->property("onboardingNeeded").toBool(), false);
         QTRY_COMPARE(root->property("currentNav").toString(), QString("home"));
         QTRY_VERIFY(find(root, "onboardingPage") == nullptr);
+    }
+
+    // 引导文案热切换：已保存的选择、设备码与登录中状态在切换语言后保留；本地 Java 检查、
+    // 登录/取消/成功提示与注册任务标签按当前语言重译；路径、账号名、验证码与外部原因直通。
+    void onboardingStatusRetranslatesAndKeepsState()
+    {
+        IsolatedHome home;
+        LanguageResetGuard languageGuard;
+        QTemporaryDir dir;
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QCOMPARE(i18n::language(), QStringLiteral("zh_CN"));
+
+        AppController app(dir.path() + "/quit.json");
+        app.setPersistConfirmOnClose(false);
+        OnboardingController onboarding;
+        QSignalSpy changedSpy(&onboarding, &OnboardingController::changed);
+
+        QSignalSpy statusSpy(&onboarding, &OnboardingController::statusTextChanged);
+
+        // 语言切换只通知状态文案，避免重新求取向导条件页。
+        QCOMPARE(onboarding.statusText(), QStringLiteral("正在检查本机 Java 运行时……"));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.statusText(), QStringLiteral("Checking native Java runtime..."));
+        QCOMPARE(statusSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 0);
+
+        // 引导选择与在途登录状态：切换语言不得重置。
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        onboarding.setJavaPath(QStringLiteral("/opt/example/jdk"));
+        onboarding.setAutoDetectJava(false);
+        onboarding.setAutoDownloadJava(false);
+        onboarding.setMinMemoryMb(768);
+        onboarding.setMaxMemoryMb(4096);
+        onboarding.setAppearance(QStringLiteral("dark"));
+        onboarding.setDownloadSourceMode(2);
+        onboarding.setProxyMode(3);
+        onboarding.setDeviceCode(QStringLiteral("ABCD-1234"),
+                                 QStringLiteral("https://www.microsoft.com/link"), 900);
+        onboarding.setSignInPending(true);
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.javaPath(), QStringLiteral("/opt/example/jdk"));
+        QCOMPARE(onboarding.autoDetectJava(), false);
+        QCOMPARE(onboarding.autoDownloadJava(), false);
+        QCOMPARE(onboarding.minMemoryMb(), 768);
+        QCOMPARE(onboarding.maxMemoryMb(), 4096);
+        QCOMPARE(onboarding.appearance(), QStringLiteral("dark"));
+        QCOMPARE(onboarding.downloadSourceMode(), 2);
+        QCOMPARE(onboarding.proxyMode(), 3);
+        QCOMPARE(onboarding.deviceCode(), QStringLiteral("ABCD-1234"));
+        QCOMPARE(onboarding.deviceVerificationUri(), QStringLiteral("https://www.microsoft.com/link"));
+        QCOMPARE(onboarding.deviceCodeExpiresIn(), 900);
+        QCOMPARE(onboarding.deviceCodeMode(), true);
+        QCOMPARE(onboarding.signInPending(), true);
+        onboarding.setSignInPending(false);
+        onboarding.clearDeviceCode();
+
+        // 本地 Java 检查：运行时说明（describeJavaRuntime）与 inspectJava 原因由 java 模块按
+        // 当前语言生成，切换后整句（含 %1）一起重译；路径原样保留。
+        const QString javaRoot = dir.path() + QStringLiteral("/fake-jdk");
+        writeFile(javaRoot + QStringLiteral("/bin/java"), "#!/bin/sh\n");
+        QFile::setPermissions(javaRoot + QStringLiteral("/bin/java"),
+                              QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        writeFile(javaRoot + QStringLiteral("/release"),
+                  QStringLiteral("JAVA_VERSION=\"17.0.2\"\nOS_ARCH=\"%1\"\n")
+                      .arg(mcmeta::nativeArchitecture())
+                      .toUtf8());
+        const QString arch = mcmeta::nativeArchitecture();
+        const QString missing = dir.path() + QStringLiteral("/missing-jdk");
+
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        onboarding.setJavaPath(javaRoot);
+        onboarding.detectJava();
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("已找到 Java 运行时：Java 17.0.2（%1，本机 Java）").arg(arch));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("Found Java runtime: Java 17.0.2 (%1, native Java)").arg(arch));
+
+        onboarding.setJavaPath(missing);
+        onboarding.detectJava();
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("The filled in Java is not recognized: Java executable not found: %1").arg(missing));
+        // 检查后路径出现，历史诊断在重译后仍保留检查当时的原因。
+        writeFile(missing + QStringLiteral("/bin/java"), "#!/bin/sh\n");
+        QVERIFY(QFile::setPermissions(missing + QStringLiteral("/bin/java"),
+                                      QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("已填写的 Java 无法识别：找不到 Java 可执行文件：%1").arg(missing));
+
+        QVERIFY(QFile::remove(missing + QStringLiteral("/bin/java")));
+        onboarding.chooseJavaPath(javaRoot);
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("已选择 Java 运行时：Java 17.0.2（%1，本机 Java）").arg(arch));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("Java runtime selected: Java 17.0.2 (%1, native Java)").arg(arch));
+
+        onboarding.chooseJavaPath(missing);
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("The Java runtime is not recognized: Java executable not found: %1").arg(missing));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("无法识别该 Java 运行时：找不到 Java 可执行文件：%1").arg(missing));
+
+        onboarding.chooseJavaPath(QString());
+        QCOMPARE(onboarding.statusText(), QStringLiteral("尚未指定 Java 运行时。"));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.statusText(), QStringLiteral("No Java runtime has been specified."));
+
+        // 设备码提示：模板按语言重译，URL/验证码/秒数原始值直通。
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        onboarding.setSignInPending(true);
+        onboarding.setDeviceCode(QStringLiteral("WXYZ-9876"),
+                                 QStringLiteral("https://www.microsoft.com/link"), 900);
+        onboarding.setStatusMessage(i18n::message(
+            "launch.main.onboarding.device_code_instruction",
+            QVariantList{QStringLiteral("https://www.microsoft.com/link"), QStringLiteral("WXYZ-9876"), 900}));
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("请在系统浏览器打开 https://www.microsoft.com/link 并输入代码 WXYZ-9876（900 秒内有效）。"));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("Please open https://www.microsoft.com/link in your system browser and enter code WXYZ-9876 (valid for 900 seconds)."));
+        QCOMPARE(onboarding.deviceCode(), QStringLiteral("WXYZ-9876"));
+
+        // QML 字符串 API：调用方交来的取消原因原样直通，不查表；切换语言不改写它。
+        onboarding.cancelSignIn(QStringLiteral("验证码已过期"));
+        QCOMPARE(onboarding.statusText(), QStringLiteral("验证码已过期"));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QCOMPARE(onboarding.statusText(), QStringLiteral("验证码已过期"));
+        onboarding.finishSignIn(i18n::message("launch.main.onboarding.cancelled"), false, true);
+        QCOMPARE(onboarding.statusText(), QStringLiteral("验证码已过期"));
+        QCOMPARE(onboarding.signInPending(), false);
+
+        onboarding.setSignInPending(true);
+        onboarding.expireDeviceCode();
+        const QString expiredZh = i18n::text("home.onboarding.login.deviceCode.expired");
+        QCOMPARE(onboarding.statusText(), expiredZh);
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        const QString expiredEn = i18n::text("home.onboarding.login.deviceCode.expired");
+        QVERIFY(expiredEn != expiredZh);
+        QCOMPARE(onboarding.statusText(), expiredEn);
+        onboarding.finishSignIn(i18n::message("launch.main.onboarding.cancelled"), false, true);
+        QCOMPARE(onboarding.statusText(), expiredEn);
+
+        // 默认取消与取消完成提示：稳定键，随语言重译。
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        onboarding.setSignInPending(true);
+        onboarding.cancelSignIn();
+        QCOMPARE(onboarding.statusText(), QStringLiteral("Canceling Microsoft login..."));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QCOMPARE(onboarding.statusText(), QStringLiteral("正在取消微软登录…"));
+        onboarding.finishSignIn(i18n::message("launch.main.onboarding.cancelled"), false, true);
+        QCOMPARE(onboarding.statusText(), QStringLiteral("已取消微软登录；本次没有切换身份。"));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.statusText(),
+                 QStringLiteral("Microsoft login has been canceled; there is no identity switch this time."));
+
+        // auth 核心的失败原因/阶段提示是外部诊断文本：原文直通，切换语言不变。
+        onboarding.setStatusMessage(i18n::Message::raw(QStringLiteral("AUTH-RAW-DIAG-XYZ")));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QCOMPARE(onboarding.statusText(), QStringLiteral("AUTH-RAW-DIAG-XYZ"));
+
+        // 登录成功提示：账号名与凭据保护级别原样直通，模板随语言重译；loggedIn 立即持久化。
+        onboarding.finishSignIn(i18n::message("launch.main.onboarding.signed_in_with_protection",
+                                              QVariantList{QStringLiteral("Alex"), QStringLiteral("local-encrypted")}),
+                                true, false);
+        QCOMPARE(onboarding.loggedIn(), true);
+        QVERIFY(loadOnboardingSettings().loggedIn);
+        QCOMPARE(onboarding.statusText(), QStringLiteral("已登录 Alex（凭据保护：local-encrypted）"));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QCOMPARE(onboarding.statusText(), QStringLiteral("Logged in Alex (credential protection: local-encrypted)"));
+        QCOMPARE(onboarding.loggedIn(), true);
+        QCOMPARE(loadOnboardingSettings().loggedIn, true);
+
+        // 注册任务标签用稳定键消息：任务在途期间切换语言，关闭确认的任务说明重译且任务不被注销。
+        const QString taskId = app.registerCancelableMessage(
+            QStringLiteral("auth"), i18n::message("launch.main.task.onboarding_sign_in"), [] {});
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QVERIFY2(app.busySummary().contains(QStringLiteral("首次运行引导")), qPrintable(app.busySummary()));
+        QVERIFY(app.hasActiveTasks());
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QVERIFY2(app.busySummary().contains(QStringLiteral("First run boot")), qPrintable(app.busySummary()));
+        QVERIFY(app.hasActiveTasks());
+        app.removeCancelable(taskId);
+        QVERIFY(!app.hasActiveTasks());
+    }
+
+    // QML 向导状态标签：切换语言只重译文案，不卸载/重置向导步骤与选择。
+    void onboardingWizardStatusRetranslatesInQml()
+    {
+        IsolatedHome home;
+        LanguageResetGuard languageGuard;
+        QTemporaryDir dir;
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        AppController app(dir.path() + "/quit.json");
+        app.setPersistConfirmOnClose(false);
+        OnboardingController onboarding;
+        onboarding.setAppearance(QStringLiteral("dark"));
+        onboarding.setDownloadSourceMode(2);
+        onboarding.setProxyMode(1);
+        QQmlApplicationEngine engine;
+        QObject::connect(I18n::instance(), &I18n::languageChanged, &engine, &QQmlEngine::retranslate);
+        QObject *root = loadShell(engine, &app, nullptr, &onboarding, true);
+        QVERIFY2(root, "Main.qml failed to load");
+        QTRY_VERIFY(find(root, "onboardingPage") != nullptr);
+        QTRY_VERIFY(find(root, "wizardStatusLabel") != nullptr);
+        // 等初始 Java 检查结束，再验证状态标签随专用通知重译。
+        QTest::qWait(50);
+        onboarding.setStatusMessage(i18n::message("launch.onboarding.java.checking"));
+        QTRY_COMPARE(objText(find(root, "wizardStatusLabel")),
+                     QStringLiteral("正在检查本机 Java 运行时……"));
+        QObject *wizard = find(root, "onboardingPage");
+        QVERIFY(wizard);
+        QVERIFY(i18n::selectLanguage(QStringLiteral("en_US")));
+        QTRY_COMPARE(objText(find(root, "wizardStatusLabel")),
+                     QStringLiteral("Checking native Java runtime..."));
+        QVERIFY(find(root, "onboardingPage") == wizard);
+        QCOMPARE(wizard->property("stepIndex").toInt(), 0);
+        QVERIFY(wizard->setProperty("stepIndex", wizard->property("stepCount").toInt() - 1));
+        QTRY_VERIFY(find(root, "summaryLabel") != nullptr);
+        onboarding.setAppearance(QStringLiteral("light"));
+        QTRY_VERIFY(objText(find(root, "summaryLabel")).contains(
+            i18n::text("home.onboarding.finish.appearance.light")));
+        QVERIFY(i18n::selectLanguage(QStringLiteral("zh_CN")));
+        QTRY_VERIFY(objText(find(root, "summaryLabel")).contains(
+            i18n::text("home.onboarding.finish.appearance.light")));
+        QCOMPARE(onboarding.appearance(), QStringLiteral("light"));
+        QCOMPARE(onboarding.downloadSourceMode(), 2);
+        QCOMPARE(onboarding.proxyMode(), 1);
+        QCOMPARE(root->property("onboardingNeeded").toBool(), true);
+        QVERIFY(!objVisible(find(root, "sidebar")));
     }
 
     // ---------------------------------------------------------------- 下载页：分区/折叠/搜索/详情/清单

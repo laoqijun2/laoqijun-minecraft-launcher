@@ -10,6 +10,8 @@
 #include <QVector>
 #include <functional>
 
+namespace i18n { class Message; }
+
 // Mojang 发布的 Java 运行时清单（all.json）。与游戏文件分开获取，运行环境与游戏版本
 // 相互独立：游戏声明主版本与组件，这里只负责选出符合本机平台的运行时。
 QString javaRuntimesUrl();
@@ -61,7 +63,8 @@ struct JavaRuntime {
 };
 
 // 读取一个 Java 可执行文件或运行时目录（release 文件里的 JAVA_VERSION 与 OS_ARCH）。
-JavaRuntime inspectJava(const QString &path, QString *error = nullptr);
+JavaRuntime inspectJava(const QString &path, QString *error = nullptr,
+                        i18n::Message *errorMessage = nullptr);
 
 // 从可执行文件的平台元数据识别处理器架构：ELF（Linux）、PE（Windows）、Mach-O
 // （macOS）。release 文件没有 OS_ARCH 时使用（Mojang 的官方 Java 17 Linux 运行时

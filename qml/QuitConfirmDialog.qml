@@ -11,7 +11,7 @@ QQC2.Dialog {
     property var controller: null
 
     objectName: "quitConfirmDialog"
-    title: "退出启动器"
+    title: qsTrId("home.quit.title")
     modal: true
     anchors.centerIn: QQC2.Overlay.overlay
     closePolicy: QQC2.Popup.CloseOnEscape
@@ -36,7 +36,7 @@ QQC2.Dialog {
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.textColor
             // 说明文案由 AppController 提供：空闲/在途任务/游戏运行中分别说明。
-            text: root.controller ? root.controller.quitDescription : "确定要退出启动器吗？"
+            text: root.controller ? root.controller.quitDescription : qsTrId("home.quit.fallback")
         }
     }
 
@@ -48,7 +48,7 @@ QQC2.Dialog {
         QQC2.Button {
             id: cancelButton
             objectName: "quitCancelButton"
-            text: "取消"
+            text: qsTrId("home.common.cancel")
             focus: true
             onClicked: {
                 if (root.controller)
@@ -59,7 +59,7 @@ QQC2.Dialog {
         QQC2.Button {
             id: confirmButton
             objectName: "quitConfirmButton"
-            text: "退出启动器"
+            text: qsTrId("home.quit.confirm")
             // destructive 语义：使用主题的负向色（不写死颜色值），退出按钮与普通按钮明显区分。
             background: Rectangle {
                 implicitWidth: Kirigami.Units.gridUnit * 9

@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file>Main.qml</file>
+        <file>Format.js</file>
         <file>GameDirectoryBar.qml</file>
         <file>GameDirectoryDialog.qml</file>
         <file>FolderPicker.qml</file>

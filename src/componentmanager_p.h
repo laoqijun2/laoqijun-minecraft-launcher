@@ -2,6 +2,7 @@
 
 // 内部实现头：ComponentManager 的共享状态与辅助函数（不对外安装）。
 #include "componentmanager.h"
+#include "i18n.h"
 
 #include "componentjars.h"
 #include "downloadcontroller.h"
@@ -16,6 +17,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -24,6 +26,7 @@
 
 #include <functional>
 #include <memory>
+#include <type_traits>
 
 namespace componentmanager_detail {
 
@@ -57,11 +60,6 @@ QString patchKey(int index);
 QString optiFineModFileName(const QString &minecraft, const QString &build);
 bool safeFileName(const QString &name);
 
-inline QString bootstrapCoreMessage()
-{
-    return QStringLiteral("当前加载器使用 BootstrapLauncher 启动，客户端 JAR 不在 classpath，替换 JAR 与补丁无法生效；请先禁用或移除补丁与替换 JAR，再切换到该加载器。");
-}
-
 // 扫描 <gameRoot>/versions 下可解析的版本 profile。
 QList<Profile> scanProfiles(const QString &gameRoot);
 // 读取单个目录；不是可用版本目录时返回 false。
@@ -77,10 +75,76 @@ const Profile *findProfileByDirectory(const QList<Profile> &profiles, const QStr
 QString baseDirectoryFor(const components::Plan &plan, const QList<Profile> &profiles,
                          const QString &gameRoot);
 
+// 状态文案：保存稳定键 + 原始参数（i18n::Message），或按稳定状态数据动态重算的函数；
+// 读取时按当前界面语言渲染。嵌套文案不把已翻译字符串当作稳定数据，也不从译文反查键。
+struct StateText {
+    i18n::Message message;
+    std::function<QString()> dynamic;
+
+    StateText() = default;
+    StateText(const i18n::Message &value) : message(value) {}
+
+    static StateText raw(const QString &text) { return StateText(i18n::Message::raw(text)); }
+    static StateText dynamicText(std::function<QString()> renderer)
+    {
+        StateText value;
+        value.dynamic = std::move(renderer);
+        return value;
+    }
+
+    bool isEmpty() const { return !dynamic && message.isEmpty(); }
+    QString render() const { return dynamic ? dynamic() : message.render(); }
+};
+
+inline StateText bootstrapCoreMessage()
+{
+    return StateText(i18n::message("components.bootstrap.core_message"));
+}
+
+// 稳定键文案构造器：componentText("key").arg(a).arg(b) -> i18n::message("key", {a, b})。
+// 参数保存原始值；若目标需要 QString（如 info() 行展示），立即按当前语言渲染。
+struct TextBuilder {
+    QString key;
+    QVariantList args;
+
+    TextBuilder &arg(const QVariant &value) { args.append(value); return *this; }
+    template <typename T, std::enable_if_t<!std::is_same_v<std::decay_t<T>, QVariant>, int> = 0>
+    TextBuilder &arg(const T &value) { args.append(QVariant::fromValue(value)); return *this; }
+    template <std::size_t N>
+    TextBuilder &arg(const char (&value)[N]) { args.append(QString::fromUtf8(value)); return *this; }
+    TextBuilder &arg(const char *value) { args.append(QString::fromUtf8(value ? value : "")); return *this; }
+    // 嵌套动态文案（如冲突原因/候选标题）：参数按当前语言取一次；需要随语言切换重算的
+    // 外层模板请用 StateText::dynamicText 重新构造，而不是依赖这里的一次性渲染。
+    TextBuilder &arg(const StateText &value) { args.append(value.render()); return *this; }
+    TextBuilder &arg(const TextBuilder &value) { args.append(value.render()); return *this; }
+
+    // QString::arg 支持一次传多个参数；这里同样按顺序追加。每个参数各自转换/追加，避免
+    // 多参数调用落到单参数模板上。
+    template <typename First, typename Second, typename... Rest>
+    TextBuilder &arg(const First &first, const Second &second, const Rest &...rest)
+    {
+        arg(first);
+        arg(second);
+        return arg(rest...);
+    }
+    TextBuilder &arg() { return *this; }
+
+    QString render() const { return i18n::message(key, args).render(); }
+    operator StateText() const { return StateText(i18n::message(key, args)); }
+    operator QString() const { return render(); }
+};
+
+inline TextBuilder componentText(const char *key)
+{
+    return TextBuilder{QString::fromUtf8(key), {}};
+}
+
 // 兼容候选（供“换成兼容版本”）：只调整安装选择，不直接写实例。
+// title/description 按稳定状态数据在读取时重算，语言热切换后候选列表同样重译。
 struct Alternative {
-    QString title;
-    QString description;
+    StateText title;
+    StateText description;
+    QString identity;
     Selection selection;
     bool keepCurrent = false;
 };
@@ -91,7 +155,7 @@ bool effectiveBootstrap(const components::Plan &plan, const QList<Profile> &prof
 // 当前选择与已启用组件/补丁的冲突。返回 true 表示存在冲突；reason 为给玩家看的原因；
 // candidates 为有发布方依据的兼容候选（可能为空：无候选时保留现状）。
 bool selectionConflicts(const components::Plan &plan, const Selection &pending,
-                        const OptiFineCatalog *catalog, QString *reason);
+                        const OptiFineCatalog *catalog, StateText *reason);
 QList<Alternative> candidatesFor(const components::Plan &plan, const Selection &pending,
                                  const OptiFineCatalog *catalog, bool includeKeepCurrent);
 
@@ -101,6 +165,7 @@ struct ComponentManager::Private {
     using Profile = componentmanager_detail::Profile;
     using Selection = componentmanager_detail::Selection;
     using Alternative = componentmanager_detail::Alternative;
+    using StateText = componentmanager_detail::StateText;
 
     ComponentManager *q = nullptr;
     InstanceStore ownStore;
@@ -112,13 +177,18 @@ struct ComponentManager::Private {
 
     bool busy = false;
     QString activeId;
-    QString error;
+    StateText error;
     QString errorOwnerId;
-    QString status;
+    StateText status;
     QString statusOwnerId;
-    QVariantList alternatives;
     QString alternativesOwnerId;
     QList<Alternative> alternativeOps;
+    // 已渲染消息保留区：QML 按 token 保存所属操作的快照，语言切换后仍按当前语言重译。
+    QMap<qint64, StateText> retainedMessages;
+    qint64 nextMessageToken = 1;
+    qint64 errorToken = 0;
+    qint64 statusToken = 0;
+    qint64 conflictToken = 0;
     // 最近一次操作所属实例（error/status 归属）与最近使用共享 versionInstaller 的预选实例。
     QString currentActorId;
     QString preselectOwnerId;
@@ -127,7 +197,7 @@ struct ComponentManager::Private {
     // 最近一次因冲突被拒绝的选择（例如启用的 OptiFine 与加载器冲突），供 offerAlternatives
     // 在安装面板尚未改动选择时仍能按同一冲突重算候选。
     Selection conflictPending;
-    QString conflictReason;
+    StateText conflictReason;
     bool hasConflictPending = false;
 
     struct Session {
@@ -156,31 +226,34 @@ struct ComponentManager::Private {
     void setActiveId(const QString &value);
     void noteActor(const QString &id);
     // 只有发起实例能清除自己的错误；其他实例清空错误时保留原归属。
-    void setError(const QString &value);
-    void setStatus(const QString &value);
+    void setError(const StateText &value);
+    void setStatus(const StateText &value);
     void setAlternatives(const QList<Alternative> &ops);
     void clearAlternatives();
-    void applyConflictState(const QString &id, const Selection &pending, const QString &reason,
+    void applyConflictState(const QString &id, const Selection &pending, const StateText &reason,
                             const QList<Alternative> &candidates, bool pendingForOffer);
     bool isConflictOwner(const QString &id) const;
-    void setConflictFor(const QString &id, const Selection &pending, const QString &reason,
+    void setConflictFor(const QString &id, const Selection &pending, const StateText &reason,
                         const QList<Alternative> &candidates);
     // 安装会话内冲突：候选属于本会话实例，但 offerAlternatives 仍按安装器当前选择重算。
-    void setSessionConflictFor(const QString &id, const Selection &pending, const QString &reason,
+    void setSessionConflictFor(const QString &id, const Selection &pending, const StateText &reason,
                                const QList<Alternative> &candidates);
-    bool reportConflict(const QString &id, const Selection &pending, const QString &reason,
+    bool reportConflict(const QString &id, const Selection &pending, const StateText &reason,
                         const QList<Alternative> &candidates);
+    qint64 retainMessage(const StateText &value);
+    QVariantMap snapshot(const StateText &value, qint64 token) const;
+    static bool sameAlternatives(const QList<Alternative> &a, const QList<Alternative> &b);
     void clearConflictFor(const QString &id);
     // 新会话按实例组件预选前清理共享安装器遗留的 OptiFine 构建与本地包路径。
     void prepareOptiFineForSession(const components::Plan &plan, bool foreignOwner);
 
     // 绑定的实例（重新读取索引）。失败时填充 error。
     bool loadInstance(const QString &id, GameInstance *instance, components::Plan *plan,
-                      QString *error) const;
+                      StateText *error) const;
     bool guardAllows(const QString &id);
-    bool fail(const QString &message);
-    bool succeed(const QString &message);
-    bool applyPlan(const QString &id, const components::Plan &next, const QString &successStatus,
+    bool fail(const StateText &message);
+    bool succeed(const StateText &message);
+    bool applyPlan(const QString &id, const components::Plan &next, const StateText &successStatus,
                    bool *written = nullptr);
 
     // 组件操作（componentmanager.cpp）。

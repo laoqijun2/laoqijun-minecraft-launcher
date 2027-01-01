@@ -8,6 +8,7 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 Item {
     id: root
@@ -86,8 +87,79 @@ Item {
     // 面板创建时控制器正忙（可能是另一窗口的任务），等空闲后再清理旧状态。
     property bool pendingReset: false
     property bool cancelRequested: false
-    property string localError: ""
-    property string localMessage: ""
+    // 当前界面语言：让读取控制器文案的绑定在热切换后重算（不依赖业务信号）。
+    readonly property string i18nLanguage: (typeof i18n !== "undefined" && i18n !== null) ? String(i18n.language || "") : ""
+    // 本面板的状态/错误保存“文案工厂 + 原始动态文本 + 所属操作的消息快照”，展示为只读绑定；
+    // 切换界面语言后随重译自动刷新：稳定键消息按当前语言重渲染，原始外部文本原样直通。
+    property var localErrorSpec: null
+    property string localErrorRaw: ""
+    property var localErrorSnapshot: null
+    readonly property string localError: {
+        var lang = root.i18nLanguage
+        if (root.localErrorSnapshot) return root.renderMessageSnapshot(root.localErrorSnapshot)
+        return root.localErrorRaw.length > 0 ? root.localErrorRaw : (root.localErrorSpec ? root.localErrorSpec() : "")
+    }
+    property var localMessageSpec: null
+    property string localMessageRaw: ""
+    property var localMessageSnapshot: null
+    readonly property string localMessage: {
+        var lang = root.i18nLanguage
+        if (root.localMessageSnapshot) return root.renderMessageSnapshot(root.localMessageSnapshot)
+        return root.localMessageRaw.length > 0 ? root.localMessageRaw : (root.localMessageSpec ? root.localMessageSpec() : "")
+    }
+
+    function setLocalError(spec, raw, snapshot) {
+        root.localErrorSpec = spec || null
+        root.localErrorRaw = raw || ""
+        root.localErrorSnapshot = snapshot || null
+    }
+    function setLocalMessage(spec, raw, snapshot) {
+        root.localMessageSpec = spec || null
+        root.localMessageRaw = raw || ""
+        root.localMessageSnapshot = snapshot || null
+    }
+    // 控制器状态快照：保留所属操作的稳定消息（token 或 稳定键+参数），读取时才按当前语言渲染。
+    function renderMessageSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== "object") return ""
+        if (snapshot.token !== undefined && snapshot.token !== null && root.hasController
+                && typeof root.controller.messageText === "function") {
+            var tokenText = root.controller.messageText(snapshot.token)
+            if (tokenText !== undefined && tokenText !== null && String(tokenText).length > 0)
+                return String(tokenText)
+        }
+        var key = snapshot.key !== undefined && snapshot.key !== null ? String(snapshot.key) : ""
+        if (key.length > 0) {
+            if (typeof i18n !== "undefined" && i18n !== null && typeof i18n.text === "function")
+                return String(i18n.text(key, snapshot.args || []))
+            return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : key)
+        }
+        if (snapshot.raw !== undefined && snapshot.raw !== null)
+            return String(snapshot.raw)
+        return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : "")
+    }
+    function controllerMessageSnapshot(kind) {
+        if (!root.hasController) return null
+        var value = kind === "error" ? root.controller.errorMessage : root.controller.statusMessage
+        if (!value || typeof value !== "object") return null
+        if (value.token !== undefined && value.token !== null) return value
+        if (value.key !== undefined && value.key !== null && String(value.key).length > 0) return value
+        if (value.raw !== undefined && value.raw !== null) return value
+        return null
+    }
+    function snapshotControllerError() {
+        var snap = root.controllerMessageSnapshot("error")
+        if (snap) { root.setLocalError(null, "", snap); return true }
+        var err = String(root.controller.error || "")
+        if (err.length > 0) { root.setLocalError(null, err); return true }
+        return false
+    }
+    function snapshotControllerMessage() {
+        var snap = root.controllerMessageSnapshot("status")
+        if (snap) { root.setLocalMessage(null, "", snap); return true }
+        var status = String(root.controller.status || "")
+        if (status.length > 0) { root.setLocalMessage(null, status); return true }
+        return false
+    }
     property bool localSuccess: false
     property bool suggestionSent: false
     property string lastSuggestedName: ""
@@ -97,7 +169,7 @@ Item {
 
     function loaderLabel(key) {
         var name = String(key || "").trim().toLowerCase()
-        if (name === "" || name === "none") return "原版"
+        if (name === "" || name === "none") return qsTrId("pack.common.vanilla")
         if (name === "fabric") return "Fabric"
         if (name === "quilt") return "Quilt"
         if (name === "forge") return "Forge"
@@ -108,7 +180,8 @@ Item {
     }
 
     function previewDisplayName() {
-        return String(root.previewReady ? (root.previewData.name || "") : "").trim() || "未命名整合包"
+        var name = root.previewReady ? String(root.previewData.name || "") : ""
+        return name.trim().length > 0 ? name : qsTrId("pack.import.preview.unnamed")
     }
 
     function previewMetaText() {
@@ -116,18 +189,18 @@ Item {
             return ""
         var p = root.previewData
         var parts = []
-        parts.push("游戏版本 " + String(p.minecraft || "?"))
+        parts.push(qsTrId("pack.common.gameVersion").arg(String(p.minecraft || "?")))
         var loader = String(p.loader || "none")
         if (loader === "none" || loader.length === 0) {
-            parts.push("加载器 原版")
+            parts.push(qsTrId("pack.common.loaderVanilla"))
         } else {
             var version = String(p.loaderVersion || "").trim()
-            parts.push("加载器 " + root.loaderLabel(loader) + (version.length > 0 ? " " + version : ""))
+            parts.push(qsTrId("pack.common.loader").arg(root.loaderLabel(loader) + (version.length > 0 ? " " + version : "")))
         }
         var format = String(p.format || "").trim()
         if (format.length > 0)
-            parts.push("格式 " + format)
-        parts.push("共 " + root.totalCount + " 项")
+            parts.push(qsTrId("pack.import.meta.format").arg(format))
+        parts.push(qsTrId("pack.import.meta.itemCount").arg(root.totalCount))
         return parts.join(" · ")
     }
 
@@ -137,7 +210,7 @@ Item {
         var list = root.previewData.warnings || []
         if (!list || list.length === 0)
             return ""
-        return "注意：" + list.join("；")
+        return qsTrId("pack.import.preview.warnings").arg(list.join(qsTrId("pack.common.listSeparator")))
     }
 
     // ---- 以旧接口（字段可能缺省）安全读取条目 ----
@@ -175,38 +248,39 @@ Item {
 
     function entryComponentLabel(entry) {
         var kind = root.entryComponentKind(entry)
-        if (kind === "patch") return "核心补丁"
-        if (kind === "replacement") return "客户端替换 JAR"
-        if (kind === "optifine") return "OptiFine 安装包"
-        return "版本组件"
+        if (kind === "patch") return qsTrId("pack.import.component.patch")
+        if (kind === "replacement") return qsTrId("pack.import.component.replacement")
+        if (kind === "optifine") return qsTrId("pack.import.component.optifine")
+        return qsTrId("pack.import.component.generic")
     }
 
     function entryTitle(entry) {
         if (!entry)
             return ""
-        var title = String(entry.title || "").trim()
-        if (title.length > 0)
+        // 标题与路径是原始数据：只用 trim 判断是否为空，展示时保留原值（含首尾空格）。
+        var title = String(entry.title || "")
+        if (title.trim().length > 0)
             return title
-        var path = String(entry.path || "").trim()
-        if (path.length > 0)
+        var path = String(entry.path || "")
+        if (path.trim().length > 0)
             return path
-        var platform = String(entry.platform || "").trim()
-        return platform.length > 0 ? platform : "未命名内容"
+        var platform = String(entry.platform || "")
+        return platform.trim().length > 0 ? platform : qsTrId("pack.common.unnamedContent")
     }
 
     function entryStateLabel(entry) {
         if (root.entryNeedsRepair(entry))
-            return "缺件"
+            return qsTrId("pack.import.state.missing")
         if (String(entry && entry.replacement || "").trim().length > 0)
-            return "已补齐"
+            return qsTrId("pack.import.state.repaired")
         var kind = root.entryComponentKind(entry)
         if (kind === "patch" && entry && entry.local === true)
-            return "随包补丁"
+            return qsTrId("pack.import.state.bundledPatch")
         if (root.entryIsComponent(entry))
-            return "待补齐"
+            return qsTrId("pack.import.state.needsRepair")
         if (entry && entry.local === true)
-            return "包内文件"
-        return "远程下载"
+            return qsTrId("pack.import.state.localFile")
+        return qsTrId("pack.import.state.remote")
     }
 
     function entryStateColor(entry) {
@@ -220,58 +294,59 @@ Item {
     function entryDetail(entry) {
         if (!entry)
             return ""
-        var replacement = String(entry.replacement || "").trim()
+        var replacementRaw = String(entry.replacement || "")
+        var replacement = replacementRaw.trim()
         var kind = root.entryComponentKind(entry)
         if (root.entryNeedsRepair(entry)) {
             var message = String(entry.error || "").trim()
             if (entry.local === true) {
                 // 包内原有内容缺失：不能手选替换，只能重新检查来源或跳过。
                 if (message.length === 0)
-                    message = "包内缺少此文件。"
-                return message + " 请重新检查整合包来源，或取消勾选跳过这一项。"
+                    message = qsTrId("pack.import.error.localMissing")
+                return qsTrId("pack.import.error.localMissingAdvice").arg(message)
             }
             if (root.entryIsComponent(entry)) {
                 // 版本组件缺件：必须手选匹配的本地文件补齐，不能跳过。
                 if (message.length === 0)
-                    message = "缺少" + root.entryComponentLabel(entry) + "所需的本地文件。"
+                    message = qsTrId("pack.import.error.componentMissing").arg(root.entryComponentLabel(entry))
                 if (replacement.length > 0)
-                    return message + "（当前选择：" + replacement + "）未通过校验时可点「更换文件…」重新选择，再点「开始导入」重试。"
-                return message + " 请点「补齐文件…」选择匹配的本地文件，再点「开始导入」重试。"
+                    return message + qsTrId("pack.import.error.replacementInvalid").arg(replacementRaw)
+                return qsTrId("pack.import.error.componentRepair").arg(message)
             }
             // 远程条目缺件（含缺少 CurseForge API Key、作者禁止自动分发等）：可手选本地文件补齐。
             if (message.length === 0)
-                message = "远程文件未能取得。"
+                message = qsTrId("pack.import.error.remoteUnavailable")
             if (replacement.length > 0)
-                return message + "（当前选择：" + replacement + "）未通过校验时可点「更换文件…」重新选择，再点「开始导入」重试。"
-            return message + " 请点「补齐文件…」选择对应的本地文件，再点「开始导入」重试；不需要的项可取消勾选跳过。"
+                return message + qsTrId("pack.import.error.replacementInvalid").arg(replacementRaw)
+            return qsTrId("pack.import.error.remoteRepair").arg(message)
         }
         if (entry.local === true) {
             if (replacement.length > 0)
-                return "使用本地文件补齐：" + replacement
+                return qsTrId("pack.import.detail.localReplacement").arg(replacementRaw)
             if (kind === "patch")
-                return "随包核心补丁：导入时校验哈希并写入实例组件缓存，不会当作普通游戏文件复制；取消勾选表示不启用此补丁。"
-            return "随整合包提供，无需联网。"
+                return qsTrId("pack.import.detail.bundledPatch")
+            return qsTrId("pack.import.detail.bundled")
         }
         if (root.entryIsComponent(entry)) {
             if (replacement.length > 0)
-                return "使用本地文件补齐：" + replacement
+                return qsTrId("pack.import.detail.localReplacement").arg(replacementRaw)
             if (kind === "patch")
-                return "整合包未随包提供此核心补丁，需要选择文件名与 SHA-256 一致的本地补丁 JAR；导入时会再次校验，不会当作普通模组复制。"
+                return qsTrId("pack.import.detail.missingPatch")
             if (kind === "replacement")
-                return "整合包未随包提供客户端替换 JAR，需要选择 SHA-256 一致的本地文件；它只在本实例合成客户端时作为覆盖基底。"
+                return qsTrId("pack.import.detail.missingReplacement")
             if (kind === "optifine")
-                return "整合包未随包提供 OptiFine 安装包；请选择与清单游戏版本、构建匹配的官方安装包，导入时按原安装流程核对并安装。"
+                return qsTrId("pack.import.detail.missingOptifine")
         }
         var platform = String(entry.platform || "").trim()
         var project = String(entry.projectId || "").trim()
         var version = String(entry.versionId || "").trim()
         var parts = []
-        parts.push(platform.length > 0 ? "平台 " + platform : "远程下载")
+        parts.push(platform.length > 0 ? qsTrId("pack.import.detail.platform").arg(platform) : qsTrId("pack.import.state.remote"))
         if (project.length > 0)
-            parts.push("项目 " + project)
+            parts.push(qsTrId("pack.import.detail.project").arg(project))
         if (version.length > 0)
-            parts.push("版本 " + version)
-        return parts.join(" · ") + "；导入时联网获取。"
+            parts.push(qsTrId("pack.common.versionWithValue").arg(version))
+        return qsTrId("pack.import.detail.remoteMeta").arg(parts.join(" · "))
     }
 
     function formatSize(bytes) {
@@ -289,16 +364,16 @@ Item {
 
     function selectionHint() {
         if (!root.hasController)
-            return "整合包控制器不可用，暂时无法导入。"
+            return qsTrId("pack.import.error.controllerUnavailable")
         if (!root.previewReady)
             return ""
         if (root.pendingRepairCount > 0)
-            return "有 " + root.pendingRepairCount + " 个已勾选的缺件尚未补齐（含版本组件）：请点「补齐文件…」选择匹配的本地文件后再开始导入；版本组件必须补齐，普通远程项不需要的可取消勾选跳过。"
+            return qsTrId("pack.import.hint.pendingRepair").arg(root.pendingRepairCount)
         if (root.localMissingCount > 0)
-            return "有 " + root.localMissingCount + " 个已勾选的包内文件缺少：请重新检查整合包来源，或取消勾选跳过这些项。"
+            return qsTrId("pack.import.hint.localMissing").arg(root.localMissingCount)
         if (root.selectedCount === 0)
-            return "未勾选任何内容：只创建游戏版本与加载器，不复制文件。"
-        return "勾选要导入的内容；远程缺件可点「补齐文件…」手动选择本地文件；版本组件（核心补丁/核心替换/OptiFine）缺件必须补齐；包内缺件请重新检查来源。"
+            return qsTrId("pack.import.hint.noneSelected")
+        return qsTrId("pack.import.hint.default")
     }
 
     function selectionHintColor() {
@@ -310,6 +385,7 @@ Item {
     // 只展示本面板自己的状态：控制器状态仅在本次任务进行中读取，结束后已快照到 localMessage / localError；
     // 其他窗口任务的状态与错误不会出现在这里。
     function statusLine() {
+        var lang = root.i18nLanguage
         if (root.localError.length > 0)
             return root.localError
         if (root.localMessage.length > 0)
@@ -360,8 +436,8 @@ Item {
     }
 
     function clearFeedback() {
-        root.localError = ""
-        root.localMessage = ""
+        root.setLocalError(null)
+        root.setLocalMessage(null)
         root.localSuccess = false
         root.cancelRequested = false
         root.ownImport = false
@@ -374,7 +450,7 @@ Item {
         root.importedInstanceId = ""
         var source = String(sourceField.text || "").trim()
         if (source.length === 0) {
-            root.localError = "请先选择整合包文件、文件夹，或填写 HTTPS 直链。"
+            root.setLocalError(function() { return qsTrId("pack.import.error.sourceEmpty") })
             return
         }
         root.ownTask = "inspect"
@@ -382,11 +458,8 @@ Item {
         if (!root.busy) {
             root.ownTask = ""
             root.ownImport = false
-            var syncError = String(root.controller.error || "")
-            if (syncError.length > 0)
-                root.localError = syncError
-            else if (!accepted)
-                root.localError = "无法开始读取整合包，请稍后重试。"
+            if (!root.snapshotControllerError() && !accepted)
+                root.setLocalError(function() { return qsTrId("pack.import.error.inspectStart") })
         }
     }
 
@@ -395,15 +468,15 @@ Item {
             return
         root.clearFeedback()
         if (!root.previewReady) {
-            root.localError = "请先读取整合包并确认预览内容。"
+            root.setLocalError(function() { return qsTrId("pack.import.error.previewRequired") })
             return
         }
         if (root.pendingRepairCount > 0) {
-            root.localError = "还有 " + root.pendingRepairCount + " 个已勾选的缺件未补齐（含版本组件），请先点「补齐文件…」选择匹配的本地文件；版本组件必须补齐，普通远程项不需要的可取消勾选跳过。"
+            root.setLocalError(function() { return qsTrId("pack.import.error.pendingRepair").arg(root.pendingRepairCount) })
             return
         }
         if (root.effectiveName.length === 0) {
-            root.localError = "请先填写实例名称（或等待解析出整合包名称）。"
+            root.setLocalError(function() { return qsTrId("pack.import.error.instanceNameRequired") })
             return
         }
         root.importedInstanceId = ""
@@ -417,21 +490,18 @@ Item {
         if (!root.busy) {
             root.ownTask = ""
             root.ownImport = false
-            var syncError = String(root.controller.error || "")
-            if (syncError.length > 0)
-                root.localError = syncError
-            else if (!accepted)
-                root.localError = "无法开始导入，请稍后重试。"
+            if (!root.snapshotControllerError() && !accepted)
+                root.setLocalError(function() { return qsTrId("pack.import.error.importStart") })
         }
     }
 
     function cancelOperation() {
         if (!root.hasController || !root.busy || root.ownTask.length === 0)
             return
-        root.localError = ""
+        root.setLocalError(null)
         root.localSuccess = false
         root.cancelRequested = true
-        root.localMessage = "正在取消…"
+        root.setLocalMessage(function() { return qsTrId("pack.common.cancelRequested") })
         root.controller.cancel()
     }
 
@@ -454,12 +524,12 @@ Item {
             }
         }
         if (row && root.entryNeedsRepair(row)) {
-            var err = String(root.controller.error || "").trim()
-            root.localError = err.length > 0 ? err : "所选文件未能通过校验，请重新选择。"
+            if (!root.snapshotControllerError())
+                root.setLocalError(function() { return qsTrId("pack.import.error.replacementRejected") })
         } else if (row && row.local === false) {
             var chosen = String(row.replacement || "").trim()
             if (chosen.length > 0)
-                root.localMessage = "已选择本地文件：" + chosen + "；可重新点「开始导入」。"
+                root.setLocalMessage(function() { return qsTrId("pack.import.message.replacementChosen").arg(chosen) })
         }
     }
 
@@ -484,19 +554,21 @@ Item {
             return
         if (root.ownTask.length > 0) {
             var err = String(root.controller.error || "")
-            var status = String(root.controller.status || "")
             if (root.cancelRequested) {
-                root.localMessage = err.length > 0 ? err : "已取消。"
+                if (err.length > 0)
+                    root.snapshotControllerError()
+                else
+                    root.setLocalMessage(function() { return qsTrId("pack.common.cancelled") })
                 root.localSuccess = false
                 root.cancelRequested = false
                 root.ownImport = false
             } else if (err.length > 0) {
-                root.localError = err
+                root.snapshotControllerError()
                 root.localSuccess = false
                 root.ownImport = false
             } else {
                 // 导入成功时 imported 紧跟在 busyChanged 之后；保留 ownImport 直到收尾。
-                root.localMessage = status
+                root.snapshotControllerMessage()
                 if (root.ownTask !== "import")
                     root.ownImport = false
             }
@@ -515,9 +587,9 @@ Item {
         root.ownImport = false
         root.ownTask = ""
         root.cancelRequested = false
-        root.localError = ""
+        root.setLocalError(null)
         root.localSuccess = true
-        root.localMessage = "导入完成"
+        root.setLocalMessage(function() { return qsTrId("pack.import.message.done") })
         root.importedInstanceId = String(id || "")
         root.completed()
     }
@@ -570,34 +642,34 @@ Item {
                 objectName: "packSourceField"
                 Layout.fillWidth: true
                 Layout.minimumWidth: Kirigami.Units.gridUnit * 6
-                placeholderText: "本地 .mrpack / .7z / .zip、文件夹路径或 HTTPS 直链"
+                placeholderText: qsTrId("pack.import.source.placeholder")
                 enabled: !root.busy
                 onAccepted: root.startInspect()
             }
             QQC2.Button {
                 objectName: "packBrowseFileButton"
-                text: "文件…"
+                text: qsTrId("pack.import.source.browseFile")
                 icon.name: "document-open"
                 enabled: !root.busy
                 HoverHandler { id: fileHover }
                 QQC2.ToolTip.visible: fileHover.hovered
-                QQC2.ToolTip.text: "选择本机整合包文件（.mrpack / .7z / .zip）"
+                QQC2.ToolTip.text: qsTrId("pack.import.source.browseFileTooltip")
                 onClicked: archiveDialog.open()
             }
             QQC2.Button {
                 objectName: "packBrowseFolderButton"
-                text: "文件夹…"
+                text: qsTrId("pack.import.source.browseFolder")
                 icon.name: "folder-open"
                 enabled: !root.busy
                 HoverHandler { id: folderHover }
                 QQC2.ToolTip.visible: folderHover.hovered
-                QQC2.ToolTip.text: "选择包含整合包内容的文件夹"
+                QQC2.ToolTip.text: qsTrId("pack.import.source.browseFolderTooltip")
                 onClicked: root.openFolderPicker()
             }
             QQC2.Button {
                 objectName: "packInspectButton"
-                text: root.busy && root.ownTask === "inspect" ? "正在检查…"
-                      : (root.previewReady ? "重新检查" : "检查整合包")
+                text: root.busy && root.ownTask === "inspect" ? qsTrId("pack.import.inspect.running")
+                      : (root.previewReady ? qsTrId("pack.import.inspect.recheck") : qsTrId("pack.import.inspect.start"))
                 icon.name: "view-refresh"
                 highlighted: !root.previewReady
                 enabled: root.hasController && !root.busy
@@ -623,6 +695,7 @@ Item {
                 objectName: "packStatusText"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
                 color: root.statusColor()
                 text: root.statusLine()
             }
@@ -630,7 +703,7 @@ Item {
                 objectName: "packCancelButton"
                 visible: root.busy && root.ownTask.length > 0
                 enabled: root.busy && !root.cancelRequested
-                text: root.cancelRequested ? "正在取消…" : "取消任务"
+                text: root.cancelRequested ? qsTrId("pack.common.cancelRequested") : qsTrId("pack.common.cancelTask")
                 icon.name: "process-stop"
                 onClicked: root.cancelOperation()
             }
@@ -641,10 +714,10 @@ Item {
             visible: root.busy && root.ownTask.length === 0
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.neutralTextColor
-            text: "另一个整合包任务正在进行；完成后再继续。期间列表与按钮暂不可操作，也不会打断其他窗口的任务。"
+            text: qsTrId("pack.import.otherTaskHint")
         }
 
-        // ---- 预览摘要（导入进行中收起，把高度留给进度与列表；描述 / 警告最多两行，悬停看全文） ----
+        // ---- 预览摘要（导入进行中收起，把高度留给进度与列表；描述 / 警告最多两行只是视觉裁切，悬停看原文） ----
         Rectangle {
             objectName: "packPreviewCard"
             Layout.fillWidth: true
@@ -678,6 +751,7 @@ Item {
                                 objectName: "packPreviewName"
                                 Layout.fillWidth: true
                                 text: root.previewDisplayName()
+                                textFormat: Text.PlainText
                                 color: Kirigami.Theme.textColor
                                 font.bold: true
                                 elide: Text.ElideRight
@@ -686,7 +760,8 @@ Item {
                                 objectName: "packPreviewVersion"
                                 visible: text.length > 0
                                 text: String(root.previewData.version || "").trim().length > 0
-                                      ? "版本 " + String(root.previewData.version).trim() : ""
+                                      ? qsTrId("pack.common.versionWithValue").arg(String(root.previewData.version || "")) : ""
+                                textFormat: Text.PlainText
                                 color: Kirigami.Theme.neutralTextColor
                             }
                         }
@@ -708,10 +783,20 @@ Item {
                     maximumLineCount: 2
                     elide: Text.ElideRight
                     color: Kirigami.Theme.textColor
-                    text: String(root.previewData.description || "").trim()
+                    textFormat: Text.PlainText
+                    text: String(root.previewData.description || "")
                     HoverHandler { id: descriptionHover }
-                    QQC2.ToolTip.visible: descriptionHover.hovered && descriptionLabel.text.length > 0
-                    QQC2.ToolTip.text: descriptionLabel.text
+                    QQC2.ToolTip {
+                        objectName: "packPreviewDescriptionTooltip"
+                        visible: descriptionHover.hovered && descriptionLabel.text.length > 0
+                        text: descriptionLabel.text
+                        contentItem: QQC2.Label {
+                            text: descriptionLabel.text
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Kirigami.Theme.textColor
+                        }
+                    }
                 }
                 QQC2.Label {
                     id: warningsLabel
@@ -722,10 +807,20 @@ Item {
                     maximumLineCount: 2
                     elide: Text.ElideRight
                     color: Kirigami.Theme.negativeTextColor
+                    textFormat: Text.PlainText
                     text: root.previewWarningsText()
                     HoverHandler { id: warningsHover }
-                    QQC2.ToolTip.visible: warningsHover.hovered && warningsLabel.text.length > 0
-                    QQC2.ToolTip.text: warningsLabel.text
+                    QQC2.ToolTip {
+                        objectName: "packPreviewWarningsTooltip"
+                        visible: warningsHover.hovered && warningsLabel.text.length > 0
+                        text: warningsLabel.text
+                        contentItem: QQC2.Label {
+                            text: warningsLabel.text
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Kirigami.Theme.textColor
+                        }
+                    }
                 }
             }
         }
@@ -741,32 +836,32 @@ Item {
                 elide: Text.ElideRight
                 color: Kirigami.Theme.textColor
                 font.bold: true
-                text: "已选 " + root.selectedCount + " / " + root.totalCount + " 项"
+                text: Format.formatArgs(qsTrId("pack.import.entries.selectedCount"), [root.selectedCount, root.totalCount])
             }
             QQC2.Button {
                 objectName: "packSelectAllButton"
-                text: "全选"
+                text: qsTrId("pack.common.selectAll")
                 flat: true
                 enabled: root.hasController && !root.busy && root.previewReady && root.totalCount > 0
                 onClicked: root.setAllSelected(true)
             }
             QQC2.Button {
                 objectName: "packSelectNoneButton"
-                text: "全不选"
+                text: qsTrId("pack.common.selectNone")
                 flat: true
                 enabled: root.hasController && !root.busy && root.previewReady && root.totalCount > 0
                 onClicked: root.setAllSelected(false)
             }
             QQC2.Button {
                 objectName: "packImportButton"
-                text: root.busy && root.ownTask === "import" ? "正在导入…" : "开始导入"
+                text: root.busy && root.ownTask === "import" ? qsTrId("pack.import.import.running") : qsTrId("pack.import.import.start")
                 icon.name: "document-import"
                 highlighted: true
                 enabled: root.hasController && !root.busy && root.previewReady && root.pendingRepairCount === 0
                 HoverHandler { id: importHover }
                 QQC2.ToolTip.visible: importHover.hovered
-                QQC2.ToolTip.text: "将创建实例：" + (root.effectiveName.length > 0 ? root.effectiveName : "（使用整合包名称）")
-                                     + (root.effectiveGroup.length > 0 ? "　分组：" + root.effectiveGroup : "")
+                QQC2.ToolTip.text: qsTrId("pack.import.import.tooltipName").arg(root.effectiveName.length > 0 ? root.effectiveName : qsTrId("pack.import.import.usePackName"))
+                                     + (root.effectiveGroup.length > 0 ? qsTrId("pack.import.import.tooltipGroup").arg(root.effectiveGroup) : "")
                 onClicked: root.startImport()
             }
         }
@@ -804,8 +899,8 @@ Item {
                     wrapMode: Text.WordWrap
                     color: Kirigami.Theme.neutralTextColor
                     text: root.busy && root.ownTask === "inspect"
-                          ? "正在读取整合包，请稍候…"
-                          : "选择整合包（.mrpack / .7z / .zip）、包含整合包的文件夹，或粘贴 HTTPS 直链，然后点「检查整合包」；确认内容后再导入为新实例。"
+                          ? qsTrId("pack.import.empty.loading")
+                          : qsTrId("pack.import.empty.hint")
                 }
             }
 
@@ -817,7 +912,7 @@ Item {
                 wrapMode: Text.WordWrap
                 visible: root.previewReady && root.totalCount === 0
                 color: Kirigami.Theme.neutralTextColor
-                text: "这个整合包没有需要复制的额外文件；导入后只安装声明的游戏版本与加载器。"
+                text: qsTrId("pack.import.empty.noFiles")
             }
 
             ListView {
@@ -836,7 +931,7 @@ Item {
                     readonly property bool needsRepair: root.entryNeedsRepair(entry)
                     readonly property bool locked: root.entryLocked(entry)
                     readonly property string title: root.entryTitle(entry)
-                    readonly property string path: String(entry && entry.path || "").trim()
+                    readonly property string path: String(entry && entry.path || "")
                     width: ListView.view ? ListView.view.width : 0
                     implicitHeight: entryBody.implicitHeight + Kirigami.Units.smallSpacing * 2
                     radius: Kirigami.Units.cornerRadius
@@ -869,6 +964,7 @@ Item {
                                     objectName: "packEntryTitle-" + (entry ? entry.index : -1)
                                     Layout.fillWidth: true
                                     text: entryCard.title
+                                    textFormat: Text.PlainText
                                     color: Kirigami.Theme.textColor
                                     font.bold: true
                                     wrapMode: Text.WordWrap
@@ -876,12 +972,13 @@ Item {
                                 QQC2.Label {
                                     visible: entryCard.path.length > 0 && entryCard.path !== entryCard.title
                                     text: entryCard.path
+                                    textFormat: Text.PlainText
                                     color: Kirigami.Theme.neutralTextColor
                                     elide: Text.ElideMiddle
                                     Layout.maximumWidth: Kirigami.Units.gridUnit * 18
                                 }
                                 QQC2.Label {
-                                    text: entry && entry.required === true ? "必需" : "可选"
+                                    text: entry && entry.required === true ? qsTrId("pack.import.entry.required") : qsTrId("pack.import.entry.optional")
                                     color: Kirigami.Theme.neutralTextColor
                                 }
                                 QQC2.Label {
@@ -914,12 +1011,12 @@ Item {
                                     wrapMode: Text.WordWrap
                                     color: Kirigami.Theme.neutralTextColor
                                     text: String(entry && entry.replacement || "").trim().length > 0
-                                          ? "当前选择未通过校验或仍未取得；可重新选择本地文件。"
-                                          : "远程文件未能自动取得；请手动选择对应的本地副本。"
+                                          ? qsTrId("pack.import.entry.repair.selectedInvalid")
+                                          : qsTrId("pack.import.entry.repair.remoteMissing")
                                 }
                                 QQC2.Button {
                                     objectName: "packEntryRepair-" + (entry ? entry.index : -1)
-                                    text: String(entry && entry.replacement || "").trim().length > 0 ? "更换文件…" : "补齐文件…"
+                                    text: String(entry && entry.replacement || "").trim().length > 0 ? qsTrId("pack.import.entry.repair.changeFile") : qsTrId("pack.import.entry.repair.pickFile")
                                     icon.name: "document-open"
                                     enabled: root.hasController && !root.busy
                                     onClicked: {
@@ -939,9 +1036,11 @@ Item {
     FileDialog {
         id: archiveDialog
         objectName: "packArchiveDialog"
-        title: "选择整合包文件"
+        title: qsTrId("pack.import.archiveDialog.title")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["整合包 (*.mrpack *.7z *.zip)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("pack.import.archiveDialog.filter"), qsTrId("pack.common.fileFilter.all")]
         onAccepted: {
             sourceField.text = root.localPath(selectedFile)
             root.startInspect()
@@ -952,10 +1051,12 @@ Item {
     FileDialog {
         id: replaceDialog
         objectName: "packReplaceDialog"
-        title: "选择用于补齐的本地文件"
+        title: qsTrId("pack.import.replaceDialog.title")
         property int replaceIndex: -1
         fileMode: FileDialog.OpenFile
-        nameFilters: ["所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("pack.common.fileFilter.all")]
         onAccepted: {
             var index = replaceDialog.replaceIndex
             replaceDialog.replaceIndex = -1
@@ -971,7 +1072,7 @@ Item {
         source: "../FolderPicker.qml"
         onLoaded: {
             var start = String(sourceField.text || "").trim()
-            item.title = "选择整合包文件夹"
+            item.title = Qt.binding(function() { return qsTrId("pack.import.folderPicker.title") })
             item.initialPath = start
             item.directoryChosen.connect(function(path) {
                 sourceField.text = path

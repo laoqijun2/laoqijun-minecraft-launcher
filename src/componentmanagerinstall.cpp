@@ -1,4 +1,5 @@
 #include "componentmanager_p.h"
+#include "i18n.h"
 
 #include <QTimer>
 
@@ -16,7 +17,7 @@ QString loaderLabel(const QString &loader, const QString &version)
 QString describePlan(const components::Plan &plan)
 {
     QStringList parts;
-    parts << QStringLiteral("Minecraft ") + (plan.minecraft.isEmpty() ? QStringLiteral("未知") : plan.minecraft);
+    parts << QStringLiteral("Minecraft ") + (plan.minecraft.isEmpty() ? componentText("components.common.unknown") : plan.minecraft);
     const auto loader = canonicalLoader(plan.loader);
     if (loader != QStringLiteral("none")) parts << loaderLabel(loader, plan.loaderVersion);
     if (!plan.optiFine.isEmpty()) parts << QStringLiteral("OptiFine ") + plan.optiFine;
@@ -25,8 +26,8 @@ QString describePlan(const components::Plan &plan)
     for (const auto &patch : plan.patches) {
         if (patch.enabled && !patch.hash.isEmpty()) ++enabledPatches;
     }
-    if (enabledPatches > 0) parts << QStringLiteral("补丁 %1 个").arg(enabledPatches);
-    if (!plan.replacement.isEmpty() && plan.replacementEnabled) parts << QStringLiteral("替换客户端 JAR");
+    if (enabledPatches > 0) parts << componentText("components.plan.patch_count").arg(enabledPatches);
+    if (!plan.replacement.isEmpty() && plan.replacementEnabled) parts << componentText("components.row.replacement.name");
     return parts.join(QStringLiteral(" · "));
 }
 
@@ -46,18 +47,18 @@ OptiFineBuild optiFineBuildFor(const Selection &sel, const OptiFineCatalog *cata
     return optiFineBuild(sel.minecraft, sel.optiFine, sel.optiFine.contains(QStringLiteral("_pre")));
 }
 
-QString comboTitle(const QString &loader, const QString &loaderVersion, const QString &optiFine)
+StateText comboTitle(const QString &loader, const QString &loaderVersion, const QString &optiFine)
 {
-    return QStringLiteral("改用 %1 + OptiFine %2").arg(loaderLabel(loader, loaderVersion), optiFine);
+    return componentText("components.alternative.combo_title").arg(loaderLabel(loader, loaderVersion), optiFine);
 }
 
-QString comboDescription(const QString &loader, const QString &loaderVersion, const QString &optiFine)
+StateText comboDescription(const QString &loader, const QString &loaderVersion, const QString &optiFine)
 {
     if (loader == QStringLiteral("neoforge")) {
-        return QStringLiteral("OptiFine 官方更新日志记载 OptiFine %1 与 NeoForge %2 兼容（compatible with NeoForge %2）；安装时使用受管的官方组合模组，按 %3 组合启动。")
+        return componentText("components.alternative.combo_description_neoforge")
             .arg(optiFine, loaderVersion, loaderDisplayName(loader));
     }
-    return QStringLiteral("OptiFine 官方下载页为 OptiFine %1 标注 Forge %2 配套，官方更新日志也写明 compatible with Forge %2；安装时使用受管的官方组合模组。")
+    return componentText("components.alternative.combo_description_forge")
         .arg(optiFine, loaderVersion);
 }
 
@@ -66,7 +67,7 @@ QString comboDescription(const QString &loader, const QString &loaderVersion, co
 namespace componentmanager_detail {
 
 bool selectionConflicts(const components::Plan &plan, const Selection &pending,
-                        const OptiFineCatalog *catalog, QString *reason)
+                        const OptiFineCatalog *catalog, StateText *reason)
 {
     const Selection sel{pending.minecraft, canonicalLoader(pending.loader),
                         normalizeLoaderVersion(pending.loader, pending.minecraft, pending.loaderVersion),
@@ -80,8 +81,8 @@ bool selectionConflicts(const components::Plan &plan, const Selection &pending,
             if (reason) {
                 QString text = !compat.reason.isEmpty() ? compat.reason : compat.summary;
                 if (text.isEmpty())
-                    text = QStringLiteral("OptiFine %1 与 %2 没有发布方兼容依据。").arg(sel.optiFine, loaderDisplayName(sel.loader));
-                *reason = text;
+                    text = componentText("components.error.optifine_loader_no_compat").arg(sel.optiFine, loaderDisplayName(sel.loader));
+                *reason = StateText::raw(text);
             }
             return true;
         }
@@ -90,7 +91,7 @@ bool selectionConflicts(const components::Plan &plan, const Selection &pending,
     if (core && sel.loader != QStringLiteral("none") && loaderNeedsBootstrap(sel.loader, sel.minecraft)) {
         const bool sameAsCurrent = canonicalLoader(plan.loader) == sel.loader;
         if (!sameAsCurrent) {
-            if (reason) *reason = bootstrapCoreMessage() + QStringLiteral(" 当前已启用的补丁/替换 JAR 不会生效，因此不能切换到该加载器。");
+            if (reason) *reason = componentText("components.error.bootstrap_cannot_switch_loader");
             return true;
         }
     }
@@ -108,7 +109,7 @@ QList<Alternative> candidatesFor(const components::Plan &plan, const Selection &
     const QString loader = sel.loader;
     const QString optiFine = sel.optiFine;
 
-    auto add = [&](const QString &title, const QString &description, const QString &nextLoader,
+    auto add = [&](const StateText &title, const StateText &description, const QString &nextLoader,
                    const QString &nextVersion, const QString &nextOptiFine, bool keep) {
         const QString nextKey = canonicalLoader(nextLoader);
         const QString version = nextKey == QStringLiteral("none") ? QString()
@@ -125,7 +126,7 @@ QList<Alternative> candidatesFor(const components::Plan &plan, const Selection &
         if (components::hasCoreChange(plan) && nextKey != QStringLiteral("none")
             && loaderNeedsBootstrap(nextKey, candidate.minecraft))
             return;
-        QString ignored;
+        StateText ignored;
         if (selectionConflicts(plan, candidate, catalog, &ignored)) return;
         const QString key = nextKey + QLatin1Char('|') + version + QLatin1Char('|') + nextOptiFine;
         if (seen.contains(key)) return;
@@ -133,6 +134,7 @@ QList<Alternative> candidatesFor(const components::Plan &plan, const Selection &
         Alternative alt;
         alt.title = title;
         alt.description = description;
+        alt.identity = key;
         alt.selection = candidate;
         alt.keepCurrent = keep;
         result << alt;
@@ -177,23 +179,23 @@ QList<Alternative> candidatesFor(const components::Plan &plan, const Selection &
                 const auto of = optiFineBuild(sel.minecraft, b.build, b.build.contains(QStringLiteral("_pre")));
                 const auto compat = evaluateOptiFineCombination(sel.minecraft, loader, sel.loaderVersion, of, catalog);
                 if (!compat.installable()) continue;
-                add(QStringLiteral("改用 OptiFine %1（保留 %2）").arg(b.build, loaderLabel(loader, sel.loaderVersion)),
-                    QStringLiteral("官方发布方依据：OptiFine %1 与 %2 %3 兼容；%4 与所选 %5 不同。")
+                add(componentText("components.alternative.optifine_title").arg(b.build, loaderLabel(loader, sel.loaderVersion)),
+                    componentText("components.alternative.optifine_description")
                         .arg(b.build, loaderDisplayName(loader), sel.loaderVersion,
                              loaderDisplayName(loader), optiFine),
                     loader, sel.loaderVersion, b.build, false);
             }
         }
         // 3) 独立 OptiFine：只涉及原版游戏与 Java，不需要加载器配对。
-        add(QStringLiteral("改成独立 OptiFine %1（不使用模组加载器）").arg(optiFine),
-            QStringLiteral("OptiFine 官方下载页为 Minecraft %1 收录 OptiFine %2；独立安装只需要匹配的原版游戏与 Java，不涉及加载器配对。")
+        add(componentText("components.alternative.standalone_title").arg(optiFine),
+            componentText("components.alternative.standalone_description")
                 .arg(sel.minecraft, optiFine),
             QStringLiteral("none"), QString(), optiFine, false);
     }
     // 4) 保留当前加载器，不使用 OptiFine。
     if (loader != QStringLiteral("none")) {
-        add(QStringLiteral("保留 %1，不使用 OptiFine").arg(loaderLabel(loader, sel.loaderVersion)),
-            QStringLiteral("不选择 OptiFine 时不存在加载器与 OptiFine 的兼容配对问题；可保留 %1 的选择继续使用。").arg(loaderLabel(loader, sel.loaderVersion)),
+        add(componentText("components.alternative.keep_loader_title").arg(loaderLabel(loader, sel.loaderVersion)),
+            componentText("components.alternative.keep_loader_description").arg(loaderLabel(loader, sel.loaderVersion)),
             loader, sel.loaderVersion, QString(), false);
     }
     // 5) 保留当前组件（不改动），适用于补丁/替换与 BootstrapLauncher 的冲突。
@@ -216,15 +218,20 @@ QList<Alternative> candidatesFor(const components::Plan &plan, const Selection &
         }
         const bool currentInstallable = !(components::hasCoreChange(plan) && currentLoader != QStringLiteral("none")
             && loaderNeedsBootstrap(currentLoader, plan.minecraft));
-        QString ignored;
+        StateText ignored;
         if (differs && !duplicate && currentInstallable && !current.minecraft.isEmpty()
             && !selectionConflicts(plan, current, catalog, &ignored)) {
             components::Plan currentPlan = plan;
             currentPlan.loader = currentLoader;
             currentPlan.loaderVersion = current.loaderVersion;
             Alternative alt;
-            alt.title = QStringLiteral("保留当前组件（%1）").arg(describePlan(currentPlan));
-            alt.description = QStringLiteral("当前实例使用 %1；保留现状不改组件，也不切换到有冲突的选择。").arg(describePlan(currentPlan));
+            alt.title = StateText::dynamicText([currentPlan] {
+                return i18n::message("components.alternative.keep_current_title", {describePlan(currentPlan)}).render();
+            });
+            alt.description = StateText::dynamicText([currentPlan] {
+                return i18n::message("components.alternative.keep_current_description", {describePlan(currentPlan)}).render();
+            });
+            alt.identity = QStringLiteral("keep|") + current.minecraft + QLatin1Char('|') + currentLoader + QLatin1Char('|') + current.optiFine;
             alt.selection = current;
             alt.keepCurrent = true;
             result << alt;
@@ -257,24 +264,25 @@ bool resolveManagedOptiFineMod(const QString &instanceDirectory, const component
         // 且与安装器核对过的 SHA1/大小相符，才允许导入实例缓存。
         const QFileInfo sourceInfo(source);
         if (!sourceInfo.isFile() || sourceInfo.isSymLink())
-            return fail(QStringLiteral("安装结果给出的受管 OptiFine 组合模组文件不存在或不是普通文件：%1").arg(source));
+            return fail(componentText("components.error.managed_optifine_invalid_file").arg(source));
         if (wantedName.size() == 0) wantedName = sourceInfo.fileName();
         if (!safeFileName(wantedName) || wantedName != expectedName)
-            return fail(QStringLiteral("安装结果提供的受管 OptiFine 组合模组文件名不可用（期望 %1，实际 %2）")
-                            .arg(expectedName, wantedName.size() > 0 ? wantedName : QStringLiteral("空")));
+            return fail(componentText("components.error.managed_optifine_bad_name")
+                            .arg(expectedName, wantedName.size() > 0 ? wantedName : componentText("components.common.empty")));
         if (sourceInfo.fileName() != expectedName)
-            return fail(QStringLiteral("安装结果提供的受管 OptiFine 组合模组来源文件 %1 与所选构建不一致（期望 %2）")
+            return fail(componentText("components.error.managed_optifine_source_mismatch")
                             .arg(sourceInfo.fileName(), expectedName));
         const QString knownSha1 = result.optiFinePackageSha1.trimmed();
         const qint64 knownBytes = result.optiFinePackageBytes;
         if (knownSha1.size() != 40 || knownBytes <= 0 || !fileMatches(source, knownSha1, knownBytes))
-            return fail(QStringLiteral("安装结果提供的受管 OptiFine 组合模组与已核对内容不一致（SHA1/大小不符）"));
+            return fail(componentText("components.error.managed_optifine_content_mismatch"));
         QString importError;
         if (!components::importArtifact(instanceDirectory, source, &resolvedHash, &importError))
-            return fail(importError.isEmpty() ? QStringLiteral("无法缓存受管的 OptiFine 组合模组：导入失败")
-                                              : QStringLiteral("无法缓存受管的 OptiFine 组合模组：") + importError);
+            return fail(importError.isEmpty()
+                            ? componentText("components.error.managed_optifine_cache_failed_unknown")
+                            : componentText("components.error.managed_optifine_cache_failed").arg(importError));
         if (resolvedHash.size() != 64)
-            return fail(QStringLiteral("无法缓存受管的 OptiFine 组合模组：导入结果缺少 SHA256"));
+            return fail(componentText("components.error.managed_optifine_missing_sha256"));
     } else {
         // 结果没有给出新的受管模组：仅当实例缓存里已有同一构建的受管模组时才可复用。
         if (plan.optiFineMod.size() > 0 && safeFileName(plan.optiFineMod)
@@ -285,7 +293,7 @@ bool resolveManagedOptiFineMod(const QString &instanceDirectory, const component
         }
     }
     if (resolvedHash.size() == 0 || !safeFileName(wantedName) || wantedName != expectedName)
-        return fail(QStringLiteral("安装结果没有提供可用的受管 OptiFine 组合模组（期望 %1）").arg(expectedName));
+        return fail(componentText("components.error.managed_optifine_unavailable").arg(expectedName));
     if (fileName) *fileName = wantedName;
     if (hash) *hash = resolvedHash;
     return true;
@@ -330,7 +338,7 @@ void ComponentManager::Private::releaseSession(bool keepStatus)
     setActiveId(QString());
     // 只释放本次会话自己的冲突状态；其他实例（例如未打开面板时触发冲突的甲）的候选与所有者保留。
     clearConflictFor(owner);
-    if (hadActive && !keepStatus) setStatus(QStringLiteral("已关闭安装会话。"));
+    if (hadActive && !keepStatus) setStatus(componentText("components.status.session_closed"));
 }
 
 // 新会话按实例组件预选前清理共享安装器里上一次遗留的 OptiFine 选择/本地包：
@@ -371,15 +379,15 @@ void ComponentManager::Private::onInstallerChanged()
 
 bool ComponentManager::Private::beginInstall(const QString &id)
 {
-    if (busy) return fail(QStringLiteral("正在安装或修复组件，完成后再打开安装会话。"));
+    if (busy) return fail(componentText("components.error.busy_open_session"));
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     if (!guardAllows(id)) return false;
-    if (!installer) return fail(QStringLiteral("没有配置安装器（versionInstaller），不能安装组件。"));
+    if (!installer) return fail(componentText("components.error.no_installer_install"));
     if (session.active && session.id != id)
-        return fail(QStringLiteral("另一个实例的安装面板正在使用；请先关闭后再打开。"));
+        return fail(componentText("components.error.other_session_busy_open"));
     // 区分“活动安装面板”(activeId) 与“上一次使用共享安装器的实例”(preselectOwnerId)：
     // 上一个会话关闭后才能判断本次预选是否在复用别人的 OptiFine 残留。
     const QString previousOwner = session.active ? session.id : preselectOwnerId;
@@ -392,9 +400,9 @@ bool ComponentManager::Private::beginInstall(const QString &id)
     preselectOwnerId = id;
     // 只清理本实例自己的冲突；另一个实例的候选与所有者不得因本实例打开面板而消失。
     clearConflictFor(id);
-    setError(QString());
+    setError(StateText());
     setActiveId(id);
-    setStatus(QStringLiteral("正在根据实例组件准备安装选择…"));
+    setStatus(componentText("components.status.preparing_install_selection"));
     session.settingUp = true;
     prepareOptiFineForSession(plan, foreignOwner);
     session.settingUp = false;
@@ -432,7 +440,7 @@ void ComponentManager::Private::advanceSetup()
             }
             if (!session.catalogRequested) {
                 session.catalogRequested = true;
-                setStatus(QStringLiteral("正在读取版本清单…"));
+                setStatus(componentText("components.status.loading_version_catalog"));
                 installer->loadCatalog();
                 if (!installer->catalogLoaded() && installer->catalogLoading()) {
                     session.settingUp = false;
@@ -445,8 +453,9 @@ void ComponentManager::Private::advanceSetup()
                 session.hasDeferredAlternative = false;
                 abortForRepair();
                 session.settingUp = false;
-                fail(!detail.isEmpty() ? QStringLiteral("无法读取版本清单：") + detail
-                                                  : QStringLiteral("无法读取版本清单；暂时不能在线安装，可使用本机已安装版本或稍后重试。"));
+                fail(!detail.isEmpty()
+                         ? componentText("components.error.catalog_read_failed_with_detail").arg(detail)
+                         : componentText("components.error.catalog_read_failed"));
                 return;
             }
         }
@@ -462,7 +471,7 @@ void ComponentManager::Private::advanceSetup()
                 session.hasDeferredAlternative = false;
                 abortForRepair();
                 session.settingUp = false;
-                fail(QStringLiteral("版本清单中没有 Minecraft %1；请手动选择要安装的版本，或使用本机已安装版本。")
+                fail(componentText("components.error.catalog_missing_minecraft")
                          .arg(session.targetVersion));
                 return;
             }
@@ -479,14 +488,14 @@ void ComponentManager::Private::advanceSetup()
             if (loader != QStringLiteral("none")) {
                 installer->selectLoaderFamily(loader);
                 if (!plan.loaderVersion.isEmpty()) {
-                    if (!installer->selectLoaderBuild(plan.loaderVersion)) notes << QStringLiteral("加载器 %1 不在当前下载列表里，未预选").arg(plan.loaderVersion);
+                    if (!installer->selectLoaderBuild(plan.loaderVersion)) notes << componentText("components.note.loader_not_in_list").arg(plan.loaderVersion);
                 }
                 session.loaderApplied = true;
             } else if (optiFine) {
                 if (!installer->optiFineCatalog().loaded && installer->optiFineLoading()) {
                     deferred = true;
                 } else {
-                    if (!installer->selectLoaderFamily(QStringLiteral("optifine"))) notes << QStringLiteral("OptiFine 下载列表中没有可用发行版，未预选 OptiFine");
+                    if (!installer->selectLoaderFamily(QStringLiteral("optifine"))) notes << componentText("components.note.optifine_no_builds");
                     session.loaderApplied = true;
                 }
             } else {
@@ -500,7 +509,7 @@ void ComponentManager::Private::advanceSetup()
             } else {
                 session.optiFineAttempted = true;
                 if (!installer->selectOptiFine(plan.optiFine))
-                    notes << QStringLiteral("OptiFine %1 不在当前下载列表里，未预选").arg(plan.optiFine);
+                    notes << componentText("components.note.optifine_not_in_list").arg(plan.optiFine);
             }
         }
         // 延迟候选需要 OptiFine：若官方下载列表仍在读取，先保留候选，等清单完成后再应用，
@@ -517,8 +526,8 @@ void ComponentManager::Private::advanceSetup()
                 session.hasDeferredAlternative = false;
                 session.settingUp = false;
                 fail(detail.size() > 0
-                    ? QStringLiteral("%1；未调整安装选择，实例保持原状。").arg(detail)
-                    : QStringLiteral("OptiFine 官方下载列表不可用；未调整安装选择，实例保持原状。"));
+                    ? componentText("components.error.install_selection_unchanged_detail").arg(detail)
+                    : componentText("components.error.optifine_catalog_unavailable"));
                 return;
             }
         }
@@ -530,7 +539,7 @@ void ComponentManager::Private::advanceSetup()
 
         if (session.hasDeferredAlternative) {
             session.initialSetupDone = true;
-            setError(QString());
+            setError(StateText());
             const auto alt = session.deferredAlternative;
             session.hasDeferredAlternative = false;
             applyAlternativeSelection(alt);
@@ -560,14 +569,14 @@ void ComponentManager::Private::advanceSetup()
                 setBusy(false);
                 session.settingUp = false;
                 if (!targetMatches) {
-                    fail(QStringLiteral("无法在下载列表或缓存中确认当前组件（%1）；未开始修复，实例保持原状。")
+                    fail(componentText("components.error.repair_target_unconfirmed")
                              .arg(describePlan(plan)));
                 } else {
                     QString detail = installer->installBlockedReason().trimmed();
                     if (detail.size() == 0) detail = installer->installError().trimmed();
                     if (detail.size() == 0) detail = installer->optiFineStatus().trimmed();
-                    if (detail.size() == 0) detail = QStringLiteral("安装器尚未就绪（版本预览或下载列表仍在读取）");
-                    fail(QStringLiteral("当前选择还不能安装：") + detail + QStringLiteral("；未开始修复，实例保持原状。"));
+                    if (detail.size() == 0) detail = componentText("components.error.installer_not_ready_detail");
+                    fail(componentText("components.error.repair_selection_not_installable").arg(detail));
                 }
                 // 无面板的 repair 自开会话在此失败后释放；面板已打开时保留会话供玩家调整。
                 if (release) releaseSession(true);
@@ -575,7 +584,7 @@ void ComponentManager::Private::advanceSetup()
             }
             session.autoStartInstall = false;
             session.initialSetupDone = true;
-            setError(QString());
+            setError(StateText());
             if (!startInstallForSelection(current, true)) {
                 const bool release = session.releaseAfterFinish;
                 session.repair = false;
@@ -587,10 +596,14 @@ void ComponentManager::Private::advanceSetup()
             return;
         }
         session.initialSetupDone = true;
-        setError(QString());
-        QString done = QStringLiteral("已按实例组件预选版本与组件；可调整后点击“安装”应用。");
-        if (!notes.isEmpty()) done += QStringLiteral(" 注意：") + notes.join(QStringLiteral("；")) + QStringLiteral("。");
-        setStatus(done);
+        setError(StateText());
+            setStatus(notes.isEmpty()
+            ? StateText(i18n::message("components.status.preselect_done"))
+            : StateText::dynamicText([notes] {
+                  return i18n::message("components.status.preselect_notes",
+                                       {i18n::message("components.status.preselect_done").render(),
+                                        notes.join(i18n::text("components.common.semicolon_separator"))}).render();
+              }));
         session.settingUp = false;
         return;
     }
@@ -600,9 +613,9 @@ void ComponentManager::Private::advanceSetup()
 bool ComponentManager::Private::applyAlternativeSelection(const Alternative &alt)
 {
     noteActor(session.id);
-    if (!installer) return fail(QStringLiteral("没有配置安装器（versionInstaller），不能调整安装选择。"));
+    if (!installer) return fail(componentText("components.error.no_installer_choose"));
     if (!installer->catalogLoaded() || installer->selectedVersionId().isEmpty())
-        return fail(QStringLiteral("版本清单尚未就绪，请稍候再选择兼容候选。"));
+        return fail(componentText("components.error.catalog_not_ready_alternative"));
     // 候选声明的游戏版本必须与安装器实际选择一致：“保留当前组件”恢复实例当前版本，
     // 其他候选使用生成候选时的游戏版本，不能沿用下载页里另选的版本。
     const QString minecraft = alt.selection.minecraft.isEmpty()
@@ -610,52 +623,52 @@ bool ComponentManager::Private::applyAlternativeSelection(const Alternative &alt
     if (installer->selectedVersionId() != minecraft) {
         installer->selectVersion(minecraft);
         if (installer->selectedVersionId() != minecraft)
-            return fail(QStringLiteral("版本清单中没有 Minecraft %1；无法改用该候选，请手动选择版本后再试。").arg(minecraft));
+            return fail(componentText("components.error.catalog_missing_minecraft_candidate").arg(minecraft));
     }
     const QString loader = canonicalLoader(alt.selection.loader);
     const QString optiFine = alt.selection.optiFine;
     if (loader != QStringLiteral("none")) {
         if (!installer->selectLoaderFamily(loader))
-            return fail(QStringLiteral("无法选择 %1。").arg(loaderDisplayName(loader)));
+            return fail(componentText("components.error.cannot_select_loader").arg(loaderDisplayName(loader)));
         if (!alt.selection.loaderVersion.isEmpty()
             && !installer->selectLoaderBuild(alt.selection.loaderVersion)) {
-            return fail(QStringLiteral("加载器版本 %1 不在当前可用的下载列表里；请稍后重试或手动选择。")
+            return fail(componentText("components.error.loader_version_not_available")
                             .arg(alt.selection.loaderVersion));
         }
     } else if (!optiFine.isEmpty()) {
         if (!installer->optiFineCatalog().loaded)
-            return fail(QStringLiteral("OptiFine 官方下载列表尚未加载完成，请稍候重试。"));
+            return fail(componentText("components.error.optifine_catalog_loading"));
         if (!installer->selectLoaderFamily(QStringLiteral("optifine")))
-            return fail(QStringLiteral("OptiFine 官方下载列表中没有可用的发行版。"));
+            return fail(componentText("components.error.optifine_catalog_empty"));
     } else {
         installer->selectLoaderFamily(QStringLiteral("none"));
     }
     if (!optiFine.isEmpty()) {
         if (!installer->optiFineCatalog().loaded)
-            return fail(QStringLiteral("OptiFine 官方下载列表尚未加载完成，请稍候重试。"));
+            return fail(componentText("components.error.optifine_catalog_loading"));
         if (!installer->selectOptiFine(optiFine))
-            return fail(QStringLiteral("OptiFine %1 不在当前下载列表里，无法选择该候选。").arg(optiFine));
+            return fail(componentText("components.error.optifine_not_in_list").arg(optiFine));
     } else {
         // 明确不使用 OptiFine 的候选：保留加载器时 selectLoaderFamily 不会清除旧 OptiFine，
         // 这里显式清掉旧的构建与安装包选择，避免实际仍是原来的冲突组合。
         if (installer->optiFineSelection().enabled && !installer->selectOptiFine(QString()))
-            return fail(QStringLiteral("无法清除旧的 OptiFine 选择，请手动取消后再试。"));
+            return fail(componentText("components.error.optifine_clear_selection_failed"));
         if (!installer->optiFineSelection().packagePath.isEmpty()) installer->clearOptiFinePackage();
     }
     // 应用后再次核对实际选择：标题/说明提到的游戏版本与组件必须真的被选中。
     const Selection want{minecraft, loader, alt.selection.loaderVersion, optiFine};
     const Selection actual = currentSelection();
     if (actual.minecraft != minecraft || !sameSelection(actual, want))
-        return fail(QStringLiteral("安装器的当前选择与兼容候选不一致，未采用该候选；请手动选择后再试。"));
+        return fail(componentText("components.error.installer_selection_mismatch"));
     session.initialSetupDone = true;
     session.loaderApplied = true;
     session.optiFineAttempted = true;
-    setError(QString());
+    setError(StateText());
     clearConflictFor(session.id);
     if (alt.keepCurrent) {
-        setStatus(QStringLiteral("已恢复为当前组件：%1；仍可点击“安装”应用（仍需显式确认安装）。").arg(alt.title));
+        setStatus(componentText("components.status.keep_current_selected").arg(alt.title));
     } else {
-        setStatus(QStringLiteral("已改为兼容候选：%1；请点击“安装”应用（仍需显式确认安装）。").arg(alt.title));
+        setStatus(componentText("components.status.alternative_selected").arg(alt.title));
     }
     return true;
 }
@@ -663,16 +676,16 @@ bool ComponentManager::Private::applyAlternativeSelection(const Alternative &alt
 bool ComponentManager::Private::chooseAlternative(const QString &id, int index)
 {
     noteActor(id);
-    if (busy) return fail(QStringLiteral("安装进行中，完成后再选择兼容候选。"));
+    if (busy) return fail(componentText("components.error.busy_choose_alternative"));
     if (!guardAllows(id)) return false;
-    if (!installer) return fail(QStringLiteral("没有配置安装器（versionInstaller），不能调整安装选择。"));
+    if (!installer) return fail(componentText("components.error.no_installer_choose"));
     if (!activeId.isEmpty() && activeId != id)
-        return fail(QStringLiteral("另一个实例的安装面板正在使用，请先关闭后再选择。"));
+        return fail(componentText("components.error.other_session_busy_choose"));
     // 候选属于触发冲突的实例：另一个实例不能借用这些候选（即使当前没有活动安装面板）。
     if (!isConflictOwner(id))
-        return fail(QStringLiteral("当前没有属于该实例的兼容候选；请先在本实例触发冲突并重新查看“换成兼容版本”。"));
+        return fail(componentText("components.error.no_alternatives_for_instance"));
     if (index < 0 || index >= alternativeOps.size())
-        return fail(QStringLiteral("没有这个兼容候选，请重新查看“换成兼容版本”。"));
+        return fail(componentText("components.error.alternative_not_found"));
     const Alternative alt = alternativeOps.at(index);
     if (activeId.isEmpty()) {
         if (!beginInstall(id)) return false;
@@ -688,13 +701,13 @@ bool ComponentManager::Private::chooseAlternative(const QString &id, int index)
         session.deferredAlternative = alt;
         // 主清单已加载时 beginInstall 内的预选可能已经结束；重新等待候选时让预选继续。
         session.initialSetupDone = false;
-        setError(QString());
+        setError(StateText());
         setStatus(waitingCatalog
-            ? QStringLiteral("正在读取版本与组件列表，就绪后将采用兼容候选：%1…").arg(alt.title)
-            : QStringLiteral("正在读取 OptiFine 官方下载列表，就绪后将采用兼容候选：%1…").arg(alt.title));
+            ? componentText("components.status.awaiting_catalog_for_alternative").arg(alt.title)
+            : componentText("components.status.awaiting_optifine_for_alternative").arg(alt.title));
         advanceSetup();
         if (session.hasDeferredAlternative) return true;
-        if (session.initialSetupDone && error.size() == 0) return true;
+        if (session.initialSetupDone && error.isEmpty()) return true;
         return error.isEmpty();
     }
     if (needsOptiFine && !installer->optiFineCatalog().loaded) {
@@ -702,8 +715,8 @@ bool ComponentManager::Private::chooseAlternative(const QString &id, int index)
         // 明确失败一次；不循环重试、不落盘。
         const QString detail = installer->optiFineCatalog().error.trimmed();
         return fail(detail.size() > 0
-            ? QStringLiteral("%1；未调整安装选择，实例保持原状。").arg(detail)
-            : QStringLiteral("OptiFine 官方下载列表不可用；未调整安装选择，实例保持原状。"));
+            ? componentText("components.error.install_selection_unchanged_detail").arg(detail)
+            : componentText("components.error.optifine_catalog_unavailable"));
     }
     return applyAlternativeSelection(alt);
 }
@@ -711,13 +724,13 @@ bool ComponentManager::Private::chooseAlternative(const QString &id, int index)
 bool ComponentManager::Private::offerAlternatives(const QString &id)
 {
     noteActor(id);
-    if (busy) return fail(QStringLiteral("安装进行中，完成后再处理冲突。"));
+    if (busy) return fail(componentText("components.error.busy_offer_alternatives"));
     if (!guardAllows(id)) return false;
     if (!activeId.isEmpty() && activeId != id)
-        return fail(QStringLiteral("另一个实例的安装面板正在使用，请先关闭后再处理。"));
+        return fail(componentText("components.error.other_session_busy_offer"));
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     Selection pending = planSelection(plan);
     // 未打开安装面板的冲突（conflictPending）只属于触发它的实例；不能拿甲的待处理冲突为乙算候选。
@@ -728,62 +741,62 @@ bool ComponentManager::Private::offerAlternatives(const QString &id)
     }
     const OptiFineCatalog *catalog = installer && installer->optiFineCatalog().loaded
         ? &installer->optiFineCatalog() : nullptr;
-    QString reason;
+    StateText reason;
     if (!selectionConflicts(plan, pending, catalog, &reason)) {
-        setError(QString());
+        setError(StateText());
         const bool otherConflict = !conflictOwnerId.isEmpty() && conflictOwnerId != id;
         clearConflictFor(id);
         // 另一个实例的冲突状态仍在时，本实例的空结果不覆盖它面向玩家的说明。
-        if (!otherConflict) setStatus(QStringLiteral("当前选择没有需要处理的冲突。"));
+        if (!otherConflict) setStatus(componentText("components.status.no_conflict"));
         return false;
     }
     const auto candidates = candidatesFor(plan, pending, catalog, false);
     setError(reason);
     if (candidates.isEmpty()) {
         clearConflictFor(id);
-        setStatus(reason + QStringLiteral(" 没有可证明兼容的备选，保留现状。"));
+        setStatus(componentText("components.conflict.retained").arg(reason));
         return false;
     }
     setConflictFor(id, pending, reason, candidates);
-    setStatus(QStringLiteral("存在冲突：可选择“换成兼容版本”中的候选，或保留当前组件。"));
+    setStatus(componentText("components.conflict.choose_or_keep_generic"));
     return true;
 }
 
 bool ComponentManager::Private::startInstallForSelection(const Selection &targetInput, bool forceDownload)
 {
     noteActor(session.id);
-    if (!installer) return fail(QStringLiteral("没有配置安装器（versionInstaller），不能安装组件。"));
+    if (!installer) return fail(componentText("components.error.no_installer_install"));
     const QString id = session.id;
-    if (id.isEmpty()) return fail(QStringLiteral("安装会话无效；请重新打开安装面板。"));
+    if (id.isEmpty()) return fail(componentText("components.error.invalid_install_session"));
     Selection target = targetInput;
     target.loader = canonicalLoader(target.loader);
     target.loaderVersion = target.loader == QStringLiteral("none") ? QString()
         : normalizeLoaderVersion(target.loader, target.minecraft, target.loaderVersion);
-    if (target.minecraft.isEmpty()) return fail(QStringLiteral("请先选择 Minecraft 版本。"));
+    if (target.minecraft.isEmpty()) return fail(componentText("components.error.choose_minecraft_version"));
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     const QString gameRoot = gameRootFor(instance, plan);
     const QList<Profile> profiles = scanProfiles(gameRoot);
     const OptiFineCatalog *catalog = installer->optiFineCatalog().loaded ? &installer->optiFineCatalog() : nullptr;
 
     // 1. 选择校验：冲突先说明原因，给出有依据的候选；没有候选则保留现状。
-    QString reason;
+    StateText reason;
     if (selectionConflicts(plan, target, catalog, &reason)) {
         const auto candidates = candidatesFor(plan, target, catalog, true);
         // 安装会话内冲突：候选属于本会话实例，但不置 conflictPending（待处理选择仍以安装器当前选择为准）。
         setSessionConflictFor(id, target, reason, candidates);
         if (!candidates.isEmpty()) {
-            setStatus(reason + QStringLiteral(" 请选择“换成兼容版本”中的候选，或保留当前组件；本次未安装、未改动实例。"));
+            setStatus(componentText("components.conflict.choose_or_keep_not_installed").arg(reason));
         } else {
-            setStatus(reason + QStringLiteral(" 没有可证明兼容的备选，保留现状；本次未安装、未改动实例。"));
+            setStatus(componentText("components.conflict.retained_not_installed").arg(reason));
         }
         return false;
     }
     clearConflictFor(id);
     if (forceDownload && effectiveBootstrap(plan, profiles) && components::hasCoreChange(plan)) {
-        return fail(bootstrapCoreMessage() + QStringLiteral(" 无法修复当前组件，请先移除补丁/替换或切换加载器。"));
+        return fail(componentText("components.error.bootstrap_repair_blocked"));
     }
 
     // 2. 与所选组件相同的已安装 profile：直接复用，不下载。
@@ -844,13 +857,13 @@ bool ComponentManager::Private::startInstallForSelection(const Selection &target
                 next.versionDirectory = dir;
                 if (effective.bootstrap && components::hasCoreChange(next)) {
                     const auto candidates = candidatesFor(plan, target, catalog, true);
-                    const QString text = bootstrapCoreMessage() + QStringLiteral(" 因此不能为 %1 启用已生效的补丁/替换；请先移除它们，或选择保留当前组件。")
+                    const StateText text = componentText("components.error.bootstrap_cannot_enable_core_for_loader")
                                                .arg(loaderLabel(target.loader, target.loaderVersion));
                     setSessionConflictFor(id, target, text, candidates);
                     if (!candidates.isEmpty()) {
-                        setStatus(text + QStringLiteral(" 本次未改动实例。"));
+                        setStatus(componentText("components.conflict.not_changed").arg(text));
                     } else {
-                        setStatus(text + QStringLiteral(" 没有可证明兼容的备选，保留现状。"));
+                        setStatus(componentText("components.conflict.retained").arg(text));
                     }
                     return false;
                 }
@@ -862,17 +875,17 @@ bool ComponentManager::Private::startInstallForSelection(const Selection &target
                     next.optiFineHash.clear();
                 }
                 if (next == plan) {
-                    setError(QString());
-                    setStatus(QStringLiteral("所选组件与当前实例一致，无需更改。"));
+                    setError(StateText());
+                    setStatus(componentText("components.status.selection_unchanged"));
                     return true;
                 }
                 QString storeError;
                 if (!storePtr()->applyComponents(id, next, &storeError)) {
-                    const auto detail = !storeError.isEmpty() ? storeError : QStringLiteral("保存实例索引失败");
-                    return fail(QStringLiteral("无法保存组件变更：") + detail);
+                    const auto detail = !storeError.isEmpty() ? storeError : componentText("components.error.save_index_failed");
+                    return fail(componentText("components.error.save_components_failed").arg(detail));
                 }
-                setError(QString());
-                setStatus(QStringLiteral("已切换组件：%1（复用本机已安装的版本，未下载）。").arg(describePlan(next)));
+                setError(StateText());
+                setStatus(componentText("components.status.components_switched").arg(describePlan(next)));
                 q->changed(id);
                 return true;
             }
@@ -880,13 +893,13 @@ bool ComponentManager::Private::startInstallForSelection(const Selection &target
     }
 
     // 3. 需要下载：通过安装器完成安装，installFinished 后再检查并切换。
-    if (installer->installing()) return fail(QStringLiteral("安装器正在执行另一个任务，请稍候。"));
+    if (installer->installing()) return fail(componentText("components.error.installer_busy"));
     if (!installer->installReady()) {
         QString detail = installer->installBlockedReason().trimmed();
         if (detail.isEmpty()) detail = installer->installError().trimmed();
         if (detail.isEmpty()) detail = installer->optiFineStatus().trimmed();
-        if (detail.isEmpty()) detail = QStringLiteral("安装器尚未就绪（版本预览或下载列表仍在读取）");
-        return fail(QStringLiteral("当前选择还不能安装：") + detail);
+        if (detail.isEmpty()) detail = componentText("components.error.installer_not_ready_detail");
+        return fail(componentText("components.error.selection_not_installable").arg(detail));
     }
     session.target = target;
     session.installPending = true;
@@ -896,15 +909,15 @@ bool ComponentManager::Private::startInstallForSelection(const Selection &target
         session.installPending = false;
         QString detail = installer->installBlockedReason().trimmed();
         if (detail.isEmpty()) detail = installer->installError().trimmed();
-        if (detail.isEmpty()) detail = QStringLiteral("安装器未开始安装");
-        return fail(QStringLiteral("无法开始安装：") + detail);
+        if (detail.isEmpty()) detail = componentText("components.error.installer_did_not_start");
+        return fail(componentText("components.error.install_start_failed").arg(detail));
     }
     setBusy(true);
-    setError(QString());
+    setError(StateText());
     QString what = QStringLiteral("Minecraft ") + target.minecraft;
     if (target.loader != QStringLiteral("none")) what += QStringLiteral(" · ") + loaderLabel(target.loader, target.loaderVersion);
     if (!target.optiFine.isEmpty()) what += QStringLiteral(" · OptiFine ") + target.optiFine;
-    setStatus(QStringLiteral("正在安装 %1…（下载并校验组件文件；完成后检查并切换，失败不改动实例）").arg(what));
+    setStatus(componentText("components.status.installing").arg(what));
     return true;
 }
 
@@ -912,11 +925,11 @@ bool ComponentManager::Private::applyInstallResult()
 {
     const QString id = session.id;
     noteActor(id);
-    if (!installer) return fail(QStringLiteral("没有配置安装器。"));
+    if (!installer) return fail(componentText("components.error.no_installer"));
     if (!guardAllows(id)) return false;
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     const InstallResult result = installer->lastInstallResult();
     const Selection target = session.target;
@@ -965,12 +978,12 @@ bool ComponentManager::Private::applyInstallResult()
                 dir = vanilla->directory;
         }
     }
-    if (dir.isEmpty()) return fail(QStringLiteral("安装已完成，但没有找到可用的版本目录；实例保持原状。"));
+    if (dir.isEmpty()) return fail(componentText("components.error.install_no_version_dir"));
     Profile effective;
     if (!inspectProfile(dir, &effective))
-        return fail(QStringLiteral("安装产物不是可用的版本目录（%1）；实例保持原状。").arg(dir));
+        return fail(componentText("components.error.install_product_invalid").arg(dir));
     if (effective.baseId != next.minecraft)
-        return fail(QStringLiteral("安装产物的游戏版本 %1 与所选版本 %2 不一致；实例保持原状。")
+        return fail(componentText("components.error.install_product_version_mismatch")
                         .arg(effective.baseId, next.minecraft));
     next.versionDirectory = dir;
 
@@ -981,7 +994,7 @@ bool ComponentManager::Private::applyInstallResult()
         QString modError;
         if (!resolveManagedOptiFineMod(instance.directory, plan, result, next.minecraft, next.optiFine,
                                        &fileName, &hash, &modError))
-            return fail(modError + QStringLiteral("；实例保持原状。"));
+            return fail(componentText("components.error.install_failed_instance_unchanged").arg(modError));
         next.optiFineMod = fileName;
         next.optiFineHash = hash;
     }
@@ -991,7 +1004,7 @@ bool ComponentManager::Private::applyInstallResult()
 
     // 应用前再次核对：启动方式与补丁、OptiFine 组合的兼容依据。
     if (effective.bootstrap && components::hasCoreChange(next))
-        return fail(bootstrapCoreMessage() + QStringLiteral(" 安装已完成但未应用，实例保持原状。"));
+        return fail(componentText("components.error.bootstrap_install_not_applied"));
     if (!next.optiFine.isEmpty() && next.loader != QStringLiteral("none")) {
         const OptiFineCatalog *catalog = installer->optiFineCatalog().loaded ? &installer->optiFineCatalog() : nullptr;
         const OptiFineBuild *entry = catalog && catalog->gameVersion == next.minecraft ? catalog->build(next.optiFine) : nullptr;
@@ -999,19 +1012,19 @@ bool ComponentManager::Private::applyInstallResult()
         const auto compat = evaluateOptiFineCombination(next.minecraft, next.loader, next.loaderVersion, build, catalog);
         if (!compat.installable()) {
             QString reason = !compat.reason.isEmpty() ? compat.reason : compat.summary;
-            if (reason.isEmpty()) reason = QStringLiteral("安装结果未能通过发布方兼容核对");
-            return fail(reason + QStringLiteral(" 安装已完成但未应用，实例保持原状。"));
+            if (reason.isEmpty()) reason = componentText("components.error.install_compat_check_failed");
+            return fail(componentText("components.error.install_not_applied_reason").arg(reason));
         }
     }
 
     QString storeError;
     if (!storePtr()->applyComponents(id, next, &storeError)) {
-        const auto detail = !storeError.isEmpty() ? storeError : QStringLiteral("保存实例索引失败");
-        return fail(QStringLiteral("安装完成但无法应用组件：") + detail + QStringLiteral("；实例保持原状。"));
+        const auto detail = !storeError.isEmpty() ? storeError : componentText("components.error.save_index_failed");
+        return fail(componentText("components.error.install_apply_failed").arg(detail));
     }
-    setError(QString());
-    setStatus((session.repair ? QStringLiteral("修复完成，已重新核对并应用组件：")
-                               : QStringLiteral("已应用组件：")) + describePlan(next) + QStringLiteral("。"));
+    setError(StateText());
+    setStatus(session.repair ? componentText("components.status.repair_applied").arg(describePlan(next))
+                             : componentText("components.status.components_applied").arg(describePlan(next)));
     session.repair = false;
     return true;
 }
@@ -1027,8 +1040,8 @@ void ComponentManager::Private::onInstallFinished(bool ok)
     const InstallResult result = installer ? installer->lastInstallResult() : InstallResult{};
     if (result.cancelled) {
         setBusy(false);
-        setError(QString());
-        setStatus(QStringLiteral("已取消安装；实例组件未改动，已完成内容与断点保留，可稍后重试。"));
+        setError(StateText());
+        setStatus(componentText("components.status.install_cancelled"));
         q->cancelled();
         q->changed(id);
         if (release) releaseSession(true);
@@ -1041,8 +1054,8 @@ void ComponentManager::Private::onInstallFinished(bool ok)
             detail = installer->installError().trimmed();
             if (detail.isEmpty()) detail = installer->installStatusText().trimmed();
         }
-        fail(QStringLiteral("安装未完成，实例组件未改动：")
-             + (detail.isEmpty() ? QStringLiteral("安装器未给出原因") : detail));
+        fail(componentText("components.error.install_failed")
+                 .arg(detail.isEmpty() ? componentText("components.common.installer_no_reason") : detail));
         q->changed(id);
         if (release) releaseSession(true);
         return;
@@ -1056,20 +1069,20 @@ void ComponentManager::Private::onInstallFinished(bool ok)
 bool ComponentManager::Private::repair(const QString &id)
 {
     noteActor(id);
-    if (!installer) return fail(QStringLiteral("没有配置安装器（versionInstaller），不能修复组件。"));
+    if (!installer) return fail(componentText("components.error.no_installer_repair"));
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     if (!session.active || session.id != id) {
         if (!guardAllows(id)) return false;
     }
     if (session.active && session.id != id)
-        return fail(QStringLiteral("另一个实例的安装会话正在使用安装器；请先关闭其安装面板。"));
+        return fail(componentText("components.error.other_session_using_installer"));
     const QString gameRoot = gameRootFor(instance, plan);
     const QList<Profile> profiles = scanProfiles(gameRoot);
     if (effectiveBootstrap(plan, profiles) && components::hasCoreChange(plan))
-        return fail(bootstrapCoreMessage() + QStringLiteral(" 无法修复当前组件，请先移除补丁/替换或切换加载器。"));
+        return fail(componentText("components.error.bootstrap_repair_blocked"));
     const bool reusingPanelSession = session.active && session.id == id;
     const QString previousOwner = reusingPanelSession ? id : preselectOwnerId;
     const bool foreignOwner = !reusingPanelSession && !previousOwner.isEmpty() && previousOwner != id;
@@ -1083,7 +1096,7 @@ bool ComponentManager::Private::repair(const QString &id)
         // 并保留终态说明；若安装面板已通过 beginInstall 打开（复用其会话），则由面板 endInstall 释放。
         session.releaseAfterFinish = true;
     } else if (session.installPending) {
-        return fail(QStringLiteral("安装正在进行，请等待完成。"));
+        return fail(componentText("components.error.busy_wait_done"));
     }
     session.plan = plan;
     session.targetVersion = plan.minecraft;
@@ -1096,9 +1109,9 @@ bool ComponentManager::Private::repair(const QString &id)
     session.autoStartInstall = true;
     session.hasDeferredAlternative = false;
     clearConflictFor(id);
-    setError(QString());
+    setError(StateText());
     setBusy(true);
-    setStatus(QStringLiteral("正在准备修复：读取版本与组件选择…（全部文件走完整安装，已校验内容复用，缺失或损坏的重新下载）"));
+    setStatus(componentText("components.status.repair_preparing"));
     if (!reusingPanelSession) {
         // 无面板的修复同样是一次新的预选：清理其他实例遗留的 OptiFine 构建/本地包，但不动本实例的加载器选择。
         session.settingUp = true;
@@ -1122,20 +1135,20 @@ bool ComponentManager::beginInstall(const QString &id)
 bool ComponentManager::applyInstall(const QString &id)
 {
     d->noteActor(id);
-    if (d->busy) return d->fail(QStringLiteral("正在安装或修复组件，请等待完成。"));
+    if (d->busy) return d->fail(componentText("components.error.busy_apply_install"));
     if (d->activeId != id || id.isEmpty())
-        return d->fail(QStringLiteral("当前没有为该实例打开的安装会话；请先打开安装面板。"));
+        return d->fail(componentText("components.error.no_open_install_session"));
     if (!d->guardAllows(id)) return false;
-    if (!d->installer) return d->fail(QStringLiteral("没有配置安装器（versionInstaller），不能安装组件。"));
+    if (!d->installer) return d->fail(componentText("components.error.no_installer_install"));
     if (!d->session.active || d->session.id != id)
-        return d->fail(QStringLiteral("安装会话已失效；请重新打开安装面板。"));
+        return d->fail(componentText("components.error.install_session_expired"));
     if (!d->session.initialSetupDone) {
         d->advanceSetup();
         if (!d->session.initialSetupDone)
-            return d->fail(QStringLiteral("正在读取版本与组件列表，请稍候再安装。"));
+            return d->fail(componentText("components.error.loading_wait_install"));
     }
     const Selection sel = d->currentSelection();
-    if (sel.minecraft.isEmpty()) return d->fail(QStringLiteral("请先选择 Minecraft 版本。"));
+    if (sel.minecraft.isEmpty()) return d->fail(componentText("components.error.choose_minecraft_version"));
     return d->startInstallForSelection(sel, false);
 }
 
@@ -1159,7 +1172,7 @@ void ComponentManager::endInstall(const QString &id)
         if (d->session.installPending) {
             d->session.releaseAfterFinish = true;
             if (d->installer && d->installer->installing()) d->installer->cancel();
-            d->setStatus(QStringLiteral("正在取消安装并关闭安装会话…（实例组件不变）"));
+            d->setStatus(componentText("components.status.cancelling_and_closing"));
             return;
         }
         // 修复准备阶段尚未开始下载：直接终止并释放。
@@ -1176,12 +1189,12 @@ void ComponentManager::cancel()
 {
     d->noteActor(d->session.id);
     if (!d->busy) {
-        d->setStatus(QStringLiteral("当前没有正在进行的安装。"));
+        d->setStatus(componentText("components.status.no_active_install"));
         return;
     }
     if (d->session.installPending) {
         if (d->installer && d->installer->installing()) d->installer->cancel();
-        d->setStatus(QStringLiteral("正在取消安装…（已完成内容与断点保留，实例组件不变）"));
+        d->setStatus(componentText("components.status.cancelling_install"));
         return;
     }
     const bool release = d->session.releaseAfterFinish;
@@ -1189,7 +1202,7 @@ void ComponentManager::cancel()
     d->session.repair = false;
     d->session.releaseAfterFinish = false;
     d->setBusy(false);
-    d->setStatus(QStringLiteral("已取消修复准备；实例组件未改动。"));
+    d->setStatus(componentText("components.status.repair_prepare_cancelled"));
     // 无面板的 repair 在准备阶段取消也要释放 activeId，保留上面的终态说明；面板已打开时保留会话。
     if (release) d->releaseSession(true);
 }

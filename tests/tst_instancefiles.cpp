@@ -3,6 +3,7 @@
 // 真实 servers.dat（写回 raw NBT、兼容读取旧 gzip）与损坏保护、世界与截图、窗口固定实例与 11 个分区、
 // 启动/结束进程确认、运行中保护、启动失败与实例被删除、设置开关/Java 指派/备注、导出 LQJ 窗口清理。
 // 窗口测试用 FakeInstances 注入与运行时一致的实例接口；InstanceFiles 与 InstanceStore 均为真实实现。
+#include "i18n.h"
 #include "instancefiles.h"
 #include "instances.h"
 
@@ -21,9 +22,11 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QScopedPointer>
 #include <QSet>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
@@ -162,6 +165,8 @@ public:
     QString errorText;
     bool failLaunch = false;
     bool failUpdate = false;
+    // 模拟真实控制器：instanceDetails 每次按当前界面语言渲染 loaderText/javaText。
+    bool localizedDetail = false;
     int launchCount = 0;
     int stopCount = 0;
     QHash<QString, QVariantMap> data;
@@ -183,7 +188,15 @@ public:
         emit launchChanged();
     }
 
-    Q_INVOKABLE QVariantMap instanceDetails(const QString &id) { return data.value(id); }
+    Q_INVOKABLE QVariantMap instanceDetails(const QString &id)
+    {
+        QVariantMap map = data.value(id);
+        if (localizedDetail && !map.isEmpty()) {
+            map.insert(QStringLiteral("loaderText"), i18n::text("instance.loader.vanilla"));
+            map.insert(QStringLiteral("javaText"), i18n::text("instance.java.summary.follow"));
+        }
+        return map;
+    }
 
     Q_INVOKABLE bool updateInstance(const QString &id, const QVariantMap &values)
     {
@@ -308,6 +321,58 @@ void seedFake(FakeInstances &fake, const GameInstance &instance, const QVariantM
     fake.data.insert(instance.id, map);
 }
 
+// 语言切换测试用：把 HOME / XDG_DATA_HOME 隔离到临时目录，避免读写玩家真实的 language.txt 与设置。
+struct TempAppData {
+    QTemporaryDir dir;
+    QByteArray oldXdg;
+    bool hadXdg = false;
+    QByteArray oldHome;
+    bool hadHome = false;
+
+    TempAppData()
+    {
+        hadXdg = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        oldXdg = qgetenv("XDG_DATA_HOME");
+        qputenv("XDG_DATA_HOME", (dir.path() + QStringLiteral("/share")).toUtf8());
+        hadHome = qEnvironmentVariableIsSet("HOME");
+        oldHome = qgetenv("HOME");
+        QDir().mkpath(dir.path() + QStringLiteral("/home"));
+        qputenv("HOME", (dir.path() + QStringLiteral("/home")).toUtf8());
+    }
+    ~TempAppData()
+    {
+        if (hadXdg) qputenv("XDG_DATA_HOME", oldXdg);
+        else qunsetenv("XDG_DATA_HOME");
+        if (hadHome) qputenv("HOME", oldHome);
+        else qunsetenv("HOME");
+    }
+};
+
+// 窗口/分区里声明的文件对话框（含 id 的 FileDialog 是 QObject 子对象，不一定是可见项）。
+QList<QObject *> findFileDialogs(QObject *root)
+{
+    QList<QObject *> result;
+    if (!root) return result;
+    const auto objects = root->findChildren<QObject *>();
+    for (QObject *object : objects) {
+        const QMetaObject *meta = object->metaObject();
+        if (!QString::fromLatin1(meta->className()).contains(QStringLiteral("FileDialog"))) continue;
+        if (meta->indexOfProperty("acceptLabel") < 0 || meta->indexOfProperty("rejectLabel") < 0
+            || meta->indexOfProperty("fileMode") < 0 || meta->indexOfProperty("title") < 0)
+            continue;
+        result << object;
+    }
+    return result;
+}
+
+QObject *fileDialogTitled(QObject *root, const QString &title)
+{
+    for (QObject *dialog : findFileDialogs(root)) {
+        if (dialog->property("title").toString() == title) return dialog;
+    }
+    return nullptr;
+}
+
 QObject *findByName(QObject *root, const QString &name)
 {
     if (!root) return nullptr;
@@ -419,6 +484,10 @@ struct QmlFixture {
         engine.rootContext()->setContextProperty(QStringLiteral("instances"), &fake);
         engine.rootContext()->setContextProperty(QStringLiteral("instanceFiles"), &files);
         engine.rootContext()->setContextProperty(QStringLiteral("settings"), &fakeSettings);
+        // 与 main.cpp 相同：注入 i18n 上下文，并在语言切换后让引擎重新求值 qsTrId 绑定。
+        I18n *i18nContext = I18n::instance();
+        engine.rootContext()->setContextProperty(QStringLiteral("i18n"), i18nContext);
+        QObject::connect(i18nContext, &I18n::languageChanged, &engine, [this] { engine.retranslate(); });
     }
     ~QmlFixture() { cleanup(); }
 
@@ -1339,7 +1408,7 @@ private slots:
         const QList<Section> sections = {
             {"Minecraft 日志", "logs", "instancePane-logs"},
             {"版本", "version", "instancePane-version"},
-            {"Mod", "mods", "instancePane-mods"},
+            {"模组", "mods", "instancePane-mods"},
             {"资源包", "resourcepacks", "instancePane-resourcepacks"},
             {"光影包", "shaderpacks", "instancePane-shaderpacks"},
             {"备注", "notes", "instancePane-notes"},
@@ -1377,7 +1446,7 @@ private slots:
         pressItem(findText(win->contentItem(), QStringLiteral("Minecraft 日志")));
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("logTextArea")), 5000);
         QTRY_VERIFY(visibleItem(win, QStringLiteral("logTextArea"))->property("text").toString().contains(QStringLiteral("Alpha error line")));
-        pressItem(findText(win->contentItem(), QStringLiteral("Mod")));
+        pressItem(findText(win->contentItem(), QStringLiteral("模组")));
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("fileList")), 5000);
         QTRY_VERIFY(findText(win->contentItem(), QStringLiteral("demo.jar")));
         pressItem(findText(win->contentItem(), QStringLiteral("世界")));
@@ -1504,7 +1573,7 @@ private slots:
         QVERIFY(fixture.win);
         QQuickWindow *win = fixture.win.data();
 
-        pressItem(findText(win->contentItem(), QStringLiteral("Mod")));
+        pressItem(findText(win->contentItem(), QStringLiteral("模组")));
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-mods")), 5000);
         QTRY_VERIFY(findText(win->contentItem(), QStringLiteral("demo.jar")));
         QVERIFY(findText(win->contentItem(), QStringLiteral("off.jar")));
@@ -1553,8 +1622,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-shaderpacks")), 5000);
         QTRY_VERIFY(findText(win->contentItem(), QStringLiteral("shine.zip")));
         QVERIFY(!findText(win->contentItem(), QStringLiteral("pack.zip")));
-        // 切回 Mod：列表回到 mods/。
-        pressItem(findText(win->contentItem(), QStringLiteral("Mod")));
+        // 切回模组：列表回到 mods/。
+        pressItem(findText(win->contentItem(), QStringLiteral("模组")));
         QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-mods")), 5000);
         QTRY_VERIFY(findText(win->contentItem(), QStringLiteral("demo.jar")));
         QVERIFY(!findText(win->contentItem(), QStringLiteral("shine.zip")));
@@ -1828,6 +1897,234 @@ private slots:
         auto *notesFinal = visibleItem(win, QStringLiteral("notesTextArea"));
         QVERIFY(notesFinal);
         QTRY_COMPARE(notesFinal->property("text").toString(), QStringLiteral("自动保存的第二次修改"));
+        fixture.assertNoWarnings();
+    }
+
+    // 语言热切换：打开中的实例管理窗口重读 locale-dependent 只读详情（加载器/Java 说明），
+    // 不清原始数据（名称/分组/未保存备注草稿）与窗口状态（当前分区）；FileDialog 操作标签同步切换。
+    void windowLanguageSwitchRefreshesDetailText()
+    {
+        TempAppData appData;
+        const QString appDataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QVERIFY2(!appDataPath.isEmpty() && appDataPath.startsWith(appData.dir.path()),
+                 qPrintable(QStringLiteral("AppDataLocation 未隔离到临时目录：%1").arg(appDataPath)));
+        I18n *i18nContext = I18n::instance();
+        QVERIFY(i18nContext);
+        QVERIFY(i18nContext->setLanguage(QStringLiteral("zh_CN")));
+        const auto restoreLanguage = qScopeGuard([i18nContext] { i18nContext->setLanguage(QStringLiteral("zh_CN")); });
+
+        QmlFixture fixture;
+        auto a = fixture.base.makeInstance(QStringLiteral("Alpha"));
+        fixture.fake.localizedDetail = true;
+        seedFake(fixture.fake, a, {{QStringLiteral("group"), QStringLiteral("生存")}});
+        seedInstanceFiles(fixture.base, fixture.files, a);
+        fixture.load(a.id);
+        QVERIFY(fixture.win);
+        QQuickWindow *win = fixture.win.data();
+
+        // 初始简中：分区键「模组」、头部加载器说明「原版」都来自稳定键/控制器当前语言。
+        QTRY_VERIFY(findText(win->contentItem(), QStringLiteral("模组")));
+        QVERIFY(!findText(win->contentItem(), QStringLiteral("Mods")));
+        auto *versionLine = visibleItem(win, QStringLiteral("instanceVersionLine"));
+        QVERIFY(versionLine);
+        QTRY_VERIFY(versionLine->property("text").toString().contains(QStringLiteral("原版")));
+        QVERIFY(findText(win->contentItem(), QStringLiteral("生存")));
+
+        // 日志分区导出（保存）对话框：简中操作标签为 保存/取消。
+        QObject *exportDialog = fileDialogTitled(win, QStringLiteral("导出日志"));
+        QVERIFY2(exportDialog, "日志分区应有导出日志 FileDialog");
+        QCOMPARE(exportDialog->property("acceptLabel").toString(), QStringLiteral("保存"));
+        QCOMPARE(exportDialog->property("rejectLabel").toString(), QStringLiteral("取消"));
+
+        // 模组分区添加（多选）对话框：简中操作标签为 打开/取消。
+        pressItem(findText(win->contentItem(), QStringLiteral("模组")));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-mods")), 5000);
+        QObject *addDialog = fileDialogTitled(win, QStringLiteral("添加 Mod 文件"));
+        QVERIFY2(addDialog, "模组分区应有添加文件 FileDialog");
+        QCOMPARE(addDialog->property("acceptLabel").toString(), QStringLiteral("打开"));
+        QCOMPARE(addDialog->property("rejectLabel").toString(), QStringLiteral("取消"));
+
+        // 设置分区：Java 说明是 locale-dependent 只读实例文本；对话框为 OpenFile 打开/取消。
+        pressItem(findText(win->contentItem(), QStringLiteral("设置")));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-settings")), 5000);
+        auto *javaText = visibleItem(win, QStringLiteral("settingsJavaText"));
+        QVERIFY(javaText);
+        QTRY_VERIFY(javaText->property("text").toString().contains(QStringLiteral("跟随启动检查结果")));
+        QVERIFY(javaText->property("text").toString().contains(QStringLiteral("实例 Java")));
+        QObject *javaDialog = fileDialogTitled(win, QStringLiteral("选择 Java 可执行文件"));
+        QVERIFY2(javaDialog, "设置分区应有选择 Java 的 FileDialog");
+        QCOMPARE(javaDialog->property("acceptLabel").toString(), QStringLiteral("打开"));
+        QCOMPARE(javaDialog->property("rejectLabel").toString(), QStringLiteral("取消"));
+
+        // 切到英文：打开中的窗口/分区立即刷新（qsTrId、稳定键分区标签、控制器只读详情）。
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("en_US")), qPrintable(i18nContext->lastError()));
+        QTRY_VERIFY(findText(win->contentItem(), QStringLiteral("Mods")));
+        QVERIFY(!findText(win->contentItem(), QStringLiteral("模组")));
+        QTRY_VERIFY(versionLine->property("text").toString().contains(QStringLiteral("Vanilla")));
+        QVERIFY(!versionLine->property("text").toString().contains(QStringLiteral("原版")));
+        QVERIFY2(visibleItem(win, QStringLiteral("instancePane-settings")), "语言切换不应重置当前分区");
+        QCOMPARE(win->property("currentSection").toString(), QStringLiteral("settings"));
+        QTRY_VERIFY(visibleItem(win, QStringLiteral("settingsJavaText"))->property("text").toString()
+                        .contains(QStringLiteral("Follow startup check result")));
+        QVERIFY(visibleItem(win, QStringLiteral("settingsJavaText"))->property("text").toString()
+                    .contains(QStringLiteral("Instance Java")));
+        // 原始数据（实例名称/分组）直通，不随语言翻译；FileDialog 标签切换为英文 Open/Cancel。
+        QVERIFY(findText(win->contentItem(), QStringLiteral("Alpha")));
+        QVERIFY(findText(win->contentItem(), QStringLiteral("生存")));
+        QObject *javaDialogEn = fileDialogTitled(win, QStringLiteral("Select Java executable file"));
+        QVERIFY2(javaDialogEn, "设置分区 FileDialog 标题应随重译更新");
+        QCOMPARE(javaDialogEn->property("acceptLabel").toString(), QStringLiteral("Open"));
+        QCOMPARE(javaDialogEn->property("rejectLabel").toString(), QStringLiteral("Cancel"));
+
+        // 英文下切到模组分区：添加文件 FileDialog 为 Open/Cancel；再切到备注写下未保存草稿。
+        pressItem(findText(win->contentItem(), QStringLiteral("Mods")));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-mods")), 5000);
+        QObject *addDialogEn = fileDialogTitled(win, QStringLiteral("Add Mod File"));
+        QVERIFY2(addDialogEn, "模组分区 FileDialog 标题应随重译更新");
+        QCOMPARE(addDialogEn->property("acceptLabel").toString(), QStringLiteral("Open"));
+        QCOMPARE(addDialogEn->property("rejectLabel").toString(), QStringLiteral("Cancel"));
+        pressItem(findText(win->contentItem(), QStringLiteral("Notes")));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-notes")), 5000);
+        auto *notesArea = visibleItem(win, QStringLiteral("notesTextArea"));
+        QVERIFY(notesArea);
+        notesArea->setProperty("text", QStringLiteral("草稿备注"));
+        QTRY_VERIFY(visibleItem(win, QStringLiteral("notesDirtyLabel"))->property("text").toString()
+                        .contains(QStringLiteral("unsaved changes")));
+
+        // 备注草稿存在时切回简中：只刷新只读文本，不清草稿、不切走分区、不改原始备注数据。
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("zh_CN")), qPrintable(i18nContext->lastError()));
+        QTRY_VERIFY(findText(win->contentItem(), QStringLiteral("模组")));
+        QTRY_VERIFY(versionLine->property("text").toString().contains(QStringLiteral("原版")));
+        QCOMPARE(win->property("currentSection").toString(), QStringLiteral("notes"));
+        QVERIFY2(visibleItem(win, QStringLiteral("instancePane-notes")), "语言切换不应卸载当前分区");
+        QCOMPARE(visibleItem(win, QStringLiteral("notesTextArea"))->property("text").toString(), QStringLiteral("草稿备注"));
+        QTRY_COMPARE(visibleItem(win, QStringLiteral("notesDirtyLabel"))->property("text").toString(), QStringLiteral("有未保存的修改"));
+        QVERIFY2(!fixture.fake.data.value(a.id).value("notes").toString().contains(QStringLiteral("草稿备注")),
+                 "语言切换不应自动保存或改写备注原始数据");
+        // 切换后草稿仍可正常保存（证明草稿未被失效/清空）。
+        pressItem(visibleItem(win, QStringLiteral("notesSaveButton")));
+        QTRY_COMPARE(fixture.fake.data.value(a.id).value("notes").toString(), QStringLiteral("草稿备注"));
+        fixture.assertNoWarnings();
+    }
+
+    // 语言热切换：文件服务失败原因/提示按稳定消息快照重渲染，不重跑动作或文件 I/O。
+    // 覆盖：启停冲突、原始键样/%2 文件名、局部稳定键提示、控制器清除/刷新后的错误快照。
+    void languageSwitchRerendersFileErrorsAndSnapshots()
+    {
+        TempAppData appData;
+        const QString appDataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QVERIFY2(!appDataPath.isEmpty() && appDataPath.startsWith(appData.dir.path()),
+                 qPrintable(QStringLiteral("AppDataLocation 未隔离到临时目录：%1").arg(appDataPath)));
+        I18n *i18nContext = I18n::instance();
+        QVERIFY(i18nContext);
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("zh_CN")), qPrintable(i18nContext->lastError()));
+        const auto restoreLanguage = qScopeGuard([i18nContext] { i18nContext->setLanguage(QStringLiteral("zh_CN")); });
+
+        QmlFixture fixture;
+        auto a = fixture.base.makeInstance(QStringLiteral("Alpha"));
+        seedFake(fixture.fake, a);
+        seedInstanceFiles(fixture.base, fixture.files, a);
+        // 启停冲突：启用 .disabled 时目标同名已存在；另放原始键样/%2 文件名验证不查表、不重格式化。
+        putFile(a.directory + "/mods/clash.jar", "clash");
+        putFile(a.directory + "/mods/clash.jar.disabled", "clash-off");
+        putFile(a.directory + "/mods/%2.jar", "percent");
+        putFile(a.directory + "/mods/%2.jar.disabled", "percent-off");
+        putFile(a.directory + "/mods/imports.files.error.entry_missing", "key-like");
+        putFile(a.directory + "/mods/imports.files.error.entry_missing.disabled", "key-like-off");
+        fixture.load(a.id);
+        QVERIFY(fixture.win);
+        QQuickWindow *win = fixture.win.data();
+        pressItem(findText(win->contentItem(), QStringLiteral("模组")));
+        QTRY_VERIFY_WITH_TIMEOUT(visibleItem(win, QStringLiteral("instancePane-mods")), 5000);
+        QQuickItem *pane = visibleItem(win, QStringLiteral("instancePane-mods"));
+        QVERIFY(pane);
+        const int initialCount = visibleItem(win, QStringLiteral("fileList"))->property("count").toInt();
+        QCOMPARE(initialCount, 8);
+        auto statusText = [&]() {
+            QQuickItem *label = visibleItem(win, QStringLiteral("fileStatusLabel"));
+            return label ? label->property("text").toString() : QString();
+        };
+        auto toggleEntry = [&](const QString &name, bool enabled) {
+            QVariantMap entry;
+            entry.insert(QStringLiteral("path"), QStringLiteral("mods/") + name);
+            entry.insert(QStringLiteral("enabled"), enabled);
+            entry.insert(QStringLiteral("displayName"), name.endsWith(QStringLiteral(".disabled"))
+                                                             ? name.left(name.size() - 9) : name);
+            QVERIFY(QMetaObject::invokeMethod(pane, "toggle", Q_ARG(QVariant, QVariant(entry))));
+        };
+
+        // 1. 局部稳定键提示：禁用 demo.jar 后提示随语言切换重渲染，不重复执行禁用动作。
+        toggleEntry(QStringLiteral("demo.jar"), true);
+        QTRY_VERIFY(QFileInfo::exists(a.directory + "/mods/demo.jar.disabled"));
+        QTRY_COMPARE(statusText(), QStringLiteral("已禁用 demo.jar"));
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("en_US")), qPrintable(i18nContext->lastError()));
+        QTRY_COMPARE(statusText(), QStringLiteral("Disabled demo.jar"));
+        QVERIFY(!QFileInfo::exists(a.directory + "/mods/demo.jar"));
+        QVERIFY(QFileInfo::exists(a.directory + "/mods/demo.jar.disabled"));
+
+        // 2. 启停冲突只触发一次：切到英文后从同一稳定消息快照重渲染，不重跑动作。
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("zh_CN")), qPrintable(i18nContext->lastError()));
+        toggleEntry(QStringLiteral("clash.jar.disabled"), false);
+        const QString clashZh = QStringLiteral("无法启用 clash.jar.disabled：已存在同名条目 clash.jar");
+        const QString clashEn = QStringLiteral("Unable Enable clash.jar.disabled: Entry with the same name already exists clash.jar");
+        QTRY_COMPARE(statusText(), clashZh);
+        const QVariantMap clashSnapshot = fixture.files.errorMessage();
+        const qint64 clashToken = clashSnapshot.value(QStringLiteral("token")).toLongLong();
+        QVERIFY(clashToken > 0);
+        QCOMPARE(clashSnapshot.value(QStringLiteral("text")).toString(), clashZh);
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("en_US")), qPrintable(i18nContext->lastError()));
+        QTRY_COMPARE(statusText(), clashEn);
+        QCOMPARE(fixture.files.errorMessage().value(QStringLiteral("token")).toLongLong(), clashToken);
+        QCOMPARE(fixture.files.lastError(), clashEn);
+        QVERIFY(QFileInfo::exists(a.directory + "/mods/clash.jar.disabled"));
+        QCOMPARE(readFile(a.directory + "/mods/clash.jar"), QByteArray("clash"));
+
+        // 3. 错误快照在控制器清除当前错误（entries 成功刷新）后仍存在：可按当前语言重渲染。
+        QVERIFY(fixture.files.entries(a.id, QStringLiteral("mods")).size() > 0);
+        QVERIFY(fixture.files.errorMessage().isEmpty());
+        QVERIFY(fixture.files.lastError().isEmpty());
+        QCOMPARE(fixture.files.messageText(clashToken), clashEn);
+        QTRY_COMPARE(statusText(), clashEn);
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("zh_CN")), qPrintable(i18nContext->lastError()));
+        QCOMPARE(fixture.files.messageText(clashToken), clashZh);
+        QTRY_COMPARE(statusText(), clashZh);
+        QVERIFY(fixture.files.errorMessage().isEmpty());
+
+        // 4. 原始键样/%2 文件名只作为原始参数直通：不反向查表、不被二次占位符格式化。
+        toggleEntry(QStringLiteral("imports.files.error.entry_missing.disabled"), false);
+        const QString keyLikeZh = QStringLiteral("无法启用 imports.files.error.entry_missing.disabled：已存在同名条目 imports.files.error.entry_missing");
+        QTRY_COMPARE(statusText(), keyLikeZh);
+        QVERIFY2(!statusText().contains(QStringLiteral("文件或目录不存在")), "原始键样文件名不得被反向查表翻译");
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("en_US")), qPrintable(i18nContext->lastError()));
+        const QString keyLikeEn = QStringLiteral("Unable Enable imports.files.error.entry_missing.disabled: Entry with the same name already exists imports.files.error.entry_missing");
+        QTRY_COMPARE(statusText(), keyLikeEn);
+        QVERIFY2(!statusText().contains(QStringLiteral("File or directory does not exist")), "原始键样文件名不得被反向查表翻译");
+
+        toggleEntry(QStringLiteral("%2.jar.disabled"), false);
+        const QString percentEn = QStringLiteral("Unable Enable %2.jar.disabled: Entry with the same name already exists %2.jar");
+        QTRY_COMPARE(statusText(), percentEn);
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("zh_CN")), qPrintable(i18nContext->lastError()));
+        const QString percentZh = QStringLiteral("无法启用 %2.jar.disabled：已存在同名条目 %2.jar");
+        QTRY_COMPARE(statusText(), percentZh);
+        QCOMPARE(readFile(a.directory + "/mods/%2.jar"), QByteArray("percent"));
+
+        // 5. addPaths 失败后先 refresh() 清除 InstanceFiles.error，再显示保存的失败快照；
+        // 切到英文仍从快照重渲染，且不重跑添加动作、不改列表/当前分区/文件内容。
+        const QVariantList insideUrls{QUrl::fromLocalFile(a.directory + "/mods/clash.jar")};
+        QVERIFY(QMetaObject::invokeMethod(pane, "addPaths", Q_ARG(QVariant, QVariant(insideUrls))));
+        const QString insideZh = QStringLiteral("不能添加实例目录内的文件：clash.jar");
+        const QString insideEn = QStringLiteral("Unable to add file in instance directory: clash.jar");
+        QTRY_COMPARE(statusText(), insideZh);
+        QVERIFY2(fixture.files.lastError().isEmpty(), qPrintable(fixture.files.lastError()));
+        QVERIFY(fixture.files.errorMessage().isEmpty());
+        QVERIFY2(i18nContext->setLanguage(QStringLiteral("en_US")), qPrintable(i18nContext->lastError()));
+        QTRY_COMPARE(statusText(), insideEn);
+        QVERIFY(fixture.files.lastError().isEmpty());
+        QCOMPARE(win->property("currentSection").toString(), QStringLiteral("mods"));
+        QVERIFY(visibleItem(win, QStringLiteral("instancePane-mods")));
+        QCOMPARE(visibleItem(win, QStringLiteral("fileList"))->property("count").toInt(), initialCount);
+        QVERIFY(findText(win->contentItem(), QStringLiteral("imports.files.error.entry_missing")));
+        QCOMPARE(readFile(a.directory + "/mods/clash.jar"), QByteArray("clash"));
         fixture.assertNoWarnings();
     }
 

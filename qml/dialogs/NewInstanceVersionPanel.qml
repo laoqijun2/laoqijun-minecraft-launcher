@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 // 新建实例窗口「自定义」页：搜索 / 类型过滤（默认正式版）/ 版本表（版本、发布时间、类型）
 // + 加载器族与构建选择。只读绑定 DownloadController（父窗口传入 creator）并调用其 Q_INVOKABLE；
@@ -53,7 +54,7 @@ Item {
             var familyStatus = panel.currentLoaderFamily.status || ""
             var controllerStatus = panel.controller.loaderStatus || ""
             if (familyStatus !== "" && controllerStatus !== "" && controllerStatus !== familyStatus)
-                return familyStatus + " · " + controllerStatus
+                return Format.formatArgs(qsTrId("download.newInstanceVersion.loaderStatus.both"), [familyStatus, controllerStatus])
             if (familyStatus !== "")
                 return familyStatus
         }
@@ -69,13 +70,13 @@ Item {
 
     // 类型过滤：默认正式版；全部 = 清空过滤。搜索期间版本模型忽略过滤（覆盖全部类型）。
     readonly property var filterOptions: [
-        { key: "release", label: "正式版" },
-        { key: "snapshot", label: "快照" },
-        { key: "beta", label: "Beta" },
-        { key: "alpha", label: "Alpha" },
-        { key: "aprilfools", label: "愚人节" },
-        { key: "experimental", label: "实验" },
-        { key: "all", label: "全部" }
+        { key: "release", label: qsTrId("download.newInstanceVersion.filter.release") },
+        { key: "snapshot", label: qsTrId("download.newInstanceVersion.filter.snapshot") },
+        { key: "beta", label: qsTrId("download.newInstanceVersion.filter.beta") },
+        { key: "alpha", label: qsTrId("download.newInstanceVersion.filter.alpha") },
+        { key: "aprilfools", label: qsTrId("download.newInstanceVersion.filter.aprilfools") },
+        { key: "experimental", label: qsTrId("download.newInstanceVersion.filter.experimental") },
+        { key: "all", label: qsTrId("download.newInstanceVersion.filter.all") }
     ]
     readonly property string activeFilter: {
         if (!panel.versionModel)
@@ -96,6 +97,15 @@ Item {
     readonly property real tagColumnWidth: Kirigami.Units.gridUnit * 5.5
     readonly property int rowHeight: Math.round(Kirigami.Units.gridUnit * 2.1)
     readonly property int headerHeight: Math.round(Kirigami.Units.gridUnit * 1.9)
+
+    // 类型过滤键 → 当前语言的显示名（供搜索提示与无障碍文案复用；未知键原样返回）。
+    function filterLabel(key) {
+        for (var i = 0; i < panel.filterOptions.length; ++i) {
+            if (panel.filterOptions[i].key === key)
+                return panel.filterOptions[i].label
+        }
+        return key
+    }
 
     function applyFilter(key) {
         if (!panel.versionModel)
@@ -177,19 +187,19 @@ Item {
         if (!panel.controller)
             return { text: "", level: "neutral" }
         if (panel.controller.selectedVersionId === "")
-            return { text: "请选择一个游戏版本。", level: "neutral" }
+            return { text: qsTrId("download.newInstanceVersion.status.selectVersion"), level: "neutral" }
         if (panel.previewLoading)
-            return { text: "正在准备安装清单…", level: "neutral" }
+            return { text: qsTrId("download.auto.preparingManifest"), level: "neutral" }
         if (panel.previewError !== "")
-            return { text: "无法读取版本详情：" + panel.previewError, level: "negative" }
+            return { text: qsTrId("download.common.previewReadFailed").arg(panel.previewError), level: "negative" }
         if (panel.previewGated)
-            return { text: "锁定下载源缺少这项元数据，无法生成安装清单。", level: "negative" }
+            return { text: qsTrId("download.newInstanceVersion.status.gated"), level: "negative" }
         if (!panel.controller.installReady) {
             var reason = panel.controller.installBlockedReason || ""
-            return { text: reason !== "" ? reason : "所选版本的安装清单尚未就绪。", level: "negative" }
+            return { text: reason !== "" ? reason : qsTrId("download.newInstanceVersion.status.notReady"), level: "negative" }
         }
         var summary = panel.controller.installSummary || {}
-        return { text: summary.summaryText || "安装清单已就绪。", level: "positive" }
+        return { text: summary.summaryText || qsTrId("download.newInstanceVersion.status.ready"), level: "positive" }
     }
     readonly property var installState: panel.installStatus()
 
@@ -207,8 +217,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 enabled: !panel.locked
-                placeholderText: "搜索版本号或类型（如 1.20、快照、Beta）"
-                Accessible.name: "搜索游戏版本"
+                placeholderText: qsTrId("download.newInstanceVersion.search.placeholder")
+                Accessible.name: qsTrId("download.newInstanceVersion.search.a11y")
                 selectByMouse: true
                 onTextEdited: if (panel.versionModel) panel.versionModel.setSearch(text)
                 onAccepted: if (panel.versionModel && panel.versionModel.rowCount() > 0) {
@@ -224,10 +234,10 @@ Item {
             }
             QQC2.Button {
                 objectName: "newInstanceRefreshButton"
-                text: "刷新"
+                text: qsTrId("download.newInstanceVersion.refresh")
                 icon.name: "view-refresh"
                 enabled: !panel.locked && !panel.catalogLoading && panel.controller !== null
-                Accessible.name: "刷新版本清单"
+                Accessible.name: qsTrId("download.newInstanceVersion.refresh.a11y")
                 onClicked: panel.refreshCatalog()
             }
         }
@@ -246,7 +256,7 @@ Item {
                     highlighted: panel.activeFilter === filterButton.modelData.key
                     enabled: !panel.locked
                     checkable: false
-                    Accessible.name: "筛选" + filterButton.modelData.label
+                    Accessible.name: qsTrId("download.newInstanceVersion.filter.a11y").arg(filterButton.modelData.label)
                     onClicked: panel.applyFilter(filterButton.modelData.key)
                 }
             }
@@ -256,7 +266,7 @@ Item {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             visible: panel.searchBypassesFilter
-            text: "搜索覆盖全部类型；清空搜索后恢复「" + (panel.activeFilter === "all" ? "全部" : panel.activeFilter) + "」过滤。"
+            text: qsTrId("download.newInstanceVersion.searchHint").arg(panel.filterLabel(panel.activeFilter))
             color: Kirigami.Theme.neutralTextColor
             font.pointSize: Kirigami.Theme.smallFont.pointSize
         }
@@ -283,21 +293,21 @@ Item {
                     QQC2.Label {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "版本"
+                        text: qsTrId("download.common.version")
                         font.bold: true
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.Label {
                         Layout.preferredWidth: panel.dateColumnWidth
                         horizontalAlignment: Text.AlignRight
-                        text: "发布时间"
+                        text: qsTrId("download.newInstanceVersion.column.date")
                         font.bold: true
                         color: Kirigami.Theme.neutralTextColor
                     }
                     QQC2.Label {
                         Layout.preferredWidth: panel.tagColumnWidth
                         horizontalAlignment: Text.AlignHCenter
-                        text: "类型"
+                        text: qsTrId("download.newInstanceVersion.column.type")
                         font.bold: true
                         color: Kirigami.Theme.neutralTextColor
                     }
@@ -322,7 +332,7 @@ Item {
                         focus: true
                         activeFocusOnTab: true
                         keyNavigationEnabled: true
-                        Accessible.name: "游戏版本列表"
+                        Accessible.name: qsTrId("download.newInstanceVersion.list.a11y")
                         QQC2.ScrollBar.vertical: QQC2.ScrollBar {
                             id: listScrollBar
                             objectName: "newInstanceVersionScrollBar"
@@ -344,10 +354,14 @@ Item {
                             readonly property bool selected: !rowDelegate.isHeader && panel.controller !== null
                                                              && panel.controller.selectedVersionId === rowDelegate.versionId
                             readonly property string accessibleText: rowDelegate.isHeader
-                                ? (rowDelegate.label + "，" + rowDelegate.count + " 个版本，" + (rowDelegate.expanded ? "已展开" : "已折叠"))
-                                : (rowDelegate.versionId + "，" + rowDelegate.tag + "，" + rowDelegate.releaseDate
-                                   + (rowDelegate.isLatestRelease ? "，最新正式版" : "")
-                                   + (rowDelegate.isLatestSnapshot ? "，最新快照" : ""))
+                                ? Format.formatArgs(qsTrId("download.newInstanceVersion.a11y.header"), [rowDelegate.label, rowDelegate.count, rowDelegate.expanded ? qsTrId("download.common.expanded") : qsTrId("download.common.collapsed")])
+                                : (rowDelegate.isLatestRelease && rowDelegate.isLatestSnapshot
+                                   ? Format.formatArgs(qsTrId("download.newInstanceVersion.a11y.rowLatestBoth"), [rowDelegate.versionId, rowDelegate.tag, rowDelegate.releaseDate])
+                                   : rowDelegate.isLatestRelease
+                                     ? Format.formatArgs(qsTrId("download.newInstanceVersion.a11y.rowLatestRelease"), [rowDelegate.versionId, rowDelegate.tag, rowDelegate.releaseDate])
+                                     : rowDelegate.isLatestSnapshot
+                                       ? Format.formatArgs(qsTrId("download.newInstanceVersion.a11y.rowLatestSnapshot"), [rowDelegate.versionId, rowDelegate.tag, rowDelegate.releaseDate])
+                                       : Format.formatArgs(qsTrId("download.newInstanceVersion.a11y.rowPlain"), [rowDelegate.versionId, rowDelegate.tag, rowDelegate.releaseDate]))
                             width: Math.max(0, versionListView.width - listScrollBar.implicitWidth - Kirigami.Units.smallSpacing)
                             height: rowDelegate.isHeader ? panel.headerHeight : panel.rowHeight
                             Accessible.role: rowDelegate.isHeader ? Accessible.Button : Accessible.ListItem
@@ -381,7 +395,7 @@ Item {
                                     QQC2.Label {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
-                                        text: rowDelegate.label + "（" + rowDelegate.count + "）"
+                                        text: Format.formatArgs(qsTrId("download.common.groupCount"), [rowDelegate.label, rowDelegate.count])
                                         font.bold: true
                                         elide: Text.ElideRight
                                         color: Kirigami.Theme.textColor
@@ -422,14 +436,14 @@ Item {
                                         }
                                         QQC2.Label {
                                             visible: rowDelegate.isLatestRelease
-                                            text: "最新正式版"
+                                            text: qsTrId("download.common.latestRelease")
                                             font.pointSize: Kirigami.Theme.smallFont.pointSize
                                             color: rowDelegate.selected ? Kirigami.Theme.highlightedTextColor
                                                                         : Kirigami.Theme.positiveTextColor
                                         }
                                         QQC2.Label {
                                             visible: rowDelegate.isLatestSnapshot
-                                            text: "最新快照"
+                                            text: qsTrId("download.common.latestSnapshot")
                                             font.pointSize: Kirigami.Theme.smallFont.pointSize
                                             color: rowDelegate.selected ? Kirigami.Theme.highlightedTextColor
                                                                         : Kirigami.Theme.neutralTextColor
@@ -489,14 +503,14 @@ Item {
                             wrapMode: Text.Wrap
                             text: {
                                 if (panel.catalogLoading && !panel.catalogLoaded)
-                                    return "正在读取官方版本清单…"
+                                    return qsTrId("download.common.readingCatalog")
                                 if (panel.catalogError !== "" && !panel.catalogLoaded)
-                                    return "无法读取版本清单：" + panel.catalogError
+                                    return qsTrId("download.common.catalogReadFailed").arg(panel.catalogError)
                                 if (panel.catalogEmpty)
-                                    return "官方版本清单为空，请刷新重试。"
+                                    return qsTrId("download.newInstanceVersion.catalog.empty")
                                 if (panel.searchActive)
-                                    return "没有匹配「" + panel.searchText + "」的版本。"
-                                return "当前类型下没有版本，可以切换到「全部」或刷新版本清单。"
+                                    return qsTrId("download.common.noMatchingVersionFor").arg(panel.searchText)
+                                return qsTrId("download.newInstanceVersion.catalog.noTypeVersions")
                             }
                             color: panel.catalogError !== "" && !panel.catalogLoaded
                                    ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
@@ -507,19 +521,19 @@ Item {
                             QQC2.Button {
                                 objectName: "newInstanceCatalogRetryButton"
                                 visible: !panel.catalogLoading && panel.catalogError !== "" && !panel.catalogLoaded
-                                text: "重试"
+                                text: qsTrId("download.common.retry")
                                 onClicked: if (panel.controller) panel.controller.loadCatalog()
                             }
                             QQC2.Button {
                                 objectName: "newInstanceClearSearchButton"
                                 visible: panel.catalogLoaded && !panel.catalogEmpty && panel.searchActive
-                                text: "清空搜索"
+                                text: qsTrId("download.common.clearSearch")
                                 onClicked: panel.clearSearch()
                             }
                             QQC2.Button {
                                 objectName: "newInstanceShowAllButton"
                                 visible: panel.catalogLoaded && !panel.catalogEmpty && !panel.searchActive
-                                text: "查看全部类型"
+                                text: qsTrId("download.newInstanceVersion.showAll")
                                 onClicked: panel.applyFilter("all")
                             }
                         }
@@ -533,7 +547,7 @@ Item {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
             QQC2.Label {
-                text: "模组加载器"
+                text: qsTrId("download.common.modLoader")
                 font.bold: true
                 color: Kirigami.Theme.textColor
             }
@@ -546,11 +560,11 @@ Item {
                 model: panel.families
                 textRole: "name"
                 currentIndex: panel.controller ? panel.familyIndex() : 0
-                Accessible.name: "模组加载器"
+                Accessible.name: qsTrId("download.common.modLoader")
                 onActivated: function(index) { panel.chooseFamily(index) }
             }
             QQC2.Label {
-                text: "构建"
+                text: qsTrId("download.common.build")
                 font.bold: true
                 color: Kirigami.Theme.textColor
             }
@@ -563,7 +577,7 @@ Item {
                 model: panel.loaderEntries
                 textRole: "label"
                 currentIndex: panel.controller ? panel.buildIndex() : 0
-                Accessible.name: "加载器构建"
+                Accessible.name: qsTrId("download.newInstanceVersion.build.a11y")
                 onActivated: function(index) { panel.chooseBuild(index) }
             }
             QQC2.BusyIndicator {
@@ -590,13 +604,13 @@ Item {
             visible: !panel.previewLoading && panel.previewGated
             QQC2.Button {
                 objectName: "newInstancePreviewRetryButton"
-                text: "重试读取"
+                text: qsTrId("download.newInstanceVersion.retryRead")
                 onClicked: if (panel.controller) panel.controller.retryPreviewMetadata()
             }
             QQC2.Button {
                 objectName: "newInstancePreviewRecoverButton"
                 visible: panel.previewAllowSwitch
-                text: "仅为元数据临时改用其他来源"
+                text: qsTrId("download.common.recoverMetadata")
                 highlighted: true
                 onClicked: if (panel.controller) panel.controller.recoverMetadataSource()
             }

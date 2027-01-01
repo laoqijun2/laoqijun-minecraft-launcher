@@ -1,5 +1,6 @@
 #include "instances.h"
 
+#include "i18n.h"
 #include "versionmeta.h"
 
 #include <QCryptographicHash>
@@ -462,125 +463,125 @@ bool validatePlan(const components::Plan &input, const QString &gameRoot,
         return false;
     };
     components::Plan plan = input;
-    if (plan.versionDirectory.isEmpty()) return fail(QStringLiteral("缺少游戏版本目录"));
+    if (plan.versionDirectory.isEmpty()) return fail(i18n::text("instance.store.error.missing_version_directory"));
     if (!validRoot(plan.versionDirectory) || !printable(plan.versionDirectory))
-        return fail(QStringLiteral("游戏版本目录必须是规范化的绝对路径"));
+        return fail(i18n::text("instance.store.error.version_directory_not_normalized"));
     if (!QFileInfo(plan.versionDirectory).isDir())
-        return fail(QStringLiteral("找不到游戏版本目录 %1").arg(plan.versionDirectory));
+        return fail(i18n::text("instance.store.error.version_directory_not_found").arg(plan.versionDirectory));
     if (!validRoot(gameRoot) || !QFileInfo(gameRoot).isDir())
-        return fail(QStringLiteral("游戏根目录不可用：%1").arg(gameRoot));
+        return fail(i18n::text("instance.store.error.game_root_unavailable").arg(gameRoot));
     if (mcmeta::gameRootFor(plan.versionDirectory) != gameRoot
         || !plan.versionDirectory.startsWith(gameRoot + QStringLiteral("/versions/")))
-        return fail(QStringLiteral("所选版本目录不在该实例的游戏根目录中：%1")
+        return fail(i18n::text("instance.store.error.version_outside_game_root")
                         .arg(plan.versionDirectory));
-    if (plan.javaExecutable.isEmpty()) return fail(QStringLiteral("缺少 Java 运行时"));
+    if (plan.javaExecutable.isEmpty()) return fail(i18n::text("instance.store.error.missing_java_runtime"));
     if (!QDir::isAbsolutePath(plan.javaExecutable)
         || plan.javaExecutable != QDir::cleanPath(plan.javaExecutable)
         || !printable(plan.javaExecutable))
-        return fail(QStringLiteral("Java 运行时必须是规范化的绝对路径"));
+        return fail(i18n::text("instance.store.error.java_not_normalized"));
     if (!QFileInfo(plan.javaExecutable).isFile())
-        return fail(QStringLiteral("找不到 Java 运行时 %1").arg(plan.javaExecutable));
+        return fail(i18n::text("instance.store.error.java_not_found").arg(plan.javaExecutable));
 
     mcmeta::LayeredVersion layered;
     QString layeredError;
     const bool resolved = mcmeta::resolveVersion(plan.versionDirectory, &layered, &layeredError);
     if (!resolved && requireResolvedVersion)
-        return fail(QStringLiteral("无法读取游戏版本 %1：%2")
+        return fail(i18n::text("instance.store.error.version_unreadable")
                         .arg(plan.versionDirectory, layeredError));
     if (resolved) {
         if (plan.minecraft.isEmpty()) plan.minecraft = layered.baseId;
         else if (plan.minecraft != layered.baseId)
-            return fail(QStringLiteral("所选游戏版本是 %1，与方案里的 Minecraft %2 不一致")
+            return fail(i18n::text("instance.store.error.version_mismatch")
                             .arg(layered.baseId, plan.minecraft));
     } else {
         const auto directoryName = QFileInfo(plan.versionDirectory).fileName();
         if (plan.minecraft.isEmpty()) plan.minecraft = directoryName;
         else if (plan.minecraft != directoryName)
-            return fail(QStringLiteral("无法核对游戏版本 %1 与方案里的 Minecraft %2")
+            return fail(i18n::text("instance.store.error.version_unverifiable")
                             .arg(plan.versionDirectory, plan.minecraft));
     }
     if (!safeComponentToken(plan.minecraft))
-        return fail(QStringLiteral("Minecraft 版本标识无效：%1").arg(plan.minecraft));
+        return fail(i18n::text("instance.store.error.invalid_minecraft_version").arg(plan.minecraft));
 
     if (plan.loader.isEmpty()) plan.loader = QStringLiteral("none");
     if (!components::validLoaderKey(plan.loader))
-        return fail(QStringLiteral("未知的模组加载器：%1").arg(plan.loader));
+        return fail(i18n::text("instance.store.error.unknown_loader").arg(plan.loader));
     if (!plan.loaderVersion.isEmpty() && !safeComponentToken(plan.loaderVersion))
-        return fail(QStringLiteral("加载器版本标识无效：%1").arg(plan.loaderVersion));
+        return fail(i18n::text("instance.store.error.invalid_loader_version").arg(plan.loaderVersion));
     if (!plan.optiFine.isEmpty() && !safeComponentToken(plan.optiFine))
-        return fail(QStringLiteral("OptiFine 构建标识无效：%1").arg(plan.optiFine));
+        return fail(i18n::text("instance.store.error.invalid_optifine_build").arg(plan.optiFine));
     if (!plan.lwjgl.isEmpty() && !safeComponentToken(plan.lwjgl))
-        return fail(QStringLiteral("LWJGL 版本号无效：%1").arg(plan.lwjgl));
+        return fail(i18n::text("instance.store.error.invalid_lwjgl_version").arg(plan.lwjgl));
     if (!plan.disabledLoader.isEmpty()
         && (plan.disabledLoader == QStringLiteral("none")
             || !components::validLoaderKey(plan.disabledLoader)))
-        return fail(QStringLiteral("被禁用的加载器标识无效：%1").arg(plan.disabledLoader));
+        return fail(i18n::text("instance.store.error.invalid_disabled_loader").arg(plan.disabledLoader));
     if (!plan.disabledLoaderVersion.isEmpty() && !safeComponentToken(plan.disabledLoaderVersion))
-        return fail(QStringLiteral("被禁用的加载器版本无效：%1").arg(plan.disabledLoaderVersion));
+        return fail(i18n::text("instance.store.error.invalid_disabled_loader_version").arg(plan.disabledLoaderVersion));
     if (!plan.disabledOptiFine.isEmpty() && !safeComponentToken(plan.disabledOptiFine))
-        return fail(QStringLiteral("被禁用的 OptiFine 构建无效：%1").arg(plan.disabledOptiFine));
+        return fail(i18n::text("instance.store.error.invalid_disabled_optifine").arg(plan.disabledOptiFine));
     if (plan.loader != QStringLiteral("none")) {
         if (!plan.disabledLoader.isEmpty() || !plan.disabledLoaderVersion.isEmpty())
-            return fail(QStringLiteral("加载器启用时不能同时保留被禁用的加载器"));
+            return fail(i18n::text("instance.store.error.loader_and_disabled_loader"));
     } else {
         if (!plan.loaderVersion.isEmpty())
-            return fail(QStringLiteral("加载器未启用时不能带加载器版本；请使用 disabledLoader/disabledLoaderVersion"));
+            return fail(i18n::text("instance.store.error.loader_version_without_loader"));
         if (plan.disabledLoader.isEmpty() && !plan.disabledLoaderVersion.isEmpty())
-            return fail(QStringLiteral("被禁用的加载器版本缺少对应的加载器"));
+            return fail(i18n::text("instance.store.error.disabled_loader_version_without_loader"));
     }
     if (!plan.optiFine.isEmpty() && !plan.disabledOptiFine.isEmpty())
-        return fail(QStringLiteral("OptiFine 启用时不能同时保留被禁用的 OptiFine"));
+        return fail(i18n::text("instance.store.error.optifine_and_disabled_optifine"));
 
     const bool hasMod = !plan.optiFineMod.isEmpty() || !plan.optiFineHash.isEmpty();
     if (hasMod) {
         if (!safeComponentFileName(plan.optiFineMod))
-            return fail(QStringLiteral("受管 OptiFine 模组文件名必须是纯文件名"));
+            return fail(i18n::text("instance.store.error.invalid_managed_mod_name"));
         if (!lowercaseSha256(plan.optiFineHash))
-            return fail(QStringLiteral("受管 OptiFine 模组哈希必须是 64 位小写 SHA256"));
+            return fail(i18n::text("instance.store.error.invalid_managed_mod_hash"));
         if (plan.optiFine.isEmpty() && plan.disabledOptiFine.isEmpty())
-            return fail(QStringLiteral("OptiFine 模组记录缺少对应的 OptiFine 构建"));
+            return fail(i18n::text("instance.store.error.managed_mod_without_optifine"));
     }
 
     if (resolved) {
         const auto detectedLoader = loaderKeyForName(layered.loaderName);
         if (!detectedLoader.isEmpty() && detectedLoader != plan.loader)
-            return fail(QStringLiteral("所选版本目录的加载器是 %1，与方案里的 %2 不一致")
+            return fail(i18n::text("instance.store.error.detected_loader_mismatch")
                             .arg(detectedLoader, plan.loader));
         const auto standalone = optiFineBuildFromLayered(layered, plan.minecraft);
         if (!standalone.isEmpty()) {
             if (plan.optiFine != standalone)
-                return fail(QStringLiteral("所选版本目录自带 OptiFine %1，与方案里的 %2 不一致")
+                return fail(i18n::text("instance.store.error.standalone_optifine_mismatch")
                                 .arg(standalone, plan.optiFine));
             if (hasMod)
-                return fail(QStringLiteral("独立 OptiFine 版本目录不使用组合模组文件"));
+                return fail(i18n::text("instance.store.error.standalone_optifine_with_combo_mod"));
             if (plan.loader != QStringLiteral("none"))
-                return fail(QStringLiteral("独立 OptiFine 版本目录不能与模组加载器同时启用"));
+                return fail(i18n::text("instance.store.error.standalone_optifine_with_loader"));
         } else if (!plan.optiFine.isEmpty() && !hasMod) {
-            return fail(QStringLiteral("启用 OptiFine 需要对应的独立版本目录或受管组合模组"));
+            return fail(i18n::text("instance.store.error.optifine_requires_standalone_or_mod"));
         }
     }
 
     if (plan.patches.size() > maxComponentPatches)
-        return fail(QStringLiteral("补丁数量过多（最多 %1 个）").arg(maxComponentPatches));
+        return fail(i18n::text("instance.store.error.too_many_patches").arg(maxComponentPatches));
     QSet<QString> seenPatches;
     for (const auto &patch : plan.patches) {
         if (!lowercaseSha256(patch.hash))
-            return fail(QStringLiteral("补丁哈希必须是 64 位小写 SHA256：%1").arg(patch.name));
+            return fail(i18n::text("instance.store.error.invalid_patch_hash").arg(patch.name));
         if (!safeComponentFileName(patch.name))
-            return fail(QStringLiteral("补丁名称必须是纯文件名：%1").arg(patch.name));
+            return fail(i18n::text("instance.store.error.invalid_patch_name").arg(patch.name));
         if (seenPatches.contains(patch.hash))
-            return fail(QStringLiteral("补丁列表包含重复的哈希：%1").arg(patch.name));
+            return fail(i18n::text("instance.store.error.duplicate_patch_hash").arg(patch.name));
         seenPatches.insert(patch.hash);
     }
     if (plan.replacement.isEmpty()) {
         if (!plan.replacementName.isEmpty())
-            return fail(QStringLiteral("替换组件缺少哈希"));
+            return fail(i18n::text("instance.store.error.replacement_missing_hash"));
         plan.replacementEnabled = true;
     } else {
         if (!lowercaseSha256(plan.replacement))
-            return fail(QStringLiteral("替换组件的哈希必须是 64 位小写 SHA256"));
+            return fail(i18n::text("instance.store.error.invalid_replacement_hash"));
         if (!safeComponentFileName(plan.replacementName))
-            return fail(QStringLiteral("替换组件的名称必须是纯文件名"));
+            return fail(i18n::text("instance.store.error.invalid_replacement_name"));
     }
     if (normalized) *normalized = plan;
     if (error) error->clear();
@@ -645,15 +646,15 @@ bool prepareModChange(const GameInstance &instance, const components::Plan &befo
     const auto instanceDir = instance.directory;
     const QFileInfo instanceInfo(instanceDir);
     if (!instanceInfo.isDir() || instanceInfo.isSymLink())
-        return fail(QStringLiteral("实例目录不可用，未改动模组文件"));
+        return fail(i18n::text("instance.store.error.instance_directory_unavailable"));
     const auto modsDir = instance.modsDirectory();
     const QFileInfo modsInfo(modsDir);
     if (modsInfo.isSymLink() || (modsInfo.exists() && !modsInfo.isDir()))
-        return fail(QStringLiteral("实例的 mods 目录不可用，未改动模组文件"));
+        return fail(i18n::text("instance.store.error.mods_directory_unavailable"));
     for (const auto &name : {QStringLiteral(".launcher"), QStringLiteral(".launcher/components")}) {
         const QFileInfo info(instanceDir + QLatin1Char('/') + name);
         if (info.isSymLink() || (info.exists() && !info.isDir()))
-            return fail(QStringLiteral("实例的组件缓存目录不可用，未改动模组文件"));
+            return fail(i18n::text("instance.store.error.components_directory_unavailable"));
     }
 
     QStringList names;
@@ -713,12 +714,12 @@ bool prepareModChange(const GameInstance &instance, const components::Plan &befo
             continue;
         }
         if (!info.isFile() || info.isSymLink())
-            return fail(QStringLiteral("mods 中的同名路径不是普通文件，未覆盖：%1")
+            return fail(i18n::text("instance.store.error.mod_path_not_regular")
                             .arg(QFileInfo(path).fileName()));
         const auto current = hashOfFile(path);
         if (current == hash) continue;
         if (current.isEmpty() || !removable(current))
-            return fail(QStringLiteral("mods 目录已有同名文件 %1（内容与记录不符），不会覆盖")
+            return fail(i18n::text("instance.store.error.mod_name_conflict")
                             .arg(QFileInfo(path).fileName()));
         movePaths.append(path);
         moveHashes.insert(path, current);
@@ -731,7 +732,7 @@ bool prepareModChange(const GameInstance &instance, const components::Plan &befo
         if (desired.contains(entry.path) || !entry.exists) continue;
         if (!entry.regular) {
             if (entry.disabled) continue;
-            return fail(QStringLiteral("mods 中的 %1 不是普通文件，未删除或覆盖")
+            return fail(i18n::text("instance.store.error.mod_not_regular")
                             .arg(QFileInfo(entry.path).fileName()));
         }
         const bool wantedElsewhere = desired.values().contains(entry.hash);
@@ -743,7 +744,7 @@ bool prepareModChange(const GameInstance &instance, const components::Plan &befo
             continue;
         }
         if (entry.disabled) continue;
-        return fail(QStringLiteral("mods 中的 %1 内容与记录不符或未受缓存管理，未擅自删除；请先在文件管理中处理")
+        return fail(i18n::text("instance.store.error.mod_not_managed")
                         .arg(QFileInfo(entry.path).fileName()));
     }
 
@@ -762,19 +763,19 @@ bool prepareModChange(const GameInstance &instance, const components::Plan &befo
             }
         }
         if (!sources.contains(it.key()))
-            return fail(QStringLiteral("缺少已核验的组件缓存 %1，无法放置 %2")
+            return fail(i18n::text("instance.store.error.missing_verified_component_cache")
                             .arg(hash, QFileInfo(it.key()).fileName()));
     }
 
     if (movePaths.isEmpty() && writes.isEmpty()) return true;
-    if (!QDir().mkpath(modsDir)) return fail(QStringLiteral("无法创建模组目录 %1").arg(modsDir));
+    if (!QDir().mkpath(modsDir)) return fail(i18n::text("instance.store.error.create_mods_directory").arg(modsDir));
     const auto componentsDir = instanceDir + QStringLiteral("/.launcher/components");
     if (!QDir().mkpath(componentsDir))
-        return fail(QStringLiteral("无法创建组件缓存目录 %1").arg(componentsDir));
+        return fail(i18n::text("instance.store.error.create_components_directory").arg(componentsDir));
     const auto backupDirectory = componentsDir + QStringLiteral("/.mods-undo-")
                                   + QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!QDir().mkpath(backupDirectory))
-        return fail(QStringLiteral("无法创建模组备份目录 %1").arg(backupDirectory));
+        return fail(i18n::text("instance.store.error.create_mod_backup_directory").arg(backupDirectory));
     undo->backupDirectory = backupDirectory;
     undo->active = true;
     for (int index = 0; index < movePaths.size(); ++index) {
@@ -784,7 +785,7 @@ bool prepareModChange(const GameInstance &instance, const components::Plan &befo
                             + QFileInfo(path).fileName();
         if (!QFile::rename(path, backup)) {
             undo->abort();
-            return fail(QStringLiteral("无法暂存模组文件 %1，已恢复原状").arg(path));
+            return fail(i18n::text("instance.store.error.stage_mod_file").arg(path));
         }
         undo->backups.append(qMakePair(path, backup));
     }
@@ -804,12 +805,12 @@ bool prepareModChange(const GameInstance &instance, const components::Plan &befo
         }
         if (source.isEmpty() || !QFile::copy(source, path)) {
             undo->abort();
-            return fail(QStringLiteral("无法写入模组文件 %1，已恢复原状").arg(path));
+            return fail(i18n::text("instance.store.error.write_mod_file").arg(path));
         }
         undo->placedPaths.append(path);
         if (hashOfFile(path) != hash) {
             undo->abort();
-            return fail(QStringLiteral("写入后的模组文件 %1 校验失败，已恢复原状").arg(path));
+            return fail(i18n::text("instance.store.error.verify_written_mod_file").arg(path));
         }
     }
     return true;
@@ -956,7 +957,7 @@ bool InstanceStore::load()
 bool InstanceStore::storageAvailable(QString *error) const
 {
     if (!readable) {
-        assignError(error, QStringLiteral("实例索引无法读取，请检查应用数据目录。"));
+        assignError(error, i18n::text("instance.store.error.index_unreadable"));
         return false;
     }
     if (!explicitRoot.isEmpty()) return true;
@@ -964,7 +965,7 @@ bool InstanceStore::storageAvailable(QString *error) const
     const auto defaultRoot = QFileInfo(path).absolutePath() + "/game";
     if (!safeDirectory(root) || !safeDirectory(managed)
         || (managed != defaultRoot && !QFileInfo(root).isDir())) {
-        assignError(error, QStringLiteral("游戏目录不可用，请检查磁盘或路径：%1").arg(managed));
+        assignError(error, i18n::text("instance.store.error.game_directory_unavailable").arg(managed));
         return false;
     }
     return true;
@@ -1007,17 +1008,17 @@ bool InstanceStore::write(QString *error) const
     if (!legacy && explicitRoot.isEmpty()) envelope.insert("managedGameRoot", managed);
     const QFileInfo info(path);
     if (!QDir().mkpath(info.absolutePath())) {
-        assignError(error, QStringLiteral("无法创建实例数据目录 %1").arg(info.absolutePath()));
+        assignError(error, i18n::text("instance.store.error.create_instance_data_directory").arg(info.absolutePath()));
         return false;
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        assignError(error, QStringLiteral("无法写入实例数据文件 %1").arg(path));
+        assignError(error, i18n::text("instance.store.error.write_instance_data_file").arg(path));
         return false;
     }
     const auto data = QJsonDocument(envelope).toJson(QJsonDocument::Indented);
     if (file.write(data) != data.size() || !file.commit()) {
-        assignError(error, QStringLiteral("无法保存实例数据文件 %1").arg(path));
+        assignError(error, i18n::text("instance.store.error.save_instance_data_file").arg(path));
         return false;
     }
     return true;
@@ -1030,13 +1031,13 @@ bool InstanceStore::relocate(const QString &target, QString *error)
         return false;
     };
     if (!indexValid || !explicitRoot.isEmpty())
-        return fail(QStringLiteral("实例索引无效或实例目录已固定，无法迁移"));
+        return fail(i18n::text("instance.store.error.cannot_migrate_index"));
     if (!storageAvailable(error)) return false;
     const bool inPlace = legacy && target == managed;
     if (!validRoot(target) || !safeDirectory(target) || !safeDirectory(managed)
         || !safeDirectory(root) || overlaps(target, root)
         || (!inPlace && overlaps(target, managed)))
-        return fail(QStringLiteral("请选择独立的绝对路径，不能使用链接、原目录或嵌套目录"));
+        return fail(i18n::text("instance.store.error.invalid_migration_target"));
 
     InstanceStore next = *this;
     next.managed = target;
@@ -1045,7 +1046,7 @@ bool InstanceStore::relocate(const QString &target, QString *error)
     for (auto &item : next.items) {
         if (!QFileInfo(item.directory).isDir() || !validRoot(item.versionDirectory)
             || !validRoot(item.gameRoot) || !item.versionDirectory.startsWith(item.gameRoot + "/versions/"))
-            return fail(QStringLiteral("实例目录缺失或索引路径无效：%1").arg(item.name));
+            return fail(i18n::text("instance.store.error.instance_directory_missing").arg(item.name));
         item.directory = next.directoryFor(item.id);
         const auto oldGame = item.gameRoot;
         if (oldGame == managed) item.gameRoot = target;
@@ -1070,25 +1071,25 @@ bool InstanceStore::relocate(const QString &target, QString *error)
         if (inPlace && !instances) continue;
         const QFileInfo dest(target + '/' + name);
         if (dest.exists() || dest.isSymLink())
-            return fail(QStringLiteral("目标已有同名内容：%1").arg(dest.filePath()));
+            return fail(i18n::text("instance.store.error.migration_target_conflict").arg(dest.filePath()));
         const QFileInfo source(instances ? root : managed + '/' + name);
         if (instances || source.exists() || source.isSymLink()) trees.insert(name, source.filePath());
     }
-    if (!QDir().mkpath(target)) return fail(QStringLiteral("无法创建目标游戏目录"));
+    if (!QDir().mkpath(target)) return fail(i18n::text("instance.store.error.create_target_game_directory"));
     const QStorageInfo disk(target);
     qint64 available = disk.bytesAvailable();
     if (!disk.isReady() || disk.isReadOnly() || available <= 0)
-        return fail(QStringLiteral("目标磁盘不可写或没有可用空间"));
+        return fail(i18n::text("instance.store.error.target_disk_unavailable"));
     for (auto it = trees.cbegin(); it != trees.cend(); ++it) {
         if (!transferTree(it.value(), {}, available, managed, target))
-            return fail(QStringLiteral("目录不可读取、含链接或目标空间不足：%1").arg(it.value()));
+            return fail(i18n::text("instance.store.error.tree_not_transferable").arg(it.value()));
     }
 
     QTemporaryDir stage(target + "/.move-XXXXXX");
-    if (!stage.isValid()) return fail(QStringLiteral("无法创建迁移临时目录"));
+    if (!stage.isValid()) return fail(i18n::text("instance.store.error.create_migration_staging_directory"));
     for (auto it = trees.cbegin(); it != trees.cend(); ++it) {
         if (!transferTree(it.value(), stage.filePath(it.key()), available, managed, target))
-            return fail(QStringLiteral("复制或校验失败：%1").arg(it.value()));
+            return fail(i18n::text("instance.store.error.copy_or_verify_failed").arg(it.value()));
     }
 
     // 只发布完整目录；元数据是最后的切换点，失败时仅撤回本轮已发布的目录。
@@ -1096,7 +1097,7 @@ bool InstanceStore::relocate(const QString &target, QString *error)
     for (auto it = trees.cbegin(); it != trees.cend(); ++it) {
         const auto dest = target + '/' + it.key();
         if (QFileInfo(dest).isSymLink() || !QDir().rename(stage.filePath(it.key()), dest)) {
-            assignError(error, QStringLiteral("无法写入目标目录：%1").arg(dest));
+            assignError(error, i18n::text("instance.store.error.write_target_directory").arg(dest));
             break;
         }
         published.append(it.key());
@@ -1141,18 +1142,18 @@ GameInstance InstanceStore::create(const InstanceRequest &request, QString *erro
     const QDir version(request.versionDirectory);
     const auto versionDirectory = version.absolutePath();
     if (request.versionDirectory.trimmed().isEmpty() || !QFileInfo(versionDirectory).isDir()) {
-        assignError(error, QStringLiteral("找不到游戏版本目录 %1").arg(request.versionDirectory));
+        assignError(error, i18n::text("instance.store.error.version_directory_not_found").arg(request.versionDirectory));
         return {};
     }
     // 游戏根目录同样是 versions 的父目录：与就绪检查和启动共用同一条推导。
     const auto gameRoot = mcmeta::gameRootFor(versionDirectory);
     if (gameRoot.isEmpty()) {
-        assignError(error, QStringLiteral("无法确定游戏根目录，请选择 versions 目录下的版本文件夹"));
+        assignError(error, i18n::text("instance.store.error.game_root_unknown"));
         return {};
     }
     const auto java = QFileInfo(request.javaExecutable).absoluteFilePath();
     if (!QFileInfo(java).isFile()) {
-        assignError(error, QStringLiteral("找不到 Java 运行时 %1").arg(request.javaExecutable));
+        assignError(error, i18n::text("instance.store.error.java_not_found").arg(request.javaExecutable));
         return {};
     }
 
@@ -1163,7 +1164,7 @@ GameInstance InstanceStore::create(const InstanceRequest &request, QString *erro
     auto baseName = request.name.trimmed();
     if (baseName.isEmpty()) baseName = gameVersion;
     if (baseName.size() > maxNameLength || !printable(baseName)) {
-        assignError(error, QStringLiteral("实例名需要 1–%1 个可显示字符，且不能包含换行等控制字符")
+        assignError(error, i18n::text("instance.store.error.invalid_instance_name")
                                .arg(maxNameLength));
         return {};
     }
@@ -1193,7 +1194,7 @@ GameInstance InstanceStore::create(const InstanceRequest &request, QString *erro
         plan.versionDirectory = versionDirectory;
     } else if (!QDir::isAbsolutePath(plan.versionDirectory)
                || QDir::cleanPath(plan.versionDirectory) != versionDirectory) {
-        assignError(error, QStringLiteral("组件方案的版本目录与实例的版本目录不一致"));
+        assignError(error, i18n::text("instance.store.error.plan_version_directory_mismatch"));
         return {};
     } else {
         plan.versionDirectory = versionDirectory;
@@ -1202,7 +1203,7 @@ GameInstance InstanceStore::create(const InstanceRequest &request, QString *erro
         plan.javaExecutable = java;
     } else if (!QDir::isAbsolutePath(plan.javaExecutable)
                || QFileInfo(plan.javaExecutable).absoluteFilePath() != java) {
-        assignError(error, QStringLiteral("组件方案的 Java 运行时与实例的 Java 不一致"));
+        assignError(error, i18n::text("instance.store.error.plan_java_mismatch"));
         return {};
     } else {
         plan.javaExecutable = java;
@@ -1210,7 +1211,7 @@ GameInstance InstanceStore::create(const InstanceRequest &request, QString *erro
     if (plan.minecraft.isEmpty()) {
         plan.minecraft = gameVersion;
     } else if (plan.minecraft != gameVersion) {
-        assignError(error, QStringLiteral("组件方案的 Minecraft 版本与实例的版本不一致"));
+        assignError(error, i18n::text("instance.store.error.plan_minecraft_mismatch"));
         return {};
     }
     if (plan.loader.isEmpty()) {
@@ -1235,14 +1236,14 @@ GameInstance InstanceStore::create(const InstanceRequest &request, QString *erro
 
     const auto directory = directoryFor(id);
     if (!QDir().mkpath(directory)) {
-        assignError(error, QStringLiteral("无法创建实例目录 %1").arg(directory));
+        assignError(error, i18n::text("instance.store.error.create_instance_directory").arg(directory));
         return {};
     }
     for (const auto &sub : {QStringLiteral("saves"), QStringLiteral("mods"),
                             QStringLiteral("config")}) {
         if (QDir().mkpath(directory + '/' + sub)) continue;
         QDir(directory).removeRecursively();
-        assignError(error, QStringLiteral("无法创建实例目录 %1/%2").arg(directory, sub));
+        assignError(error, i18n::text("instance.store.error.create_instance_subdirectory").arg(directory, sub));
         return {};
     }
 
@@ -1266,7 +1267,7 @@ GameInstance InstanceStore::create(const InstanceRequest &request, QString *erro
 bool InstanceStore::select(const QString &id, QString *error)
 {
     if (indexOf(id) < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     if (chosen == id) return true;
@@ -1283,12 +1284,12 @@ bool InstanceStore::rememberJava(const QString &id, const QString &javaExecutabl
 {
     const auto index = indexOf(id);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     const auto java = QFileInfo(javaExecutable).absoluteFilePath();
     if (!QFileInfo(java).isFile()) {
-        assignError(error, QStringLiteral("找不到 Java 运行时 %1").arg(javaExecutable));
+        assignError(error, i18n::text("instance.store.error.java_not_found").arg(javaExecutable));
         return false;
     }
     if (items.at(index).javaExecutable == java) return true;
@@ -1306,12 +1307,12 @@ bool InstanceStore::designateJava(const QString &id, const QString &javaExecutab
 {
     const auto index = indexOf(id);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     const auto java = QFileInfo(javaExecutable).absoluteFilePath();
     if (!QFileInfo(java).isFile()) {
-        assignError(error, QStringLiteral("找不到 Java 运行时 %1").arg(javaExecutable));
+        assignError(error, i18n::text("instance.store.error.java_not_found").arg(javaExecutable));
         return false;
     }
     if (items.at(index).javaChoice == java && items.at(index).javaExecutable == java) return true;
@@ -1330,7 +1331,7 @@ bool InstanceStore::clearJavaDesignation(const QString &id, QString *error)
 {
     const auto index = indexOf(id);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     if (items.at(index).javaChoice.isEmpty()) return true;
@@ -1349,29 +1350,29 @@ bool InstanceStore::update(const QString &id, const GameInstance &values, QStrin
     if (!storageAvailable(error)) return false;
     const auto index = indexOf(id);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     const auto name = values.name.trimmed();
     if (name.isEmpty() || name.size() > maxNameLength || !printable(name)) {
-        assignError(error, QStringLiteral("实例名需要 1–%1 个可显示字符，且不能包含换行等控制字符")
+        assignError(error, i18n::text("instance.store.error.invalid_instance_name")
                                .arg(maxNameLength));
         return false;
     }
     const auto group = values.group.trimmed();
     if (group.size() > maxGroupLength || !printable(group)) {
-        assignError(error, QStringLiteral("分组名最多 %1 个可显示字符，且不能包含换行等控制字符")
+        assignError(error, i18n::text("instance.store.error.invalid_group_name")
                                .arg(maxGroupLength));
         return false;
     }
     const auto icon = values.icon.trimmed();
     if (!validIcon(icon)) {
-        assignError(error, QStringLiteral("图标标识只能包含字母、数字、- 和 _，或是以 / 或 file: 开头的图片路径，最长 %1 个字符")
+        assignError(error, i18n::text("instance.store.error.invalid_icon")
                                .arg(maxIconLength));
         return false;
     }
     if (values.notes.size() > maxNotesLength || !multilinePrintable(values.notes)) {
-        assignError(error, QStringLiteral("备注最多 %1 个字符，且不能包含除换行、回车、制表符外的控制字符")
+        assignError(error, i18n::text("instance.store.error.invalid_notes")
                                .arg(maxNotesLength));
         return false;
     }
@@ -1380,7 +1381,7 @@ bool InstanceStore::update(const QString &id, const GameInstance &values, QStrin
     if (!values.javaChoice.trimmed().isEmpty()) {
         javaChoice = QFileInfo(values.javaChoice).absoluteFilePath();
         if (!QFileInfo(javaChoice).isFile()) {
-            assignError(error, QStringLiteral("找不到 Java 运行时 %1").arg(values.javaChoice));
+            assignError(error, i18n::text("instance.store.error.java_not_found").arg(values.javaChoice));
             return false;
         }
     }
@@ -1418,7 +1419,7 @@ bool InstanceStore::applyComponents(const QString &id, const components::Plan &p
     if (!storageAvailable(error)) return false;
     const auto index = indexOf(id);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     const auto old = items.at(index);
@@ -1461,7 +1462,7 @@ bool InstanceStore::applyComponents(const QString &id, const components::Plan &p
     if (!write(error)) {
         undo.abort();
         items[index] = old;
-        if (error && error->isEmpty()) *error = QStringLiteral("无法保存实例数据");
+        if (error && error->isEmpty()) *error = i18n::text("instance.store.error.save_instance_data");
         return false;
     }
     undo.commit();
@@ -1473,19 +1474,19 @@ bool InstanceStore::rollbackComponents(const QString &id, QString *error)
     if (!storageAvailable(error)) return false;
     const auto index = indexOf(id);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     const auto old = items.at(index);
     if (!old.hasPreviousComponents) {
-        assignError(error, QStringLiteral("没有可撤销的组件变更"));
+        assignError(error, i18n::text("instance.store.error.no_component_change_to_undo"));
         return false;
     }
     const auto before = components::current(old);
     components::Plan after;
     QString planError;
     if (!validatePlan(old.previousComponents, old.gameRoot, true, &after, &planError)) {
-        assignError(error, QStringLiteral("无法撤销组件变更：%1").arg(planError));
+        assignError(error, i18n::text("instance.store.error.undo_component_change_failed").arg(planError));
         return false;
     }
     GameInstance updated = old;
@@ -1508,7 +1509,7 @@ bool InstanceStore::rollbackComponents(const QString &id, QString *error)
     if (!write(error)) {
         undo.abort();
         items[index] = old;
-        if (error && error->isEmpty()) *error = QStringLiteral("无法保存实例数据");
+        if (error && error->isEmpty()) *error = i18n::text("instance.store.error.save_instance_data");
         return false;
     }
     undo.commit();
@@ -1520,18 +1521,18 @@ bool InstanceStore::remove(const QString &id, QString *error)
     if (!storageAvailable(error)) return false;
     const auto index = indexOf(id);
     if (index < 0) {
-        assignError(error, QStringLiteral("没有保存过这个游戏实例"));
+        assignError(error, i18n::text("instance.error.instance_not_saved"));
         return false;
     }
     const auto directory = directoryFor(id);
     const QFileInfo info(directory);
     if (info.isSymLink()) {
         if (!QFile::remove(directory)) {
-            assignError(error, QStringLiteral("无法删除实例目录 %1").arg(directory));
+            assignError(error, i18n::text("instance.store.error.delete_instance_directory").arg(directory));
             return false;
         }
     } else if (info.exists() && !QDir(directory).removeRecursively()) {
-        assignError(error, QStringLiteral("无法删除实例目录 %1").arg(directory));
+        assignError(error, i18n::text("instance.store.error.delete_instance_directory").arg(directory));
         return false;
     }
 

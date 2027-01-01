@@ -1,4 +1,5 @@
 #include "gameruntime.h"
+#include "i18n.h"
 
 #include "legacy.h"
 #include "versionmeta.h"
@@ -235,11 +236,11 @@ LibraryFacts factsFor(const QJsonObject &library, const QString &platform,
 QString translationSupportName(TranslationSupport support)
 {
     switch (support) {
-    case TranslationSupport::Supported: return QStringLiteral("支持");
-    case TranslationSupport::Unsupported: return QStringLiteral("不支持");
+    case TranslationSupport::Supported: return i18n::text("runtime.translation.supported");
+    case TranslationSupport::Unsupported: return i18n::text("runtime.translation.unsupported");
     case TranslationSupport::Unknown: break;
     }
-    return QStringLiteral("未知");
+    return i18n::text("runtime.translation.unknown");
 }
 
 PlatformCapabilities platformCapabilities(const QString &platform, const QString &architecture)
@@ -252,7 +253,7 @@ PlatformCapabilities platformCapabilities(const QString &platform, const QString
         caps.hostArchitecture = normalizedArchitecture(mcmeta::nativeArchitecture());
     if (!caps.hostIsArm64()) {
         caps.translation = TranslationSupport::Unknown;
-        caps.translationDetail = QStringLiteral("本机为 %1，不需要 x64 转译")
+        caps.translationDetail = i18n::text("runtime.translation.detail.host_native")
                                      .arg(caps.hostArchitecture);
         return caps;
     }
@@ -260,17 +261,17 @@ PlatformCapabilities platformCapabilities(const QString &platform, const QString
         // Linux 内核不提供 x64 用户态转译；用户自行安装的模拟层不属于系统能力。
         caps.translation = TranslationSupport::Unsupported;
         caps.translationDetail =
-            QStringLiteral("Linux ARM64 没有系统级 x64 转译；用户态模拟层不作为系统能力");
+            i18n::text("runtime.translation.detail.linux_arm64_unavailable");
     } else if (caps.platform == QStringLiteral("windows")) {
         caps.translation = TranslationSupport::Unknown;
         caps.translationDetail =
-            QStringLiteral("Windows ARM64 的 x64 模拟需要实际探测系统版本");
+            i18n::text("runtime.translation.detail.windows_arm64_probe_required");
     } else if (caps.platform == QStringLiteral("osx")) {
         caps.translation = TranslationSupport::Unknown;
-        caps.translationDetail = QStringLiteral("macOS ARM64 的 Rosetta 2 需要实际探测是否已安装");
+        caps.translationDetail = i18n::text("runtime.translation.detail.macos_arm64_rosetta_probe_required");
     } else {
         caps.translation = TranslationSupport::Unknown;
-        caps.translationDetail = QStringLiteral("未探测到受支持的 x64 转译能力");
+        caps.translationDetail = i18n::text("runtime.translation.detail.none_detected");
     }
     return caps;
 }
@@ -287,22 +288,22 @@ PlatformCapabilities probePlatformCapabilities()
                 || (version.majorVersion() == 10 && version.microVersion() >= 22000));
         if (windows11) {
             caps.translation = TranslationSupport::Supported;
-            caps.translationDetail = QStringLiteral("Windows 11 ARM64 内置 x64 模拟");
+            caps.translationDetail = i18n::text("runtime.translation.detail.windows11_arm64_emulation");
         } else {
             caps.translation = TranslationSupport::Unknown;
             caps.translationDetail =
-                QStringLiteral("当前 Windows 版本未确认提供 x64 模拟");
+                i18n::text("runtime.translation.detail.windows_emulation_unconfirmed");
         }
     } else if (caps.platform == QStringLiteral("osx")) {
         // Rosetta 2 安装后会存在它的运行时目录；只读探测，不触发安装提示。
         const QString rosetta = QStringLiteral("/Library/Apple/usr/libexec/oah");
         if (QFileInfo(rosetta).exists()) {
             caps.translation = TranslationSupport::Supported;
-            caps.translationDetail = QStringLiteral("已安装 Rosetta 2（%1）").arg(rosetta);
+            caps.translationDetail = i18n::text("runtime.translation.detail.rosetta_installed").arg(rosetta);
         } else {
             caps.translation = TranslationSupport::Unsupported;
             caps.translationDetail =
-                QStringLiteral("未探测到 Rosetta 2；安装后才能使用 x64 转译");
+                i18n::text("runtime.translation.detail.rosetta_missing");
         }
     }
     return caps;
@@ -311,12 +312,23 @@ PlatformCapabilities probePlatformCapabilities()
 QString gameRuntimeChoiceName(GameRuntimeChoice choice)
 {
     switch (choice) {
-    case GameRuntimeChoice::Native: return QStringLiteral("原生");
-    case GameRuntimeChoice::CompatibleNative: return QStringLiteral("兼容库");
-    case GameRuntimeChoice::Translated: return QStringLiteral("转译");
+    case GameRuntimeChoice::Native: return i18n::text("runtime.choice.native");
+    case GameRuntimeChoice::CompatibleNative: return i18n::text("runtime.choice.compatible_native");
+    case GameRuntimeChoice::Translated: return i18n::text("runtime.choice.translated");
     case GameRuntimeChoice::Unavailable: break;
     }
-    return QStringLiteral("不可用");
+    return i18n::text("runtime.choice.unavailable");
+}
+
+QString gameRuntimeChoiceSource(GameRuntimeChoice choice)
+{
+    switch (choice) {
+    case GameRuntimeChoice::Native: return i18n::source("runtime.choice.native");
+    case GameRuntimeChoice::CompatibleNative: return i18n::source("runtime.choice.compatible_native");
+    case GameRuntimeChoice::Translated: return i18n::source("runtime.choice.translated");
+    case GameRuntimeChoice::Unavailable: break;
+    }
+    return i18n::source("runtime.choice.unavailable");
 }
 
 bool NativeFallbackArtifact::matches(const QString &platform, const QString &architecture) const
@@ -331,21 +343,21 @@ QVector<NativeFallbackArtifact> verifiedNativeFallbacks(const QString &platform,
 {
     // 只登记核对过的上游产物：LWJGL 3.3.1 在 Maven Central 发布了 Linux ARM64 原生库
     // （URL、SHA1 与大小均按该仓库的实际文件核对）。没有核对依据的版本与架构不登记。
-    static const QVector<NativeFallbackArtifact> table = {
+    const QVector<NativeFallbackArtifact> table = {
         {QStringLiteral("org.lwjgl:lwjgl:3.3.1"),
          QStringLiteral("natives-linux-arm64"),
          QStringLiteral("org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1-natives-linux-arm64.jar"),
          QUrl(QStringLiteral("https://repo1.maven.org/maven2/org/lwjgl/lwjgl/3.3.1/"
                              "lwjgl-3.3.1-natives-linux-arm64.jar")),
          QStringLiteral("b597401014acb7196c76d97e15a6288f54f1f692"), 86308,
-         QStringLiteral("maven-central（LWJGL 3.3.1 官方发布）")},
+         i18n::text("runtime.fallback.source.maven_central")},
         {QStringLiteral("org.lwjgl:lwjgl-glfw:3.3.1"),
          QStringLiteral("natives-linux-arm64"),
          QStringLiteral("org/lwjgl/lwjgl-glfw/3.3.1/lwjgl-glfw-3.3.1-natives-linux-arm64.jar"),
          QUrl(QStringLiteral("https://repo1.maven.org/maven2/org/lwjgl/lwjgl-glfw/3.3.1/"
                              "lwjgl-glfw-3.3.1-natives-linux-arm64.jar")),
          QStringLiteral("513eb39b866d0fe131a18d5c517087805433b029"), 112350,
-         QStringLiteral("maven-central（LWJGL 3.3.1 官方发布）")},
+         i18n::text("runtime.fallback.source.maven_central")},
         {QStringLiteral("org.lwjgl:lwjgl-jemalloc:3.3.1"),
          QStringLiteral("natives-linux-arm64"),
          QStringLiteral("org/lwjgl/lwjgl-jemalloc/3.3.1/"
@@ -353,35 +365,35 @@ QVector<NativeFallbackArtifact> verifiedNativeFallbacks(const QString &platform,
          QUrl(QStringLiteral("https://repo1.maven.org/maven2/org/lwjgl/lwjgl-jemalloc/3.3.1/"
                              "lwjgl-jemalloc-3.3.1-natives-linux-arm64.jar")),
          QStringLiteral("c6606e57db075ad218a2e78d2416c159a53b6a0c"), 157996,
-         QStringLiteral("maven-central（LWJGL 3.3.1 官方发布）")},
+         i18n::text("runtime.fallback.source.maven_central")},
         {QStringLiteral("org.lwjgl:lwjgl-openal:3.3.1"),
          QStringLiteral("natives-linux-arm64"),
          QStringLiteral("org/lwjgl/lwjgl-openal/3.3.1/lwjgl-openal-3.3.1-natives-linux-arm64.jar"),
          QUrl(QStringLiteral("https://repo1.maven.org/maven2/org/lwjgl/lwjgl-openal/3.3.1/"
                              "lwjgl-openal-3.3.1-natives-linux-arm64.jar")),
          QStringLiteral("cf4e303257e82981b8b2e31bba3d7f8f7b8f42b2"), 470743,
-         QStringLiteral("maven-central（LWJGL 3.3.1 官方发布）")},
+         i18n::text("runtime.fallback.source.maven_central")},
         {QStringLiteral("org.lwjgl:lwjgl-opengl:3.3.1"),
          QStringLiteral("natives-linux-arm64"),
          QStringLiteral("org/lwjgl/lwjgl-opengl/3.3.1/lwjgl-opengl-3.3.1-natives-linux-arm64.jar"),
          QUrl(QStringLiteral("https://repo1.maven.org/maven2/org/lwjgl/lwjgl-opengl/3.3.1/"
                              "lwjgl-opengl-3.3.1-natives-linux-arm64.jar")),
          QStringLiteral("1c528fb258a6e63e8fceb4482d8db0f3af10a634"), 57908,
-         QStringLiteral("maven-central（LWJGL 3.3.1 官方发布）")},
+         i18n::text("runtime.fallback.source.maven_central")},
         {QStringLiteral("org.lwjgl:lwjgl-stb:3.3.1"),
          QStringLiteral("natives-linux-arm64"),
          QStringLiteral("org/lwjgl/lwjgl-stb/3.3.1/lwjgl-stb-3.3.1-natives-linux-arm64.jar"),
          QUrl(QStringLiteral("https://repo1.maven.org/maven2/org/lwjgl/lwjgl-stb/3.3.1/"
                              "lwjgl-stb-3.3.1-natives-linux-arm64.jar")),
          QStringLiteral("8e8348a1813aad7f30aaf75ea197151ebb7beba9"), 205491,
-         QStringLiteral("maven-central（LWJGL 3.3.1 官方发布）")},
+         i18n::text("runtime.fallback.source.maven_central")},
         {QStringLiteral("org.lwjgl:lwjgl-tinyfd:3.3.1"),
          QStringLiteral("natives-linux-arm64"),
          QStringLiteral("org/lwjgl/lwjgl-tinyfd/3.3.1/lwjgl-tinyfd-3.3.1-natives-linux-arm64.jar"),
          QUrl(QStringLiteral("https://repo1.maven.org/maven2/org/lwjgl/lwjgl-tinyfd/3.3.1/"
                              "lwjgl-tinyfd-3.3.1-natives-linux-arm64.jar")),
          QStringLiteral("964f628b7a82fd909def086c0dd9a4b84bb259ae"), 42654,
-         QStringLiteral("maven-central（LWJGL 3.3.1 官方发布）")},
+         i18n::text("runtime.fallback.source.maven_central")},
     };
     QVector<NativeFallbackArtifact> matches;
     for (const auto &entry : table) {
@@ -458,7 +470,7 @@ LibrarySelection selectLibraries(const QJsonObject &versionData, const QString &
             // 描述声明了平台映射但没有对应 classifier 文件：官方启动器同样忽略。
             if (entry.path.isEmpty()) continue;
             if (!mcmeta::safeRelative(entry.path)) {
-                selection.problems << QStringLiteral("无效的原生库路径 %1").arg(entry.path);
+                selection.problems << i18n::text("runtime.error.invalid_native_library_path").arg(entry.path);
                 continue;
             }
             SelectedLibrary selected;
@@ -490,11 +502,11 @@ LibrarySelection selectLibraries(const QJsonObject &versionData, const QString &
             if (entry.tag.architecture != targetArch) continue;
             if (!entry.tag.platform.isEmpty() && entry.tag.platform != targetPlatform) continue;
             if (entry.path.isEmpty()) {
-                selection.problems << QStringLiteral("依赖库 %1 没有对应的文件").arg(entry.name);
+                selection.problems << i18n::text("runtime.error.library_missing_file").arg(entry.name);
                 continue;
             }
             if (!mcmeta::safeRelative(entry.path)) {
-                selection.problems << QStringLiteral("无效的依赖库路径 %1").arg(entry.path);
+                selection.problems << i18n::text("runtime.error.invalid_library_path").arg(entry.path);
                 continue;
             }
             SelectedLibrary selected;
@@ -510,7 +522,7 @@ LibrarySelection selectLibraries(const QJsonObject &versionData, const QString &
             if (!entry.architectureApplies) continue;
             if (entry.path.isEmpty()) continue;  // 例如只有 classifiers 的旧格式基础库
             if (!mcmeta::safeRelative(entry.path)) {
-                selection.problems << QStringLiteral("无效的依赖库路径 %1").arg(entry.path);
+                selection.problems << i18n::text("runtime.error.invalid_library_path").arg(entry.path);
                 continue;
             }
             SelectedLibrary selected;
@@ -532,7 +544,7 @@ LibrarySelection selectLibraries(const QJsonObject &versionData, const QString &
             if (fallback.family != it.key()) continue;
             if (!fallback.matches(targetPlatform, targetArch)) continue;
             if (!mcmeta::safeRelative(fallback.relativePath)) {
-                selection.problems << QStringLiteral("兼容库 %1 的路径无效").arg(fallback.family);
+                selection.problems << i18n::text("runtime.error.fallback_invalid_path").arg(fallback.family);
                 continue;
             }
             SelectedLibrary selected;
@@ -583,11 +595,10 @@ GameRuntimePlan planGameRuntime(const QJsonObject &versionData,
                 if (entry.fallback) families << entry.family;
             }
             families.removeDuplicates();
-            plan.notes << QStringLiteral("游戏运行架构：本机 %1（官方缺少原生库，使用已核实的"
-                                         "原生兼容库：%2；来源与 SHA1 已核对，实机启动待验证）")
-                              .arg(host, families.join(QStringLiteral("、")));
+            plan.notes << i18n::text("runtime.note.game_arch_compatible_native")
+                              .arg(host, families.join(i18n::text("runtime.separator.list")));
         } else {
-            plan.notes << QStringLiteral("游戏运行架构：本机 %1 原生（Java 与原生库齐备）")
+            plan.notes << i18n::text("runtime.note.game_arch_native")
                               .arg(host);
         }
         return plan;
@@ -603,16 +614,14 @@ GameRuntimePlan planGameRuntime(const QJsonObject &versionData,
             plan.gameArchitecture = QStringLiteral("x86_64");
             plan.translated = true;
             plan.libraries = translated;
-            plan.notes << QStringLiteral("游戏运行架构：x86_64（本机 arm64 缺少原生库：%1；"
-                                         "系统支持转译：%2）")
-                              .arg(native.missingFamilies.join(QStringLiteral("、")),
+            plan.notes << i18n::text("runtime.note.game_arch_translated")
+                              .arg(native.missingFamilies.join(i18n::text("runtime.separator.list")),
                                    capabilities.translationDetail);
-            plan.notes << QStringLiteral("启动器保持 arm64 原生运行，游戏进程整套使用 x86_64 "
-                                         "Java 与原生库");
+            plan.notes << i18n::text("runtime.note.launcher_stays_arm64");
             return plan;
         }
         for (const auto &family : translated.missingFamilies) {
-            plan.missing << QStringLiteral("缺少 %1/x86_64 原生库：%2")
+            plan.missing << i18n::text("runtime.error.missing_native_x86_64")
                                 .arg(plan.platform, family);
         }
     }
@@ -620,20 +629,19 @@ GameRuntimePlan planGameRuntime(const QJsonObject &versionData,
     plan.choice = GameRuntimeChoice::Unavailable;
     plan.gameArchitecture.clear();
     for (const auto &family : native.missingFamilies) {
-        plan.missing << QStringLiteral("缺少 %1/%2 原生库：%3")
+        plan.missing << i18n::text("runtime.error.missing_native")
                             .arg(plan.platform, host, family);
     }
     if (host == QStringLiteral("arm64")) {
         if (capabilities.translation == TranslationSupport::Unsupported) {
-            plan.missing << QStringLiteral("系统未提供 x64 转译：%1")
+            plan.missing << i18n::text("runtime.error.system_translation_unavailable")
                                 .arg(capabilities.translationDetail);
         } else if (capabilities.translation == TranslationSupport::Unknown) {
-            plan.missing << QStringLiteral("无法确认系统提供 x64 转译：%1")
+            plan.missing << i18n::text("runtime.error.system_translation_unknown")
                                 .arg(capabilities.translationDetail);
         }
     }
-    plan.notes << QStringLiteral("没有可用的游戏运行架构；实例和已有文件保留，"
-                                 "条件具备后可以继续使用");
+    plan.notes << i18n::text("runtime.note.no_usable_architecture");
     return plan;
 }
 

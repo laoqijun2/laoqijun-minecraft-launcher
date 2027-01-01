@@ -1,5 +1,6 @@
 #include "catalog.h"
 
+#include "i18n.h"
 #include "install.h"
 #include "legacy.h"
 #include "loader.h"
@@ -18,6 +19,27 @@
 #include <QtConcurrentRun>
 
 namespace {
+
+// 追加说明/未知项：同时保留创建时的译文与稳定键消息，已保存的预览在语言切换后按消息重译；
+// 来自加载器/历史兜底等外部模块的文本用 Message::raw 原样直通。
+void addNote(VersionPreview *preview, const i18n::Message &message)
+{
+    preview->noteMessages.append(message);
+    preview->notes.append(message.render());
+}
+
+void addUnknown(VersionPreview *preview, const i18n::Message &message)
+{
+    preview->unknownMessages.append(message);
+    preview->unknown.append(message.render());
+}
+
+void addCatalogNote(Catalog *catalog, const i18n::Message &message)
+{
+    catalog->noteMessages.append(message);
+    catalog->notes.append(message.render());
+}
+
 
 constexpr qint64 kMaxBodyBytes = 64 * 1024 * 1024;
 
@@ -90,7 +112,7 @@ QString gateText(const DownloadMetadata &meta)
 {
     QString text = meta.error;
     if (meta.recovery.isEmpty()) return text;
-    return text + QStringLiteral("；可%1").arg(meta.recovery.join(QStringLiteral("、")));
+    return i18n::text("install.gate.withRecovery").arg(text, meta.recovery.join(i18n::text("install.list.separator")));
 }
 
 bool parseManifest(const QByteArray &body, Catalog *catalog)
@@ -98,7 +120,8 @@ bool parseManifest(const QByteArray &body, Catalog *catalog)
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(body, &parseError);
     if (!document.isObject()) {
-        catalog->error = QStringLiteral("无法解析官方版本清单：%1").arg(parseError.errorString());
+        catalog->errorMessage = i18n::message("install.catalog.error.parseManifest", {parseError.errorString()});
+        catalog->error = catalog->errorMessage.render();
         return false;
     }
     const auto root = document.object();
@@ -114,13 +137,14 @@ bool parseManifest(const QByteArray &body, Catalog *catalog)
         version.releaseTime = object.value(QStringLiteral("releaseTime")).toString();
         version.sha1 = object.value(QStringLiteral("sha1")).toString();
         if (version.id.isEmpty() || version.url.isEmpty()) {
-            catalog->notes.append(QStringLiteral("官方版本清单中有条目缺少版本标识或描述地址，已跳过。"));
+            addCatalogNote(catalog, i18n::message("install.catalog.note.skippedManifestEntries"));
             continue;
         }
         catalog->versions.append(version);
     }
     if (catalog->versions.isEmpty()) {
-        catalog->error = QStringLiteral("官方版本清单中没有可用的版本条目");
+        catalog->errorMessage = i18n::message("install.catalog.error.noVersionEntries");
+        catalog->error = catalog->errorMessage.render();
         return false;
     }
     return true;
@@ -137,7 +161,7 @@ struct LibraryFile {
     qint64 bytes = -1;
 };
 
-void appendLibraryFiles(const QJsonObject &library, QVector<LibraryFile> *files, QStringList *notes)
+void appendLibraryFiles(const QJsonObject &library, QVector<LibraryFile> *files, VersionPreview *preview)
 {
     const auto name = library.value(QStringLiteral("name")).toString();
     const auto downloads = library.value(QStringLiteral("downloads")).toObject();
@@ -145,7 +169,7 @@ void appendLibraryFiles(const QJsonObject &library, QVector<LibraryFile> *files,
     if (!artifact.isEmpty()) {
         const auto path = artifact.value(QStringLiteral("path")).toString();
         if (!mcmeta::safeRelative(path)) {
-            notes->append(QStringLiteral("依赖库 %1 的文件路径无效。").arg(name));
+            addNote(preview, i18n::message("install.catalog.note.libraryInvalidPath", {name}));
         } else if (mcmeta::matchesThisArchitecture(name, path)) {
             files->append({name, QStringLiteral("libraries/") + path,
                            artifact.value(QStringLiteral("size")).toInteger(-1)});
@@ -159,8 +183,7 @@ void appendLibraryFiles(const QJsonObject &library, QVector<LibraryFile> *files,
                                     .value(classifier).toObject();
             const auto path = native.value(QStringLiteral("path")).toString();
             if (!mcmeta::safeRelative(path))
-                notes->append(QStringLiteral("依赖库 %1 声明了本平台原生库，但版本描述没有列出对应文件。")
-                                  .arg(name));
+                addNote(preview, i18n::message("install.catalog.note.libraryNativeMissing", {name}));
             else
                 files->append({name, QStringLiteral("libraries/") + path,
                                native.value(QStringLiteral("size")).toInteger(-1)});
@@ -184,8 +207,8 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
                  VersionPreview &preview)
 {
     if (data.value(QStringLiteral("id")).toString() != version.id) {
-        preview.notes.append(QStringLiteral("版本描述中的标识为 %1，与清单声明的 %2 不一致。")
-                                 .arg(data.value(QStringLiteral("id")).toString(), version.id));
+        addNote(&preview, i18n::message("install.catalog.note.versionIdMismatch",
+                                        {data.value(QStringLiteral("id")).toString(), version.id}));
     }
     // 记录未声明大小的项目数；预计下载量只累加已声明大小，并在说明里点明差额。
     int unknownSizes = 0;
@@ -201,26 +224,25 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
         if (fallback.applicable) {
             preview.javaMajor = fallback.major;
             preview.javaComponent = fallback.component;
-            preview.notes.append(fallback.basis);
+            addNote(&preview, i18n::Message::raw(fallback.basis));
         } else {
-            preview.unknown.append(
-                QStringLiteral("Java 要求：版本描述未声明 javaVersion，需要可验证的兼容依据"));
+            addUnknown(&preview, i18n::message("install.catalog.unknown.javaUndeclared"));
         }
     }
 
     const bool idSafe = mcmeta::safeRelative(version.id);
 
-    PreviewCategory client{QStringLiteral("客户端")};
+    PreviewCategory client{i18n::source("install.category.client")};
     const auto clientMeta = data.value(QStringLiteral("downloads")).toObject()
                                 .value(QStringLiteral("client")).toObject();
     if (clientMeta.isEmpty()) {
         client.unknown = 1;
         ++unknownSizes;
-        preview.unknown.append(QStringLiteral("游戏文件：版本描述未声明客户端"));
+        addUnknown(&preview, i18n::message("install.catalog.unknown.clientMissing"));
     } else if (!idSafe) {
         client.unknown = 1;
         ++unknownSizes;
-        preview.unknown.append(QStringLiteral("游戏文件：版本标识不能安全地用作文件路径"));
+        addUnknown(&preview, i18n::message("install.catalog.unknown.clientUnsafeId"));
     } else {
         preview.clientPath = versionClientPath(version.id);
         preview.clientBytes = clientMeta.value(QStringLiteral("size")).toInteger(-1);
@@ -229,19 +251,19 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
         if (preview.clientBytes < 0) {
             client.unknown = 1;
             ++unknownSizes;
-            preview.unknown.append(QStringLiteral("游戏文件：%1 未声明大小").arg(version.id));
+            addUnknown(&preview, i18n::message("install.catalog.unknown.clientSizeMissing", {version.id}));
         } else if (presentFile(reuseRoot, preview.clientPath, preview.clientBytes)) {
             client.reusable = 1;
             client.reusableBytes = preview.clientBytes;
         }
     }
 
-    PreviewCategory libraries{QStringLiteral("依赖库")};
+    PreviewCategory libraries{i18n::source("install.category.libraries")};
     QVector<LibraryFile> libraryFiles;
     for (const auto &entry : data.value(QStringLiteral("libraries")).toArray()) {
         const auto library = entry.toObject();
         if (!mcmeta::appliesToThisPlatform(library)) continue;
-        appendLibraryFiles(library, &libraryFiles, &preview.notes);
+        appendLibraryFiles(library, &libraryFiles, &preview);
     }
     QSet<QString> seenPaths;
     for (const auto &file : libraryFiles) {
@@ -251,7 +273,7 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
         if (file.bytes < 0) {
             ++libraries.unknown;
             ++unknownSizes;
-            preview.unknown.append(QStringLiteral("依赖库 %1 未声明文件大小").arg(file.label));
+            addUnknown(&preview, i18n::message("install.catalog.unknown.librarySizeMissing", {file.label}));
             continue;
         }
         libraries.bytes = (libraries.bytes < 0 ? 0 : libraries.bytes) + file.bytes;
@@ -262,14 +284,14 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
     }
     if (libraryFiles.isEmpty()) libraries.bytes = 0;
 
-    PreviewCategory indexCategory{QStringLiteral("资源索引")};
-    PreviewCategory assetsCategory{QStringLiteral("资源对象")};
+    PreviewCategory indexCategory{i18n::source("install.category.assetIndex")};
+    PreviewCategory assetsCategory{i18n::source("install.category.assets")};
     const auto assetIndex = data.value(QStringLiteral("assetIndex")).toObject();
     if (assetIndex.isEmpty()) {
         indexCategory.unknown = 1;
         assetsCategory.unknown = 1;
         ++unknownSizes;
-        preview.unknown.append(QStringLiteral("资源：版本描述未声明资源索引"));
+        addUnknown(&preview, i18n::message("install.catalog.unknown.assetIndexMissing"));
     } else {
         preview.assetIndexId = assetIndex.value(QStringLiteral("id")).toString();
         preview.assetIndexBytes = assetIndex.value(QStringLiteral("size")).toInteger(-1);
@@ -279,14 +301,14 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
         if (!indexIdSafe) {
             indexCategory.unknown = 1;
             ++unknownSizes;
-            preview.unknown.append(QStringLiteral("资源索引：标识不能安全地用作文件名"));
+            addUnknown(&preview, i18n::message("install.catalog.unknown.assetIndexUnsafeId"));
         } else {
             indexCategory.count = 1;
             indexCategory.bytes = preview.assetIndexBytes;
             if (preview.assetIndexBytes < 0) {
                 indexCategory.unknown = 1;
                 ++unknownSizes;
-                preview.unknown.append(QStringLiteral("资源索引：未声明文件大小"));
+                addUnknown(&preview, i18n::message("install.catalog.unknown.assetIndexSizeMissing"));
             }
             const auto indexPath = QStringLiteral("assets/indexes/") + preview.assetIndexId
                 + QStringLiteral(".json");
@@ -315,12 +337,9 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
                 const bool virtualLayout = localIndex.value(QStringLiteral("map_to_resources")).toBool()
                     || localIndex.value(QStringLiteral("virtual")).toBool();
                 if (localIndex.value(QStringLiteral("virtual")).toBool())
-                    preview.notes.append(
-                        QStringLiteral("旧版资源布局 virtual：启动时建立 assets/virtual/%1/。")
-                            .arg(preview.assetIndexId));
+                    addNote(&preview, i18n::message("install.catalog.note.virtualLayout", {preview.assetIndexId}));
                 else if (localIndex.value(QStringLiteral("map_to_resources")).toBool())
-                    preview.notes.append(
-                        QStringLiteral("旧版资源布局 map_to_resources：启动时建立实例的 resources/。"));
+                    addNote(&preview, i18n::message("install.catalog.note.mapToResources"));
                 qint64 declaredObjectBytes = 0;
                 int reusable = 0;
                 qint64 reusableBytes = 0;
@@ -348,18 +367,16 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
                 if (unknownObjects > 0) {
                     assetsCategory.unknown = unknownObjects;
                     ++unknownSizes;
-                    preview.unknown.append(QStringLiteral("资源对象：%1 项未声明校验值或大小")
-                                               .arg(unknownObjects));
+                    addUnknown(&preview, i18n::message("install.catalog.unknown.assetObjectMissing", {unknownObjects}));
                 }
             } else {
                 assetsCategory.bytes = preview.assetsBytes;
-                preview.notes.append(
-                    QStringLiteral("未读取本地资源索引，资源对象数量未知；按版本描述声明的总量估算。"));
+                addNote(&preview, i18n::message("install.catalog.note.assetIndexNotRead"));
             }
         }
     }
 
-    PreviewCategory logging{QStringLiteral("日志配置")};
+    PreviewCategory logging{i18n::source("install.category.logging")};
     const auto loggingFile = data.value(QStringLiteral("logging")).toObject()
                                  .value(QStringLiteral("client")).toObject()
                                  .value(QStringLiteral("file")).toObject();
@@ -373,7 +390,7 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
         if (!loggingNameSafe || preview.loggingBytes < 0) {
             logging.unknown = 1;
             ++unknownSizes;
-            preview.unknown.append(QStringLiteral("日志配置：文件名或大小未声明"));
+            addUnknown(&preview, i18n::message("install.catalog.unknown.loggingMissing"));
         } else if (presentFile(reuseRoot, preview.loggingPath, preview.loggingBytes)) {
             logging.reusable = 1;
             logging.reusableBytes = preview.loggingBytes;
@@ -392,12 +409,10 @@ void fillPreview(const QJsonObject &data, const CatalogVersion &version, const Q
     preview.downloadBytes = preview.totalBytes - preview.reusableBytes;
     preview.unknownItems = preview.unknown.size();
     if (unknownSizes > 0) {
-        preview.notes.append(
-            QStringLiteral("预计下载量未包含 %1 个大小未知的项目。").arg(unknownSizes));
+        addNote(&preview, i18n::message("install.catalog.note.unknownSizes", {unknownSizes}));
     }
     if (!reuseRoot.isEmpty()) {
-        preview.notes.append(
-            QStringLiteral("可复用项按现有游戏目录中的文件大小匹配；确认安装时会校验 SHA1。"));
+        addNote(&preview, i18n::message("install.catalog.note.reuseBySize"));
     }
 }
 
@@ -438,10 +453,10 @@ QFuture<Catalog> loadCatalog(CatalogFetch fetch, const CatalogCache &cache,
         QString fetchError;
         bool fetched = false;
         if (!fetch) {
-            fetchError = QStringLiteral("未配置取数实现");
+            fetchError = i18n::text("install.error.fetchNotConfigured");
         } else {
-            const auto meta = fetchCatalogMetadata(QUrl(manifestUrl()), QStringLiteral("版本清单"),
-                                                   source, fetch);
+            const auto meta = fetchCatalogMetadata(QUrl(manifestUrl()),
+                                                   i18n::source("install.category.manifest"), source, fetch);
             if (meta.ok) {
                 fetched = true;
                 body = meta.body;
@@ -453,13 +468,18 @@ QFuture<Catalog> loadCatalog(CatalogFetch fetch, const CatalogCache &cache,
             Catalog parsed;
             if (parseManifest(body, &parsed)) {
                 if (!writeFile(cacheFile, body))
-                    parsed.notes.append(QStringLiteral("无法把版本清单写入本地缓存。"));
+                    addCatalogNote(&parsed, i18n::message("install.catalog.note.manifestCacheWriteFailed"));
                 job.addResult(parsed);
                 return;
             }
             result.error = parsed.error;
+            result.errorMessage = parsed.errorMessage;
         } else {
-            result.error = QStringLiteral("无法获取官方版本清单：%1").arg(fetchError);
+            // 外层说明按稳定键保存（语言切换后重译）；fetchError 可能是嵌套的外部取数
+            // 原始错误或已本地化的缺项说明，作为原始参数原样传递。
+            result.errorMessage =
+                i18n::message("install.catalog.error.fetchManifest", {fetchError});
+            result.error = result.errorMessage.render();
         }
         // 取数或解析失败时回落到上一次成功写入的缓存；两者都不可用时保留错误供界面重试。
         QByteArray cached;
@@ -467,8 +487,9 @@ QFuture<Catalog> loadCatalog(CatalogFetch fetch, const CatalogCache &cache,
             Catalog fallback;
             if (parseManifest(cached, &fallback)) {
                 fallback.fromCache = true;
-                fallback.notes.prepend(
-                    QStringLiteral("网络不可用，正在使用上次缓存的版本清单。"));
+                const auto cacheNote = i18n::message("install.catalog.note.manifestFromCache");
+                fallback.noteMessages.prepend(cacheNote);
+                fallback.notes.prepend(cacheNote.render());
                 job.addResult(fallback);
                 return;
             }
@@ -503,42 +524,47 @@ QFuture<VersionPreview> previewVersion(const CatalogVersion &version, CatalogFet
         if (fromCache) {
             document = QJsonDocument::fromJson(body);
         } else {
-            const auto meta = fetchCatalogMetadata(version.url, QStringLiteral("版本描述"),
+            const auto meta = fetchCatalogMetadata(version.url, i18n::source("install.category.versionBody"),
                                                    source, fetch, allowMetadataSourceSwitch);
             fetchedMeta = meta;
             if (meta.ok) {
                 body = meta.body;
                 document = QJsonDocument::fromJson(body);
-                if (!document.isObject()) failure = QStringLiteral("响应不是有效的 JSON 对象");
+                if (!document.isObject()) failure = i18n::text("install.catalog.error.invalidJsonObject");
             } else {
                 failure = gateText(meta);
                 preview.gated = meta.gated;
-                preview.gateCategory = meta.category;
+                preview.gateCategory = i18n::source("install.category.versionBody");
                 preview.gateError = meta.error;
+                preview.gateErrorMessage = meta.errorMessage.isEmpty()
+                    ? i18n::Message::raw(meta.error) : meta.errorMessage;
                 preview.recovery = meta.recovery;
+                preview.recoveryMessages = meta.recoveryMessages;
             }
             if (!document.isObject()) {
-                preview.error = QStringLiteral("无法获取版本 %1 的描述：%2").arg(version.id, failure);
+                preview.errorMessage = i18n::message("install.catalog.error.fetchVersionDescription",
+                                                     {version.id, failure});
+                preview.error = preview.errorMessage.render();
                 job.addResult(preview);
                 return;
             }
         }
         if (fromCache) {
-            preview.notes.append(QStringLiteral("使用缓存的版本描述。"));
+            addNote(&preview, i18n::message("install.catalog.note.versionFromCache"));
         } else if (!writeFile(cacheFile, body)) {
-            preview.notes.append(QStringLiteral("无法把版本描述写入本地缓存。"));
+            addNote(&preview, i18n::message("install.catalog.note.versionCacheWriteFailed"));
         }
         if (!fromCache && fetchedMeta.switched)
-            preview.notes.append(QStringLiteral("版本描述由%1取得（仅为该元数据临时换源，"
-                                                "文件下载仍遵守来源设置）")
-                                     .arg(downloadSourceName(fetchedMeta.source)));
+            addNote(&preview, i18n::message("install.catalog.note.versionSwitchedSource",
+                                            {downloadSourceName(fetchedMeta.source)}));
         preview.fromCache = fromCache;
         fillPreview(document.object(), version, reuseRoot, preview);
         if (!loaderFamily.isEmpty()) {
             LoaderKind kind = LoaderKind::None;
             if (!parseLoaderKind(loaderFamily, &kind) || kind == LoaderKind::None) {
-                preview.loaderError =
-                    QStringLiteral("无法识别的模组加载器：%1").arg(loaderFamily);
+                preview.loaderErrorMessage =
+                    i18n::message("install.catalog.error.unknownLoader", {loaderFamily});
+                preview.loaderError = preview.loaderErrorMessage.render();
             } else {
                 InstallPlan plan;
                 LoaderBuild build;
@@ -554,16 +580,22 @@ QFuture<VersionPreview> previewVersion(const CatalogVersion &version, CatalogFet
                 if (!buildLoaderPlan(LoaderSelection{kind, loaderBuild}, version, loaderFetch,
                                      cache, gameRoot, reuseRoot, &plan, &build, &loaderError)) {
                     preview.loaderError = loaderError;
+                    // 加载器模块返回的错误文本按原始外部文本直通，不尝试反查键。
+                    preview.loaderErrorMessage = i18n::Message::raw(loaderError);
                     preview.unknown.append(loaderError);
+                    preview.unknownMessages.append(preview.loaderErrorMessage);
                     preview.notes << loaderError;
+                    preview.noteMessages.append(preview.loaderErrorMessage);
                     preview.unknownItems = preview.unknown.size();
                     if (loaderMetadataGated) {
                         preview.gated = true;
-                        preview.gateCategory = QStringLiteral("加载器元数据");
+                        preview.gateCategory = i18n::source("install.category.loaderMetadata");
                         preview.gateError = loaderError;
-                        preview.recovery = {QStringLiteral("重试"),
-                                            QStringLiteral("仅为加载器元数据临时改用另一来源"
-                                                           "（需要你的明确授权）")};
+                        preview.gateErrorMessage = preview.loaderErrorMessage;
+                        preview.recovery = {i18n::text("install.action.retry"),
+                                            i18n::text("install.action.switchLoaderMetadataSourceOnly")};
+                        preview.recoveryMessages = {i18n::message("install.action.retry"),
+                                                    i18n::message("install.action.switchLoaderMetadataSourceOnly")};
                     }
                 } else {
                     for (const auto &category : plan.categories) {
@@ -593,7 +625,10 @@ QFuture<VersionPreview> previewVersion(const CatalogVersion &version, CatalogFet
                     preview.reusableBytes += plan.reusableBytes;
                     preview.downloadBytes = preview.totalBytes - preview.reusableBytes;
                     preview.unknownItems = preview.unknown.size();
-                    preview.notes << plan.notes;
+                    for (const auto &note : plan.notes) {
+                        preview.noteMessages.append(i18n::Message::raw(note));
+                        preview.notes.append(note);
+                    }
                     preview.loaderFamily = loaderKindName(kind);
                     preview.loaderBuild = build.build;
                     preview.loaderFullId = build.fullId;

@@ -1,5 +1,6 @@
 #include "packtypes.h"
 #include "packarchive.h"
+#include "i18n.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -115,7 +116,7 @@ bool textField(const QString &raw, const QString &label, QString *out, QString *
 {
     const QString text = raw.trimmed();
     if (hasControl(text)) {
-        setError(error, QStringLiteral("%1包含无效字符。").arg(label));
+        setError(error, i18n::text("packmeta.common.invalid_chars").arg(label));
         return false;
     }
     *out = text;
@@ -125,7 +126,7 @@ bool textField(const QString &raw, const QString &label, QString *out, QString *
 bool descriptionField(const QString &raw, const QString &label, QString *out, QString *error)
 {
     if (hasControl(raw, true)) {
-        setError(error, QStringLiteral("%1包含无效字符。").arg(label));
+        setError(error, i18n::text("packmeta.common.invalid_chars").arg(label));
         return false;
     }
     *out = raw;
@@ -168,25 +169,25 @@ bool readTextFile(const QString &abs, qint64 maxBytes, const QString &label, QBy
 {
     const QFileInfo info(abs);
     if (info.isSymLink()) {
-        setError(error, QStringLiteral("%1不能是符号链接。").arg(label));
+        setError(error, i18n::text("packmeta.common.not_symlink").arg(label));
         return false;
     }
     if (!info.exists() || !info.isFile()) {
-        setError(error, QStringLiteral("找不到%1。").arg(label));
+        setError(error, i18n::text("packmeta.common.not_found").arg(label));
         return false;
     }
     if (info.size() > maxBytes) {
-        setError(error, QStringLiteral("%1过大。").arg(label));
+        setError(error, i18n::text("packmeta.common.too_large").arg(label));
         return false;
     }
     QFile file(abs);
     if (!file.open(QIODevice::ReadOnly)) {
-        setError(error, QStringLiteral("无法读取%1。").arg(label));
+        setError(error, i18n::text("packmeta.common.cannot_read").arg(label));
         return false;
     }
     *out = file.readAll();
     if (out->size() > maxBytes) {
-        setError(error, QStringLiteral("%1过大。").arg(label));
+        setError(error, i18n::text("packmeta.common.too_large").arg(label));
         return false;
     }
     if (out->startsWith(QByteArrayLiteral("\xEF\xBB\xBF"))) out->remove(0, 3);
@@ -200,7 +201,7 @@ bool loadJsonObject(const QString &abs, const QString &label, QJsonObject *out, 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(raw, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        setError(error, QStringLiteral("%1不是有效的 JSON 对象。").arg(label));
+        setError(error, i18n::text("packmeta.common.not_json_object").arg(label));
         return false;
     }
     *out = document.object();
@@ -219,7 +220,7 @@ bool probeBase(const SourceDir &c, const QString &rel, bool *present, QString *e
         const QFileInfo info(c.abs(built));
         const bool last = i + 1 == parts.size();
         if (info.isSymLink()) {
-            setError(error, QStringLiteral("%1不能是符号链接。").arg(c.rel(rel)));
+            setError(error, i18n::text("packmeta.common.not_symlink").arg(c.rel(rel)));
             return false;
         }
         if (!last) {
@@ -228,7 +229,7 @@ bool probeBase(const SourceDir &c, const QString &rel, bool *present, QString *e
         }
         *present = info.exists();
         if (info.exists() && !info.isFile()) {
-            setError(error, QStringLiteral("%1不是普通文件。").arg(c.rel(rel)));
+            setError(error, i18n::text("packmeta.common.not_regular_file").arg(c.rel(rel)));
             return false;
         }
     }
@@ -240,12 +241,12 @@ bool probeDir(const SourceDir &c, const QString &rel, bool *present, QString *er
     const QFileInfo info(c.abs(rel));
     const QString label = c.rel(rel);
     if (info.isSymLink()) {
-        setError(error, QStringLiteral("%1不能是符号链接。").arg(label));
+        setError(error, i18n::text("packmeta.common.not_symlink").arg(label));
         return false;
     }
     *present = info.exists();
     if (info.exists() && !info.isDir()) {
-        setError(error, QStringLiteral("%1不是目录。").arg(label));
+        setError(error, i18n::text("packmeta.common.not_directory").arg(label));
         return false;
     }
     return true;
@@ -290,7 +291,7 @@ bool scanDirTree(const SourceDir &c, const QString &dirRel, const QString &skipT
             if (name == QStringLiteral("__MACOSX")) continue;
             if (name == QStringLiteral(".git")) continue;
             if (entry.isSymLink()) {
-                setError(error, QStringLiteral("整合包包含链接文件，不支持：%1").arg(prefix + rel));
+                setError(error, i18n::text("packmeta.files.unsupported_link").arg(prefix + rel));
                 return false;
             }
             if (entry.isDir()) {
@@ -298,7 +299,7 @@ bool scanDirTree(const SourceDir &c, const QString &dirRel, const QString &skipT
                 continue;
             }
             if (!entry.isFile()) {
-                setError(error, QStringLiteral("整合包包含不支持的文件类型：%1").arg(prefix + rel));
+                setError(error, i18n::text("packmeta.files.unsupported_type").arg(prefix + rel));
                 return false;
             }
             if (name == QStringLiteral(".DS_Store") || name == QStringLiteral("Thumbs.db")
@@ -306,23 +307,23 @@ bool scanDirTree(const SourceDir &c, const QString &dirRel, const QString &skipT
                 continue;
             if (!skipTopRel.isEmpty() && rel == skipTopRel) continue;
             if (!safePath(rel)) {
-                setError(error, QStringLiteral("整合包中的文件路径不安全：%1").arg(prefix + rel));
+                setError(error, i18n::text("packmeta.files.unsafe_path").arg(prefix + rel));
                 return false;
             }
             if (!usableTarget(rel)) {
-                setError(error, QStringLiteral("整合包中的文件位于启动器保留目录，不能导入：%1").arg(prefix + rel));
+                setError(error, i18n::text("packmeta.files.reserved_path").arg(prefix + rel));
                 return false;
             }
             LocalEntry item;
             item.target = targetPrefix.isEmpty() ? rel : joinRel(targetPrefix, rel);
             item.source = prefix + rel;
             if (!safePath(item.source)) {
-                setError(error, QStringLiteral("整合包中的文件路径不安全：%1").arg(prefix + rel));
+                setError(error, i18n::text("packmeta.files.unsafe_path").arg(prefix + rel));
                 return false;
             }
             out->append(item);
             if (out->size() > kMaxFiles) {
-                setError(error, QStringLiteral("整合包文件数量超过上限。"));
+                setError(error, i18n::text("packmeta.files.too_many"));
                 return false;
             }
         }
@@ -341,12 +342,12 @@ bool collectOverrideDir(const SourceDir &c, const QString &dirRel, const QString
     for (const LocalEntry &entry : entries) {
         const QString key = normKey(entry.target);
         if (within.contains(key)) {
-            setError(error, QStringLiteral("整合包中的文件路径重复：%1").arg(entry.target));
+            setError(error, i18n::text("packmeta.files.duplicate_path").arg(entry.target));
             return false;
         }
         within.insert(key);
         if (!overwrite && localMap->contains(key)) {
-            setError(error, QStringLiteral("整合包中的文件路径重复：%1").arg(entry.target));
+            setError(error, i18n::text("packmeta.files.duplicate_path").arg(entry.target));
             return false;
         }
         File file;
@@ -367,7 +368,7 @@ bool finishFiles(Manifest *manifest, const QMap<QString, File> &localMap, const 
     for (auto it = remoteMap.cbegin(); it != remoteMap.cend(); ++it) files.append(it.value());
     files += emptyRemote;
     if (files.size() > kMaxFiles) {
-        setError(error, QStringLiteral("整合包文件数量超过上限。"));
+        setError(error, i18n::text("packmeta.files.too_many"));
         return false;
     }
     std::stable_sort(files.begin(), files.end(), [](const File &a, const File &b) {
@@ -390,7 +391,7 @@ bool appendRemote(const File &file, QMap<QString, File> *remoteMap, QList<File> 
     }
     const QString key = normKey(file.path);
     if (remoteMap->contains(key)) {
-        setError(error, QStringLiteral("整合包中的文件路径重复：%1").arg(file.path));
+        setError(error, i18n::text("packmeta.files.duplicate_path").arg(file.path));
         return false;
     }
     remoteMap->insert(key, file);
@@ -476,8 +477,8 @@ bool setMinecraftField(Manifest *manifest, const QString &raw, const QString &la
     const QString value = raw.trimmed();
     static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$"));
     if (value.isEmpty() || !pattern.match(value).hasMatch()) {
-        setError(error, value.isEmpty() ? QStringLiteral("%1没有指定游戏版本。").arg(label)
-                                        : QStringLiteral("%1的游戏版本无效：%2").arg(label, value));
+        setError(error, value.isEmpty() ? i18n::text("packmeta.field.missing_game_version").arg(label)
+                                        : i18n::text("packmeta.field.invalid_game_version").arg(label, value));
         return false;
     }
     manifest->minecraft = value;
@@ -489,13 +490,13 @@ bool setLoaderField(Manifest *manifest, const QString &key, const QString &rawVe
                     QString *error)
 {
     if (key.isEmpty()) {
-        setError(error, QStringLiteral("%1包含不支持的模组加载器。").arg(label));
+        setError(error, i18n::text("packmeta.field.unsupported_loader").arg(label));
         return false;
     }
     const QString raw = rawVersion.trimmed();
     if (key == QStringLiteral("none")) {
         if (!raw.isEmpty()) {
-            setError(error, QStringLiteral("%1：原版整合包不应指定加载器版本。").arg(label));
+            setError(error, i18n::text("packmeta.field.vanilla_loader_version").arg(label));
             return false;
         }
         manifest->loader = QStringLiteral("none");
@@ -505,11 +506,11 @@ bool setLoaderField(Manifest *manifest, const QString &key, const QString &rawVe
     QString version;
     normalizeLoaderVersion(key, manifest->minecraft, raw, &version);
     if (version.isEmpty()) {
-        setError(error, QStringLiteral("%1没有锁定加载器版本，无法导入。").arg(label));
+        setError(error, i18n::text("packmeta.field.loader_version_unlocked").arg(label));
         return false;
     }
     if (!validLoaderToken(version)) {
-        setError(error, QStringLiteral("%1的加载器版本无效：%2").arg(label, raw));
+        setError(error, i18n::text("packmeta.field.invalid_loader_version").arg(label, raw));
         return false;
     }
     manifest->loader = key;
@@ -559,7 +560,7 @@ bool parseLqjFields(const QByteArray &bytes, const QString &fileName,
 {
     const QString text = QString::fromUtf8(bytes);
     if (hasNul(text)) {
-        setError(error, QStringLiteral("%1包含无效字符。").arg(fileName));
+        setError(error, i18n::text("packmeta.common.invalid_chars").arg(fileName));
         return false;
     }
     const QStringList lines = text.split(QLatin1Char('\n'));
@@ -569,18 +570,18 @@ bool parseLqjFields(const QByteArray &bytes, const QString &fileName,
         if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
         const int eq = line.indexOf(QLatin1Char('='));
         if (eq <= 0) {
-            setError(error, QStringLiteral("%1 第 %2 行格式无效，应为 key=value。").arg(fileName).arg(i + 1));
+            setError(error, i18n::text("packmeta.kv.malformed_line").arg(fileName).arg(i + 1));
             return false;
         }
         const QString key = line.left(eq).trimmed();
         const QString value = line.mid(eq + 1);
         if (key.isEmpty() || hasControl(key)) {
-            setError(error, QStringLiteral("%1 第 %2 行的字段名无效。").arg(fileName).arg(i + 1));
+            setError(error, i18n::text("packmeta.kv.invalid_field_name").arg(fileName).arg(i + 1));
             return false;
         }
         for (const auto &field : std::as_const(*fields)) {
             if (field.first == key) {
-                setError(error, QStringLiteral("%1 中字段重复：%2").arg(fileName, key));
+                setError(error, i18n::text("packmeta.kv.duplicate_field").arg(fileName, key));
                 return false;
             }
         }
@@ -606,7 +607,7 @@ void warnUnknownFields(const QList<QPair<QString, QString>> &fields, const QStri
 {
     for (const auto &field : fields) {
         if (!allowed.contains(field.first))
-            warnings->append(QStringLiteral("%1 中未识别的字段已忽略：%2").arg(fileName, field.first));
+            warnings->append(i18n::text("packmeta.kv.unknown_field_ignored").arg(fileName, field.first));
     }
 }
 
@@ -618,7 +619,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     bool exists = false;
     if (!probeBase(c, QStringLiteral("game.txt"), &exists, error) || !exists) {
         if (exists) return false;
-        setError(error, QStringLiteral("LQJ 整合包缺少 game.txt。"));
+        setError(error, i18n::text("packmeta.lqj.missing_game"));
         return false;
     }
     QByteArray raw;
@@ -632,7 +633,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     bool found = false;
     const QString minecraft = lqjField(fields, QStringLiteral("minecraft"), &found);
     if (!found || minecraft.trimmed().isEmpty()) {
-        setError(error, QStringLiteral("game.txt 缺少 minecraft 字段。"));
+        setError(error, i18n::text("packmeta.lqj.missing_minecraft_field"));
         return false;
     }
     if (!setMinecraftField(manifest, minecraft, QStringLiteral("game.txt"), error)) return false;
@@ -641,7 +642,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     if (loaderRaw.isEmpty() || loaderRaw.compare(QStringLiteral("none"), Qt::CaseInsensitive) == 0
         || loaderRaw.compare(QStringLiteral("vanilla"), Qt::CaseInsensitive) == 0) {
         if (!loaderVersionRaw.isEmpty()) {
-            setError(error, QStringLiteral("game.txt：原版整合包不应设置 loaderVersion。"));
+            setError(error, i18n::text("packmeta.lqj.vanilla_loader_version"));
             return false;
         }
         manifest->loader = QStringLiteral("none");
@@ -649,7 +650,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     } else {
         const QString key = loaderKeyFromName(loaderRaw);
         if (key.isEmpty() || key == QStringLiteral("none")) {
-            setError(error, QStringLiteral("game.txt 中的模组加载器不受支持：%1").arg(loaderRaw));
+            setError(error, i18n::text("packmeta.lqj.unsupported_loader").arg(loaderRaw));
             return false;
         }
         if (!setLoaderField(manifest, key, loaderVersionRaw, QStringLiteral("game.txt"), error)) return false;
@@ -662,7 +663,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
         QString normalized;
         QString planError;
         if (!normalizeComponentPlan(componentsRaw, manifest->minecraft, &normalized, &planError)) {
-            setError(error, QStringLiteral("game.txt 的 components 组件声明无效：%1").arg(planError));
+            setError(error, i18n::text("packmeta.lqj.invalid_components").arg(planError));
             return false;
         }
         manifest->componentPlan = normalized;
@@ -671,7 +672,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     // name.txt
     if (!probeBase(c, QStringLiteral("name.txt"), &exists, error) || !exists) {
         if (exists) return false;
-        setError(error, QStringLiteral("LQJ 整合包缺少 name.txt。"));
+        setError(error, i18n::text("packmeta.lqj.missing_name"));
         return false;
     }
     if (!readTextFile(c.abs(QStringLiteral("name.txt")), kMaxMetaTextBytes, QStringLiteral("name.txt"), &raw, error))
@@ -682,23 +683,23 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
                       QStringLiteral("name.txt"), &manifest->warnings);
     const QString nameRaw = lqjField(fields, QStringLiteral("name"), &found);
     if (!found || nameRaw.trimmed().isEmpty()) {
-        setError(error, QStringLiteral("name.txt 缺少 name 字段。"));
+        setError(error, i18n::text("packmeta.lqj.missing_name_field"));
         return false;
     }
     QString name;
-    if (!textField(nameRaw, QStringLiteral("整合包名称"), &name, error)) return false;
+    if (!textField(nameRaw, i18n::text("packmeta.label.pack_name"), &name, error)) return false;
     manifest->name = name;
     const QString iconRaw = lqjField(fields, QStringLiteral("icon"), &found);
     const QString icon = cleanIcon(iconRaw);
     manifest->icon = icon;
     const QString descriptionRaw = lqjField(fields, QStringLiteral("description"), &found);
     const QString description = unescapeLqjDescription(descriptionRaw);
-    if (!descriptionField(description, QStringLiteral("整合包描述"), &manifest->description, error)) return false;
+    if (!descriptionField(description, i18n::text("packmeta.label.pack_description"), &manifest->description, error)) return false;
 
     // version.txt
     if (!probeBase(c, QStringLiteral("version.txt"), &exists, error) || !exists) {
         if (exists) return false;
-        setError(error, QStringLiteral("LQJ 整合包缺少 version.txt。"));
+        setError(error, i18n::text("packmeta.lqj.missing_version"));
         return false;
     }
     if (!readTextFile(c.abs(QStringLiteral("version.txt")), kMaxMetaTextBytes, QStringLiteral("version.txt"), &raw, error))
@@ -706,20 +707,20 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     {
         const QString text = QString::fromUtf8(raw);
         if (hasNul(text)) {
-            setError(error, QStringLiteral("version.txt 包含无效字符。"));
+            setError(error, i18n::text("packmeta.lqj.version_invalid_chars"));
             return false;
         }
         const QString trimmed = text.trimmed();
         if (trimmed.isEmpty()) {
-            setError(error, QStringLiteral("version.txt 缺少整合包版本。"));
+            setError(error, i18n::text("packmeta.lqj.version_missing"));
             return false;
         }
         if (trimmed.contains(QLatin1Char('\n')) || trimmed.contains(QLatin1Char('\r'))) {
-            setError(error, QStringLiteral("version.txt 只能包含一行整合包版本。"));
+            setError(error, i18n::text("packmeta.lqj.version_multiple_lines"));
             return false;
         }
         if (hasControl(trimmed)) {
-            setError(error, QStringLiteral("version.txt 包含无效字符。"));
+            setError(error, i18n::text("packmeta.lqj.version_invalid_chars"));
             return false;
         }
         manifest->version = trimmed;
@@ -733,7 +734,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
             return false;
         const QString text = QString::fromUtf8(raw);
         if (hasNul(text)) {
-            setError(error, QStringLiteral("mods.txt 包含无效字符。"));
+            setError(error, i18n::text("packmeta.lqj.mods_invalid_chars"));
             return false;
         }
         const QStringList lines = text.split(QLatin1Char('\n'));
@@ -744,13 +745,13 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
             File file;
             QString lineError;
             if (!parseModLine(line, &file, &lineError)) {
-                setError(error, QStringLiteral("mods.txt 第 %1 行无效：%2").arg(i + 1).arg(lineError));
+                setError(error, i18n::text("packmeta.lqj.mods_invalid_line").arg(i + 1).arg(lineError));
                 return false;
             }
             file.required = true;
             const QString key = normKey(file.path);
             if (remoteMap.contains(key)) {
-                setError(error, QStringLiteral("mods.txt 中模组路径重复：%1").arg(file.path));
+                setError(error, i18n::text("packmeta.lqj.mods_duplicate_path").arg(file.path));
                 return false;
             }
             remoteMap.insert(key, file);
@@ -780,14 +781,14 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
         const QString first = dataPath.section(QLatin1Char('/'), 0, 0);
         if (first.compare(QStringLiteral(".lqj-patches"), Qt::CaseInsensitive) == 0) {
             if (first != QStringLiteral(".lqj-patches")) {
-                setError(error, QStringLiteral("整合包保留区名称必须为 .lqj-patches：%1").arg(dataPath));
+                setError(error, i18n::text("packmeta.lqj.reserved_dir_name").arg(dataPath));
                 return false;
             }
             it = localMap.erase(it);
             continue;
         }
         if (!exportablePathFor(dataPath, manifest->minecraft)) {
-            setError(error, QStringLiteral("整合包中的文件不允许导入或随包：%1").arg(dataPath));
+            setError(error, i18n::text("packmeta.lqj.file_forbidden").arg(dataPath));
             return false;
         }
         if (!replacementHash.isEmpty()) {
@@ -795,7 +796,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
             QCryptographicHash hashOf(QCryptographicHash::Sha256);
             if (candidate.open(QIODevice::ReadOnly) && hashOf.addData(&candidate)
                 && QString::fromLatin1(hashOf.result().toHex()) == replacementHash) {
-                setError(error, QStringLiteral("整合包不能随包分发已声明的替换 JAR（同内容文件）：%1").arg(dataPath));
+                setError(error, i18n::text("packmeta.lqj.replacement_bundled").arg(dataPath));
                 return false;
             }
         }
@@ -810,28 +811,28 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
         for (const QFileInfo &entry : entries) {
             const QString name = entry.fileName();
             if (entry.isSymLink() || !entry.isFile()) {
-                setError(error, QStringLiteral("随包补丁保留区只能包含普通补丁文件：%1").arg(name));
+                setError(error, i18n::text("packmeta.lqj.bundled_patch_only").arg(name));
                 return false;
             }
             static const QRegularExpression patchFilePattern(QStringLiteral("^[0-9a-f]{64}\\.jar$"));
             if (!patchFilePattern.match(name).hasMatch()) {
-                setError(error, QStringLiteral("随包补丁文件名必须为小写 SHA256 加 .jar：%1").arg(name));
+                setError(error, i18n::text("packmeta.lqj.bundled_patch_name").arg(name));
                 return false;
             }
             const QString hash = name.left(64);
             const QFileInfo info(entry.absoluteFilePath());
             if (info.size() <= 0 || info.size() > kMaxItemBytes) {
-                setError(error, QStringLiteral("随包补丁文件大小无效：%1").arg(name));
+                setError(error, i18n::text("packmeta.lqj.bundled_patch_size").arg(name));
                 return false;
             }
             QFile patchFile(entry.absoluteFilePath());
             QCryptographicHash hashOf(QCryptographicHash::Sha256);
             if (!patchFile.open(QIODevice::ReadOnly) || !hashOf.addData(&patchFile)) {
-                setError(error, QStringLiteral("无法读取随包补丁：%1").arg(name));
+                setError(error, i18n::text("packmeta.lqj.bundled_patch_unreadable").arg(name));
                 return false;
             }
             if (QString::fromLatin1(hashOf.result().toHex()) != hash) {
-                setError(error, QStringLiteral("随包补丁 SHA256 校验失败：%1").arg(name));
+                setError(error, i18n::text("packmeta.lqj.bundled_patch_checksum").arg(name));
                 return false;
             }
             File file;
@@ -856,7 +857,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
             const QString name = patch.value(QStringLiteral("name")).toString();
             auto it = reservedPatches.find(hash);
             if (it == reservedPatches.end()) {
-                setError(error, QStringLiteral("随包补丁缺少 data/.lqj-patches/%1.jar：%2").arg(hash, name));
+                setError(error, i18n::text("packmeta.lqj.bundled_patch_missing").arg(hash, name));
                 return false;
             }
             localMap.insert(normKey(it.value().path), it.value());
@@ -864,7 +865,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
         }
     }
     if (!reservedPatches.isEmpty()) {
-        setError(error, QStringLiteral("随包补丁缺少有效声明：%1").arg(reservedPatches.first().path));
+        setError(error, i18n::text("packmeta.lqj.bundled_patch_undeclared").arg(reservedPatches.first().path));
         return false;
     }
 
@@ -872,7 +873,7 @@ bool parseLqj(const SourceDir &c, Manifest *manifest, QString *error)
     for (auto it = remoteMap.cbegin(); it != remoteMap.cend(); ++it) {
         if (localMap.contains(it.key())) {
             localMap.remove(it.key());
-            manifest->warnings.append(QStringLiteral("mods.txt 与 data/ 含有同一文件，以 mods.txt 为准：%1").arg(it.value().path));
+            manifest->warnings.append(i18n::text("packmeta.lqj.mods_data_overlap").arg(it.value().path));
         }
     }
     QList<File> empty;
@@ -906,7 +907,7 @@ bool parseProperties(const QByteArray &bytes, const QString &fileName, QMap<QStr
 {
     const QString text = QString::fromUtf8(bytes);
     if (hasNul(text)) {
-        setError(error, QStringLiteral("%1包含无效字符。").arg(fileName));
+        setError(error, i18n::text("packmeta.common.invalid_chars").arg(fileName));
         return false;
     }
     const QStringList lines = text.split(QLatin1Char('\n'));
@@ -919,7 +920,7 @@ bool parseProperties(const QByteArray &bytes, const QString &fileName, QMap<QStr
         int sep = line.indexOf(QLatin1Char('='));
         if (sep < 0) sep = line.indexOf(QLatin1Char(':'));
         if (sep <= 0) {
-            setError(error, QStringLiteral("%1 第 %2 行格式无效。").arg(fileName).arg(i + 1));
+            setError(error, i18n::text("packmeta.kv.malformed_line_short").arg(fileName).arg(i + 1));
             return false;
         }
         const QString key = line.left(sep).trimmed();
@@ -948,30 +949,30 @@ bool parseMultiMc(const SourceDir &c, Manifest *manifest, QString *error)
     for (const QString &scriptKey : {QStringLiteral("PreLaunchCommand"), QStringLiteral("PostExitCommand"),
                                      QStringLiteral("WrapperCommand")}) {
         if (!props.value(scriptKey).trimmed().isEmpty()) {
-            setError(error, QStringLiteral("MultiMC/Prism 整合包包含不支持的实例脚本（%1），无法导入。").arg(scriptKey));
+            setError(error, i18n::text("packmeta.multimc.unsupported_script").arg(scriptKey));
             return false;
         }
     }
     if (props.contains(QStringLiteral("InstanceType"))) {
         const QString type = props.value(QStringLiteral("InstanceType")).trimmed();
         if (type.compare(QStringLiteral("OneSix"), Qt::CaseInsensitive) != 0) {
-            setError(error, QStringLiteral("不支持的 MultiMC 实例类型：%1。").arg(type));
+            setError(error, i18n::text("packmeta.multimc.unsupported_instance_type").arg(type));
             return false;
         }
     }
 
     // name / icon / notes / version
     QString name = props.contains(QStringLiteral("name")) ? unescapeProperties(props.value(QStringLiteral("name"))) : QString();
-    if (!textField(name, QStringLiteral("整合包名称"), &manifest->name, error)) return false;
+    if (!textField(name, i18n::text("packmeta.label.pack_name"), &manifest->name, error)) return false;
     if (manifest->name.isEmpty()) manifest->name = c.fallbackName;
     manifest->icon = cleanIcon(props.value(QStringLiteral("iconKey")));
     if (props.contains(QStringLiteral("notes"))) {
         const QString notes = unescapeProperties(props.value(QStringLiteral("notes")));
-        if (!descriptionField(notes, QStringLiteral("整合包描述"), &manifest->description, error)) return false;
+        if (!descriptionField(notes, i18n::text("packmeta.label.pack_description"), &manifest->description, error)) return false;
     }
     if (props.contains(QStringLiteral("ManagedPackVersionName"))) {
         const QString version = props.value(QStringLiteral("ManagedPackVersionName")).trimmed();
-        if (!textField(version, QStringLiteral("整合包版本"), &manifest->version, error)) return false;
+        if (!textField(version, i18n::text("packmeta.label.pack_version"), &manifest->version, error)) return false;
     }
 
     // mmc-pack.json 组件
@@ -987,26 +988,26 @@ bool parseMultiMc(const SourceDir &c, Manifest *manifest, QString *error)
             return false;
         const QJsonValue componentsValue = pack.value(QStringLiteral("components"));
         if (!componentsValue.isArray()) {
-            setError(error, QStringLiteral("mmc-pack.json 缺少 components 数组。"));
+            setError(error, i18n::text("packmeta.multimc.missing_components"));
             return false;
         }
         const QJsonArray components = componentsValue.toArray();
         for (const QJsonValue &value : components) {
             if (!value.isObject()) {
-                setError(error, QStringLiteral("mmc-pack.json 的组件条目无效。"));
+                setError(error, i18n::text("packmeta.multimc.invalid_component_entry"));
                 return false;
             }
             const QJsonObject component = value.toObject();
             const QString uid = component.value(QStringLiteral("uid")).toString().trimmed();
             const QString version = component.value(QStringLiteral("version")).toString().trimmed();
             if (uid.isEmpty()) {
-                setError(error, QStringLiteral("mmc-pack.json 的组件缺少 uid。"));
+                setError(error, i18n::text("packmeta.multimc.component_missing_uid"));
                 return false;
             }
             const QString lower = uid.toLower();
             if (lower == QStringLiteral("net.minecraft")) {
                 if (!minecraft.isEmpty()) {
-                    setError(error, QStringLiteral("mmc-pack.json 中 net.minecraft 组件重复。"));
+                    setError(error, i18n::text("packmeta.multimc.duplicate_minecraft"));
                     return false;
                 }
                 minecraft = version;
@@ -1027,45 +1028,45 @@ bool parseMultiMc(const SourceDir &c, Manifest *manifest, QString *error)
                      || lower == QStringLiteral("net.fabricmc.legacy-fabric-loader"))
                 key = QStringLiteral("legacyfabric");
             if (key.isEmpty()) {
-                manifest->warnings.append(QStringLiteral("已忽略未支持的 MultiMC 组件：%1").arg(uid));
+                manifest->warnings.append(i18n::text("packmeta.multimc.unknown_component_ignored").arg(uid));
                 continue;
             }
             if (loaderKeys.contains(key)) {
-                setError(error, QStringLiteral("mmc-pack.json 中加载器组件重复：%1。").arg(uid));
+                setError(error, i18n::text("packmeta.multimc.duplicate_loader").arg(uid));
                 return false;
             }
             if (version.isEmpty()) {
-                setError(error, QStringLiteral("mmc-pack.json 未锁定加载器版本：%1。").arg(uid));
+                setError(error, i18n::text("packmeta.multimc.loader_version_unlocked").arg(uid));
                 return false;
             }
             loaderKeys.append(key);
             loaderVersions.insert(key, version);
         }
         if (minecraft.isEmpty()) {
-            setError(error, QStringLiteral("mmc-pack.json 没有指定游戏版本（net.minecraft）。"));
+            setError(error, i18n::text("packmeta.multimc.missing_game_version"));
             return false;
         }
     } else {
         minecraft = props.value(QStringLiteral("IntendedVersion")).trimmed();
         if (minecraft.isEmpty()) {
-            setError(error, QStringLiteral("MultiMC 整合包缺少 mmc-pack.json，且 instance.cfg 未指定 IntendedVersion。"));
+            setError(error, i18n::text("packmeta.multimc.missing_game_source"));
             return false;
         }
     }
-    if (!setMinecraftField(manifest, minecraft, QStringLiteral("MultiMC 整合包"), error)) return false;
+    if (!setMinecraftField(manifest, minecraft, i18n::text("packmeta.label.format_multimc"), error)) return false;
     if (optifineSeen)
-        manifest->warnings.append(QStringLiteral("整合包包含 OptiFine 组件，未随包导入，请在实例中单独安装。"));
+        manifest->warnings.append(i18n::text("packmeta.warning.optifine_multimc"));
     if (loaderKeys.isEmpty()) {
         manifest->loader = QStringLiteral("none");
         manifest->loaderVersion.clear();
     } else if (loaderKeys.size() > 1) {
         QStringList names;
         for (const QString &key : std::as_const(loaderKeys)) names << loaderDisplayName(key);
-        setError(error, QStringLiteral("整合包指定了多个模组加载器：%1。").arg(names.join(QStringLiteral("、"))));
+        setError(error, i18n::text("packmeta.loader.multiple").arg(names.join(i18n::text("packmeta.common.list_separator"))));
         return false;
     } else {
         if (!setLoaderField(manifest, loaderKeys.first(), loaderVersions.value(loaderKeys.first()),
-                            QStringLiteral("MultiMC 整合包"), error))
+                            i18n::text("packmeta.label.format_multimc"), error))
             return false;
     }
 
@@ -1076,12 +1077,12 @@ bool parseMultiMc(const SourceDir &c, Manifest *manifest, QString *error)
     QMap<QString, File> localMap;
     if (hasDot) {
         if (hasPlain)
-            manifest->warnings.append(QStringLiteral("同时存在 .minecraft 与 minecraft 目录，仅导入 .minecraft。"));
+            manifest->warnings.append(i18n::text("packmeta.multimc.both_dirs_dot"));
         if (!collectOverrideDir(c, QStringLiteral(".minecraft"), QString(), false, &localMap, error)) return false;
     } else if (hasPlain) {
         if (!collectOverrideDir(c, QStringLiteral("minecraft"), QString(), false, &localMap, error)) return false;
     } else {
-        manifest->warnings.append(QStringLiteral("未找到 .minecraft 或 minecraft 目录，整合包没有随包文件。"));
+        manifest->warnings.append(i18n::text("packmeta.multimc.no_game_dirs"));
     }
     QMap<QString, File> remoteMap;
     QList<File> empty;
@@ -1176,7 +1177,7 @@ bool detectLoaderFromVersionJson(const QJsonObject &obj, QString *key, QString *
     if (keys.size() > 1) {
         QStringList names;
         for (const QString &k : std::as_const(keys)) names << loaderDisplayName(k);
-        setError(error, QStringLiteral("整合包指定了多个模组加载器：%1。").arg(names.join(QStringLiteral("、"))));
+        setError(error, i18n::text("packmeta.loader.multiple").arg(names.join(i18n::text("packmeta.common.list_separator"))));
         return false;
     }
     *key = keys.first();
@@ -1203,7 +1204,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
     if (!readOptionalJson(c, QStringLiteral("minecraft/pack.json"), &gamePack, &hasGamePack, error, nullptr)) return false;
 
     if (!hasModpack && !hasRootPack && !hasGamePack) {
-        setError(error, QStringLiteral("HMCL 整合包缺少 modpack.json 或 minecraft/pack.json。"));
+        setError(error, i18n::text("packmeta.hmcl.missing_manifest"));
         return false;
     }
 
@@ -1222,14 +1223,14 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
     const QJsonObject &rootRef = hasRootPack ? rootPack : emptyObject;
 
     QString name = firstString(modpack, QStringLiteral("name"), rootRef, QStringLiteral("name"), emptyObject, QString());
-    if (!textField(name, QStringLiteral("整合包名称"), &manifest->name, error)) return false;
+    if (!textField(name, i18n::text("packmeta.label.pack_name"), &manifest->name, error)) return false;
     if (manifest->name.isEmpty()) manifest->name = c.fallbackName;
 
     QString version = firstString(modpack, QStringLiteral("version"), rootRef, QStringLiteral("version"), emptyObject, QString());
-    if (!textField(version, QStringLiteral("整合包版本"), &manifest->version, error)) return false;
+    if (!textField(version, i18n::text("packmeta.label.pack_version"), &manifest->version, error)) return false;
 
     QString description = firstString(modpack, QStringLiteral("description"), rootRef, QStringLiteral("description"), emptyObject, QString());
-    if (!descriptionField(description, QStringLiteral("整合包描述"), &manifest->description, error)) return false;
+    if (!descriptionField(description, i18n::text("packmeta.label.pack_description"), &manifest->description, error)) return false;
 
     const QString iconRaw = firstString(modpack, QStringLiteral("icon"), rootRef, QStringLiteral("icon"), emptyObject, QString());
     manifest->icon = cleanIcon(iconRaw);
@@ -1255,10 +1256,10 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
         minecraft = firstString(rootRef, QStringLiteral("gameVersion"), rootRef, QStringLiteral("gameVersionId"),
                                 rootRef, QStringLiteral("minecraft"));
     if (minecraft.trimmed().isEmpty()) {
-        setError(error, QStringLiteral("HMCL 整合包没有指定游戏版本（modpack.json 的 gameVersion 或 minecraft/pack.json 的 jar）。"));
+        setError(error, i18n::text("packmeta.hmcl.missing_game_version"));
         return false;
     }
-    if (!setMinecraftField(manifest, minecraft, QStringLiteral("HMCL 整合包"), error)) return false;
+    if (!setMinecraftField(manifest, minecraft, i18n::text("packmeta.label.format_hmcl"), error)) return false;
 
     // 加载器：优先 modpack.json 的显式字段，否则从 pack.json 的库/补丁识别
     bool loaderDone = false;
@@ -1274,7 +1275,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
                     optifineSeen = true;
                     continue;
                 }
-                setError(error, QStringLiteral("HMCL 整合包中的模组加载器不受支持：%1。").arg(raw));
+                setError(error, i18n::text("packmeta.hmcl.unsupported_loader").arg(raw));
                 return false;
             }
             QString loaderVersion;
@@ -1282,7 +1283,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
                 const QJsonValue v = modpack.value(vf);
                 if (v.isString()) { loaderVersion = v.toString(); break; }
             }
-            if (!setLoaderField(manifest, key, loaderVersion, QStringLiteral("HMCL 整合包"), error)) return false;
+            if (!setLoaderField(manifest, key, loaderVersion, i18n::text("packmeta.label.format_hmcl"), error)) return false;
             loaderDone = true;
             break;
         }
@@ -1297,7 +1298,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
             if (!detectLoaderFromVersionJson(*source, &key, &versionText, &opti, error)) return false;
             optifineSeen = optifineSeen || opti;
             if (!key.isEmpty()) {
-                if (!setLoaderField(manifest, key, versionText, QStringLiteral("HMCL 整合包"), error)) return false;
+                if (!setLoaderField(manifest, key, versionText, i18n::text("packmeta.label.format_hmcl"), error)) return false;
                 loaderDone = true;
                 break;
             }
@@ -1312,7 +1313,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
                     if (v.isString() && !v.toString().trimmed().isEmpty()) {
                         explicitKey = loaderKeyFromName(v.toString());
                         if (explicitKey.isEmpty()) {
-                            setError(error, QStringLiteral("HMCL 整合包中的模组加载器不受支持：%1。").arg(v.toString()));
+                            setError(error, i18n::text("packmeta.hmcl.unsupported_loader").arg(v.toString()));
                             return false;
                         }
                         if (explicitKey != QStringLiteral("none")) {
@@ -1321,7 +1322,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
                                 const QJsonValue lvv = source->value(vf);
                                 if (lvv.isString()) { lv = lvv.toString(); break; }
                             }
-                            if (!setLoaderField(manifest, explicitKey, lv, QStringLiteral("HMCL 整合包"), error))
+                            if (!setLoaderField(manifest, explicitKey, lv, i18n::text("packmeta.label.format_hmcl"), error))
                                 return false;
                             loaderDone = true;
                         }
@@ -1337,7 +1338,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
         }
     }
     if (optifineSeen)
-        manifest->warnings.append(QStringLiteral("整合包包含 OptiFine，未随包导入，请在实例中单独安装。"));
+        manifest->warnings.append(i18n::text("packmeta.warning.optifine"));
 
     // 覆盖目录：minecraft/（排除 pack.json），其次 .minecraft/，其次 overrides/
     bool hasMc = false, hasDotMc = false, hasOverrides = false;
@@ -1347,7 +1348,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
     QMap<QString, File> localMap;
     if (hasMc) {
         if (hasDotMc)
-            manifest->warnings.append(QStringLiteral("同时存在 minecraft 与 .minecraft 目录，仅导入 minecraft。"));
+            manifest->warnings.append(i18n::text("packmeta.hmcl.both_dirs"));
         if (!collectOverrideDir(c, QStringLiteral("minecraft"), QStringLiteral("pack.json"), false, &localMap, error))
             return false;
     } else if (hasDotMc) {
@@ -1355,7 +1356,7 @@ bool parseHmcl(const SourceDir &c, Manifest *manifest, QString *error)
     } else if (hasOverrides) {
         if (!collectOverrideDir(c, QStringLiteral("overrides"), QString(), false, &localMap, error)) return false;
     } else {
-        manifest->warnings.append(QStringLiteral("未找到 HMCL 的 minecraft 目录，整合包没有随包文件。"));
+        manifest->warnings.append(i18n::text("packmeta.hmcl.no_game_dir"));
     }
     QMap<QString, File> remoteMap;
     QList<File> empty;
@@ -1401,13 +1402,13 @@ bool parseHashes(const QJsonObject &obj, const QString &label, File *file, QStri
     auto take = [&](const QJsonValue &value, int length, const QString &name, QString *slot) -> bool {
         if (value.isUndefined() || value.isNull()) return true;
         if (!value.isString()) {
-            setError(error, QStringLiteral("%1的 %2 校验值必须是字符串。").arg(label, name));
+            setError(error, i18n::text("packmeta.file.hash_not_string").arg(label, name));
             return false;
         }
         const QString text = value.toString().trimmed();
         if (text.isEmpty()) return true;
         if (!validHex(text, length)) {
-            setError(error, QStringLiteral("%1的 %2 校验值格式无效。").arg(label, name));
+            setError(error, i18n::text("packmeta.file.hash_invalid").arg(label, name));
             return false;
         }
         *slot = text.toLower();
@@ -1420,7 +1421,7 @@ bool parseHashes(const QJsonObject &obj, const QString &label, File *file, QStri
     const QJsonValue hashesValue = obj.value(QStringLiteral("hashes"));
     if (!hashesValue.isUndefined() && !hashesValue.isNull()) {
         if (!hashesValue.isObject()) {
-            setError(error, QStringLiteral("%1的 hashes 必须是对象。").arg(label));
+            setError(error, i18n::text("packmeta.file.hashes_not_object").arg(label));
             return false;
         }
         const QJsonObject hashes = hashesValue.toObject();
@@ -1441,12 +1442,12 @@ bool parseSize(const QJsonObject &obj, const QString &label, qint64 *size, QStri
         return true;
     }
     if (!value.isDouble()) {
-        setError(error, QStringLiteral("%1的文件大小必须是数字。").arg(label));
+        setError(error, i18n::text("packmeta.file.size_not_number").arg(label));
         return false;
     }
     const double number = value.toDouble();
     if (!(number >= 0.0) || number > static_cast<double>(kMaxItemBytes) || std::floor(number) != number) {
-        setError(error, QStringLiteral("%1的文件大小无效或超过上限。").arg(label));
+        setError(error, i18n::text("packmeta.file.size_invalid").arg(label));
         return false;
     }
     *size = static_cast<qint64>(number);
@@ -1479,7 +1480,7 @@ bool singleFileName(const QString &raw, const QString &label, QString *out, QStr
 {
     const QString text = raw.trimmed();
     if (text.isEmpty() || text.contains(QLatin1Char('/')) || text.contains(QLatin1Char('\\')) || !safePath(text)) {
-        setError(error, QStringLiteral("%1中的文件名不安全：%2").arg(label, raw));
+        setError(error, i18n::text("packmeta.file.unsafe_name").arg(label, raw));
         return false;
     }
     *out = text;
@@ -1494,24 +1495,24 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
 
     const QString type = obj.value(QStringLiteral("manifestType")).toString().trimmed();
     if (!type.isEmpty() && type != QStringLiteral("minecraftModpack")) {
-        setError(error, QStringLiteral("不支持的 CurseForge 清单类型：%1。").arg(type));
+        setError(error, i18n::text("packmeta.curseforge.unsupported_manifest_type").arg(type));
         return false;
     }
     if (obj.contains(QStringLiteral("manifestVersion"))) {
         const QJsonValue versionValue = obj.value(QStringLiteral("manifestVersion"));
         if (versionValue.isDouble() && versionValue.toDouble() != 1.0) {
-            setError(error, QStringLiteral("不支持的 CurseForge 清单版本：%1。").arg(versionValue.toDouble()));
+            setError(error, i18n::text("packmeta.curseforge.unsupported_manifest_version").arg(versionValue.toDouble()));
             return false;
         }
     }
 
     QString name = obj.value(QStringLiteral("name")).toString();
-    if (!textField(name, QStringLiteral("整合包名称"), &manifest->name, error)) return false;
+    if (!textField(name, i18n::text("packmeta.label.pack_name"), &manifest->name, error)) return false;
     if (manifest->name.isEmpty()) manifest->name = c.fallbackName;
-    if (!textField(obj.value(QStringLiteral("version")).toString(), QStringLiteral("整合包版本"), &manifest->version, error))
+    if (!textField(obj.value(QStringLiteral("version")).toString(), i18n::text("packmeta.label.pack_version"), &manifest->version, error))
         return false;
     if (obj.value(QStringLiteral("description")).isString()) {
-        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), QStringLiteral("整合包描述"),
+        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), i18n::text("packmeta.label.pack_description"),
                               &manifest->description, error))
             return false;
     }
@@ -1519,12 +1520,12 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
 
     const QJsonValue minecraftValue = obj.value(QStringLiteral("minecraft"));
     if (!minecraftValue.isObject()) {
-        setError(error, QStringLiteral("CurseForge 清单缺少 minecraft 对象。"));
+        setError(error, i18n::text("packmeta.curseforge.missing_minecraft"));
         return false;
     }
     const QJsonObject minecraftObj = minecraftValue.toObject();
     if (!setMinecraftField(manifest, minecraftObj.value(QStringLiteral("version")).toString(),
-                           QStringLiteral("CurseForge 清单"), error))
+                           i18n::text("packmeta.label.format_curseforge"), error))
         return false;
 
     // 模组加载器：取 primary，否则取第一个可识别的。
@@ -1532,18 +1533,18 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
     QList<LoaderEntry> loaders;
     const QJsonValue modLoadersValue = minecraftObj.value(QStringLiteral("modLoaders"));
     if (!modLoadersValue.isUndefined() && !modLoadersValue.isNull() && !modLoadersValue.isArray()) {
-        setError(error, QStringLiteral("CurseForge 清单的 modLoaders 必须是数组。"));
+        setError(error, i18n::text("packmeta.curseforge.modloaders_not_array"));
         return false;
     }
     for (const QJsonValue &value : modLoadersValue.toArray()) {
         if (!value.isObject()) {
-            setError(error, QStringLiteral("CurseForge 清单的 modLoaders 条目无效。"));
+            setError(error, i18n::text("packmeta.curseforge.invalid_modloader_entry"));
             return false;
         }
         const QJsonObject loader = value.toObject();
         const QString id = loader.value(QStringLiteral("id")).toString().trimmed();
         if (id.isEmpty()) {
-            setError(error, QStringLiteral("CurseForge 清单的 modLoaders 条目缺少 id。"));
+            setError(error, i18n::text("packmeta.curseforge.modloader_missing_id"));
             return false;
         }
         LoaderEntry entry;
@@ -1572,7 +1573,7 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
     for (const LoaderEntry &entry : std::as_const(loaders)) {
         if (entry.primary) {
             if (!entry.known) {
-                setError(error, QStringLiteral("CurseForge 清单中的模组加载器不受支持：%1。").arg(entry.id));
+                setError(error, i18n::text("packmeta.curseforge.unsupported_loader").arg(entry.id));
                 return false;
             }
             chosen = entry;
@@ -1585,7 +1586,7 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
             if (entry.known) { chosen = entry; haveChosen = true; break; }
         }
         if (!haveChosen && !loaders.isEmpty()) {
-            setError(error, QStringLiteral("CurseForge 清单中的模组加载器不受支持：%1。").arg(loaders.first().id));
+            setError(error, i18n::text("packmeta.curseforge.unsupported_loader").arg(loaders.first().id));
             return false;
         }
     }
@@ -1593,8 +1594,8 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
         int knownCount = 0;
         for (const LoaderEntry &entry : std::as_const(loaders)) if (entry.known) ++knownCount;
         if (knownCount > 1)
-            manifest->warnings.append(QStringLiteral("CurseForge 清单指定了多个模组加载器，仅使用 %1。").arg(loaderDisplayName(chosen.key)));
-        if (!setLoaderField(manifest, chosen.key, chosen.raw, QStringLiteral("CurseForge 清单"), error)) return false;
+            manifest->warnings.append(i18n::text("packmeta.curseforge.multiple_loaders").arg(loaderDisplayName(chosen.key)));
+        if (!setLoaderField(manifest, chosen.key, chosen.raw, i18n::text("packmeta.label.format_curseforge"), error)) return false;
     } else {
         manifest->loader = QStringLiteral("none");
         manifest->loaderVersion.clear();
@@ -1608,13 +1609,13 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
         while (raw.endsWith(QLatin1Char('/'))) raw.chop(1);
         if (!raw.isEmpty()) {
             if (!safePath(raw)) {
-                setError(error, QStringLiteral("CurseForge 清单的 overrides 目录不安全：%1。").arg(overridesValue.toString()));
+                setError(error, i18n::text("packmeta.curseforge.unsafe_overrides").arg(overridesValue.toString()));
                 return false;
             }
             overridesDir = raw;
         }
     } else if (!overridesValue.isUndefined() && !overridesValue.isNull()) {
-        setError(error, QStringLiteral("CurseForge 清单的 overrides 字段必须是字符串。"));
+        setError(error, i18n::text("packmeta.curseforge.overrides_not_string"));
         return false;
     }
     QMap<QString, File> localMap;
@@ -1623,7 +1624,7 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
     // files
     const QJsonValue filesValue = obj.value(QStringLiteral("files"));
     if (!filesValue.isArray()) {
-        setError(error, QStringLiteral("CurseForge 清单缺少 files 数组。"));
+        setError(error, i18n::text("packmeta.curseforge.missing_files"));
         return false;
     }
     QMap<QString, File> remoteMap;
@@ -1631,15 +1632,15 @@ bool parseCurseForge(const QJsonObject &obj, const SourceDir &c, Manifest *manif
     const QJsonArray files = filesValue.toArray();
     for (int i = 0; i < files.size(); ++i) {
         if (!files.at(i).isObject()) {
-            setError(error, QStringLiteral("CurseForge 清单第 %1 个文件条目无效。").arg(i + 1));
+            setError(error, i18n::text("packmeta.curseforge.invalid_file_entry").arg(i + 1));
             return false;
         }
         const QJsonObject entry = files.at(i).toObject();
-        const QString label = QStringLiteral("CurseForge 清单第 %1 个文件").arg(i + 1);
+        const QString label = i18n::text("packmeta.label.cf_file").arg(i + 1);
         qint64 projectId = 0, fileId = 0;
         if (!firstPositiveId(entry, {QStringLiteral("projectID"), QStringLiteral("projectId"), QStringLiteral("project_id")}, &projectId)
             || !firstPositiveId(entry, {QStringLiteral("fileID"), QStringLiteral("fileId"), QStringLiteral("file_id")}, &fileId)) {
-            setError(error, QStringLiteral("%1缺少有效的 projectID/fileID。").arg(label));
+            setError(error, i18n::text("packmeta.file.missing_project_file_id").arg(label));
             return false;
         }
         File file;
@@ -1678,24 +1679,24 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
     if (obj.contains(QStringLiteral("formatVersion"))) {
         const QJsonValue value = obj.value(QStringLiteral("formatVersion"));
         if (!value.isDouble() || value.toDouble() != 1.0) {
-            setError(error, QStringLiteral("不支持的 Modrinth 整合包格式版本。"));
+            setError(error, i18n::text("packmeta.modrinth.unsupported_format_version"));
             return false;
         }
     }
     if (obj.contains(QStringLiteral("game"))) {
         const QJsonValue value = obj.value(QStringLiteral("game"));
         if (!value.isString() || value.toString().trimmed() != QStringLiteral("minecraft")) {
-            setError(error, QStringLiteral("不支持的 Modrinth 游戏类型：%1。").arg(value.toString()));
+            setError(error, i18n::text("packmeta.modrinth.unsupported_game").arg(value.toString()));
             return false;
         }
     }
     QString name = obj.value(QStringLiteral("name")).toString();
-    if (!textField(name, QStringLiteral("整合包名称"), &manifest->name, error)) return false;
+    if (!textField(name, i18n::text("packmeta.label.pack_name"), &manifest->name, error)) return false;
     if (manifest->name.isEmpty()) manifest->name = c.fallbackName;
-    if (!textField(obj.value(QStringLiteral("versionId")).toString(), QStringLiteral("整合包版本"), &manifest->version, error))
+    if (!textField(obj.value(QStringLiteral("versionId")).toString(), i18n::text("packmeta.label.pack_version"), &manifest->version, error))
         return false;
     if (obj.value(QStringLiteral("summary")).isString()) {
-        if (!descriptionField(obj.value(QStringLiteral("summary")).toString(), QStringLiteral("整合包描述"),
+        if (!descriptionField(obj.value(QStringLiteral("summary")).toString(), i18n::text("packmeta.label.pack_description"),
                               &manifest->description, error))
             return false;
     }
@@ -1703,16 +1704,16 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
 
     const QJsonValue dependenciesValue = obj.value(QStringLiteral("dependencies"));
     if (!dependenciesValue.isObject()) {
-        setError(error, QStringLiteral("Modrinth 清单缺少 dependencies 对象。"));
+        setError(error, i18n::text("packmeta.modrinth.missing_dependencies"));
         return false;
     }
     const QJsonObject dependencies = dependenciesValue.toObject();
     const QJsonValue minecraftValue = dependencies.value(QStringLiteral("minecraft"));
     if (!minecraftValue.isString() || minecraftValue.toString().trimmed().isEmpty()) {
-        setError(error, QStringLiteral("Modrinth 清单缺少游戏版本（dependencies.minecraft）。"));
+        setError(error, i18n::text("packmeta.modrinth.missing_game_version"));
         return false;
     }
-    if (!setMinecraftField(manifest, minecraftValue.toString(), QStringLiteral("Modrinth 清单"), error)) return false;
+    if (!setMinecraftField(manifest, minecraftValue.toString(), i18n::text("packmeta.label.format_modrinth"), error)) return false;
 
     QList<QPair<QString, QString>> loaders;
     for (auto it = dependencies.constBegin(); it != dependencies.constEnd(); ++it) {
@@ -1727,7 +1728,7 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
             loaderKey = QStringLiteral("legacyfabric");
         if (loaderKey.isEmpty()) continue;
         if (!it.value().isString()) {
-            setError(error, QStringLiteral("Modrinth 清单的加载器版本无效：%1。").arg(depKey));
+            setError(error, i18n::text("packmeta.modrinth.invalid_loader_version").arg(depKey));
             return false;
         }
         loaders.append({loaderKey, it.value().toString()});
@@ -1735,14 +1736,14 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
     if (loaders.size() > 1) {
         QStringList names;
         for (const auto &loader : std::as_const(loaders)) names << loaderDisplayName(loader.first);
-        setError(error, QStringLiteral("Modrinth 清单指定了多个模组加载器：%1。").arg(names.join(QStringLiteral("、"))));
+        setError(error, i18n::text("packmeta.modrinth.multiple_loaders").arg(names.join(i18n::text("packmeta.common.list_separator"))));
         return false;
     }
     if (loaders.isEmpty()) {
         manifest->loader = QStringLiteral("none");
         manifest->loaderVersion.clear();
     } else if (!setLoaderField(manifest, loaders.first().first, loaders.first().second,
-                               QStringLiteral("Modrinth 清单"), error)) {
+                               i18n::text("packmeta.label.format_modrinth"), error)) {
         return false;
     }
 
@@ -1753,7 +1754,7 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
 
     const QJsonValue filesValue = obj.value(QStringLiteral("files"));
     if (!filesValue.isArray()) {
-        setError(error, QStringLiteral("Modrinth 清单缺少 files 数组。"));
+        setError(error, i18n::text("packmeta.modrinth.missing_files"));
         return false;
     }
     QMap<QString, File> remoteMap;
@@ -1761,38 +1762,38 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
     const QJsonArray files = filesValue.toArray();
     for (int i = 0; i < files.size(); ++i) {
         if (!files.at(i).isObject()) {
-            setError(error, QStringLiteral("Modrinth 清单第 %1 个文件条目无效。").arg(i + 1));
+            setError(error, i18n::text("packmeta.modrinth.invalid_file_entry").arg(i + 1));
             return false;
         }
         const QJsonObject entry = files.at(i).toObject();
-        const QString label = QStringLiteral("Modrinth 清单第 %1 个文件").arg(i + 1);
+        const QString label = i18n::text("packmeta.label.modrinth_file").arg(i + 1);
         const QString path = entry.value(QStringLiteral("path")).toString().trimmed();
         if (path.isEmpty()) {
-            setError(error, QStringLiteral("%1缺少 path。").arg(label));
+            setError(error, i18n::text("packmeta.file.missing_path").arg(label));
             return false;
         }
         if (!safePath(path)) {
-            setError(error, QStringLiteral("%1的路径不安全：%2。").arg(label, path));
+            setError(error, i18n::text("packmeta.file.unsafe_path").arg(label, path));
             return false;
         }
         if (!usableTarget(path)) {
-            setError(error, QStringLiteral("%1位于启动器保留目录，不能导入：%2。").arg(label, path));
+            setError(error, i18n::text("packmeta.file.reserved_path").arg(label, path));
             return false;
         }
-        const QString fullLabel = QStringLiteral("%1（%2）").arg(label, path);
+        const QString fullLabel = i18n::text("packmeta.common.name_with_detail").arg(label, path);
 
         bool required = true;
         const QJsonValue envValue = entry.value(QStringLiteral("env"));
         if (!envValue.isUndefined() && !envValue.isNull()) {
             if (!envValue.isObject()) {
-                setError(error, QStringLiteral("%1的 env 必须是对象。").arg(fullLabel));
+                setError(error, i18n::text("packmeta.file.env_not_object").arg(fullLabel));
                 return false;
             }
             const QJsonObject env = envValue.toObject();
             if (env.contains(QStringLiteral("client"))) {
                 const QJsonValue clientValue = env.value(QStringLiteral("client"));
                 if (!clientValue.isString()) {
-                    setError(error, QStringLiteral("%1的 env.client 无效。").arg(fullLabel));
+                    setError(error, i18n::text("packmeta.file.env_client_invalid").arg(fullLabel));
                     return false;
                 }
                 const QString client = clientValue.toString().trimmed();
@@ -1800,7 +1801,7 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
                 if (client == QStringLiteral("optional") || client == QStringLiteral("optional")) required = false;
                 else if (client == QStringLiteral("required") || client.isEmpty()) required = true;
                 else {
-                    setError(error, QStringLiteral("%1的 env.client 无效：%2。").arg(fullLabel, client));
+                    setError(error, i18n::text("packmeta.file.env_client_invalid_value").arg(fullLabel, client));
                     return false;
                 }
             }
@@ -1814,18 +1815,18 @@ bool parseModrinth(const QJsonObject &obj, const SourceDir &c, Manifest *manifes
 
         const QJsonValue hashesValue = entry.value(QStringLiteral("hashes"));
         if (!hashesValue.isObject()) {
-            setError(error, QStringLiteral("%1缺少 hashes 对象。").arg(fullLabel));
+            setError(error, i18n::text("packmeta.file.missing_hashes").arg(fullLabel));
             return false;
         }
         if (!parseHashes(hashesValue.toObject(), fullLabel, &file, error)) return false;
         if (file.sha512.isEmpty()) {
-            setError(error, QStringLiteral("%1缺少有效的 SHA-512 校验值。").arg(fullLabel));
+            setError(error, i18n::text("packmeta.file.missing_sha512").arg(fullLabel));
             return false;
         }
 
         file.urls = collectUrls(entry);
         if (file.urls.isEmpty()) {
-            setError(error, QStringLiteral("%1缺少有效的 HTTPS 下载地址。").arg(fullLabel));
+            setError(error, i18n::text("packmeta.file.missing_https_url").arg(fullLabel));
             return false;
         }
         if (!parseSize(entry, fullLabel, &file.size, error)) return false;
@@ -1894,15 +1895,15 @@ bool normalizeFtbPath(const QString &raw, bool *dirHint, QString *out)
 bool validateFtbTarget(const QString &path, const QString &label, QString *error)
 {
     if (path.isEmpty() || !safePath(path)) {
-        setError(error, QStringLiteral("%1的路径不安全：%2。").arg(label, path));
+        setError(error, i18n::text("packmeta.file.unsafe_path").arg(label, path));
         return false;
     }
     if (path.section(QLatin1Char('/'), 0, 0).compare(QStringLiteral(".ftbapp"), Qt::CaseInsensitive) == 0) {
-        setError(error, QStringLiteral("%1位于 FTB App 内部目录，不能导入：%2。").arg(label, path));
+        setError(error, i18n::text("packmeta.file.ftb_internal_path").arg(label, path));
         return false;
     }
     if (!usableTarget(path)) {
-        setError(error, QStringLiteral("%1位于启动器保留目录，不能导入：%2。").arg(label, path));
+        setError(error, i18n::text("packmeta.file.reserved_path").arg(label, path));
         return false;
     }
     return true;
@@ -1913,7 +1914,7 @@ bool ftbFileName(const QString &raw, const QString &label, QString *out, QString
     const QString text = raw.trimmed();
     if (text.isEmpty() || text.startsWith(QStringLiteral("..")) || text.contains(QLatin1Char('/'))
         || text.contains(QLatin1Char('\\')) || text.contains(QLatin1Char(':')) || !safePath(text)) {
-        setError(error, QStringLiteral("%1中的文件名不安全：%2").arg(label, raw));
+        setError(error, i18n::text("packmeta.file.unsafe_name").arg(label, raw));
         return false;
     }
     *out = text;
@@ -1928,14 +1929,14 @@ bool resolveFtbEntryPath(const QJsonObject &entry, const QString &label, QString
     if (rawPath.isEmpty()) {
         // 兼容只有 name 的旧写法：name 必须带相对路径，简单文件名缺少 path 时拒绝。
         if (rawName.isEmpty() || !rawName.contains(QLatin1Char('/'))) {
-            setError(error, QStringLiteral("%1缺少 path。").arg(label));
+            setError(error, i18n::text("packmeta.file.missing_path").arg(label));
             return false;
         }
         bool dirHint = false;
         QString target;
         if (!normalizeFtbPath(rawName, &dirHint, &target) || dirHint || target.isEmpty()
             || !target.contains(QLatin1Char('/'))) {
-            setError(error, QStringLiteral("%1的路径不安全：%2。").arg(label, rawName));
+            setError(error, i18n::text("packmeta.file.unsafe_path").arg(label, rawName));
             return false;
         }
         if (!validateFtbTarget(target, label, error)) return false;
@@ -1946,13 +1947,13 @@ bool resolveFtbEntryPath(const QJsonObject &entry, const QString &label, QString
     bool dirHint = false;
     QString norm;
     if (!normalizeFtbPath(rawPath, &dirHint, &norm)) {
-        setError(error, QStringLiteral("%1的路径不安全：%2。").arg(label, rawPath));
+        setError(error, i18n::text("packmeta.file.unsafe_path").arg(label, rawPath));
         return false;
     }
 
     if (dirHint) {
         if (rawName.isEmpty()) {
-            setError(error, QStringLiteral("%1缺少文件名。").arg(label));
+            setError(error, i18n::text("packmeta.file.missing_file_name").arg(label));
             return false;
         }
         QString safeName;
@@ -2018,7 +2019,7 @@ bool readFtbInstanceName(const SourceDir &c, QString *name, Manifest *manifest, 
     if (!present) return true;
     QJsonObject obj;
     if (!loadJsonObject(c.abs(QStringLiteral("instance.json")), c.rel(QStringLiteral("instance.json")), &obj, nullptr)) {
-        manifest->warnings.append(QStringLiteral("instance.json 无法解析，已忽略其显示名称。"));
+        manifest->warnings.append(i18n::text("packmeta.ftb.instance_json_invalid"));
         return true;
     }
     const QString raw = obj.value(QStringLiteral("name")).toString().trimmed();
@@ -2087,13 +2088,13 @@ bool collectFtbActualLocal(const SourceDir &c, QMap<QString, File> *actualMap, Q
         if (name.startsWith(QLatin1Char('.'))) continue; // .ftbapp、.git、.DS_Store 等点号前缀条目不导入
         if (lower == QStringLiteral("__macosx")) continue;
         if (entry.isSymLink()) {
-            setError(error, QStringLiteral("整合包包含链接文件，不支持：%1").arg(c.rel(name)));
+            setError(error, i18n::text("packmeta.files.unsupported_link").arg(c.rel(name)));
             return false;
         }
         if (entry.isDir()) {
             if (skipDirs.contains(lower)) continue;
             if (!safePath(name)) {
-                setError(error, QStringLiteral("整合包中的文件路径不安全：%1").arg(c.rel(name)));
+                setError(error, i18n::text("packmeta.files.unsafe_path").arg(c.rel(name)));
                 return false;
             }
             if (!usableTarget(name)) continue;
@@ -2102,7 +2103,7 @@ bool collectFtbActualLocal(const SourceDir &c, QMap<QString, File> *actualMap, Q
             for (const LocalEntry &item : items) {
                 const QString key = normKey(item.target);
                 if (actualMap->contains(key)) {
-                    setError(error, QStringLiteral("整合包中的文件路径重复：%1").arg(item.target));
+                    setError(error, i18n::text("packmeta.files.duplicate_path").arg(item.target));
                     return false;
                 }
                 File file;
@@ -2114,7 +2115,7 @@ bool collectFtbActualLocal(const SourceDir &c, QMap<QString, File> *actualMap, Q
             continue;
         }
         if (!entry.isFile()) {
-            setError(error, QStringLiteral("整合包包含不支持的文件类型：%1").arg(c.rel(name)));
+            setError(error, i18n::text("packmeta.files.unsupported_type").arg(c.rel(name)));
             return false;
         }
         if (skipFiles.contains(lower) || lower.endsWith(QStringLiteral(".log"))) continue;
@@ -2127,7 +2128,7 @@ bool collectFtbActualLocal(const SourceDir &c, QMap<QString, File> *actualMap, Q
         }
         if (isScript) continue; // 内部启动脚本不导入
         if (!safePath(name)) {
-            setError(error, QStringLiteral("整合包中的文件路径不安全：%1").arg(c.rel(name)));
+            setError(error, i18n::text("packmeta.files.unsafe_path").arg(c.rel(name)));
             return false;
         }
         if (!usableTarget(name)) continue;
@@ -2171,15 +2172,15 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
         name = rawName;
         version = versionField;
     }
-    if (!textField(name, QStringLiteral("整合包名称"), &manifest->name, error)) return false;
+    if (!textField(name, i18n::text("packmeta.label.pack_name"), &manifest->name, error)) return false;
     if (manifest->name.isEmpty()) manifest->name = c.fallbackName;
-    if (!textField(version, QStringLiteral("整合包版本"), &manifest->version, error)) return false;
+    if (!textField(version, i18n::text("packmeta.label.pack_version"), &manifest->version, error)) return false;
     if (obj.value(QStringLiteral("description")).isString()) {
-        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), QStringLiteral("整合包描述"),
+        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), i18n::text("packmeta.label.pack_description"),
                               &manifest->description, error))
             return false;
     } else if (obj.value(QStringLiteral("summary")).isString()) {
-        if (!descriptionField(obj.value(QStringLiteral("summary")).toString(), QStringLiteral("整合包描述"),
+        if (!descriptionField(obj.value(QStringLiteral("summary")).toString(), i18n::text("packmeta.label.pack_description"),
                               &manifest->description, error))
             return false;
     }
@@ -2188,7 +2189,7 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
     // targets
     const QJsonValue targetsValue = obj.value(QStringLiteral("targets"));
     if (!targetsValue.isArray()) {
-        setError(error, QStringLiteral("FTB 清单缺少 targets 数组。"));
+        setError(error, i18n::text("packmeta.ftb.missing_targets"));
         return false;
     }
     QString minecraft;
@@ -2196,7 +2197,7 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
     bool optifineSeen = false;
     for (const QJsonValue &value : targetsValue.toArray()) {
         if (!value.isObject()) {
-            setError(error, QStringLiteral("FTB 清单的 targets 条目无效。"));
+            setError(error, i18n::text("packmeta.ftb.invalid_target_entry"));
             return false;
         }
         const QJsonObject target = value.toObject();
@@ -2205,7 +2206,7 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
         const QString targetVersion = target.value(QStringLiteral("version")).toString().trimmed();
         if (type == QStringLiteral("game")) {
             if (!minecraft.isEmpty()) {
-                setError(error, QStringLiteral("FTB 清单包含多个游戏版本 target。"));
+                setError(error, i18n::text("packmeta.ftb.multiple_game_targets"));
                 return false;
             }
             minecraft = targetVersion.isEmpty() ? targetName : targetVersion;
@@ -2213,35 +2214,35 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
             const QString lower = targetName.toLower();
             if (lower.contains(QStringLiteral("optifine"))) {
                 optifineSeen = true;
-                manifest->warnings.append(QStringLiteral("整合包包含 OptiFine，未随包导入，请在实例中单独安装。"));
+                manifest->warnings.append(i18n::text("packmeta.warning.optifine"));
                 continue;
             }
             const QString key = loaderKeyFromName(targetName);
             if (key.isEmpty() || key == QStringLiteral("none")) {
-                setError(error, QStringLiteral("FTB 清单中的模组加载器不受支持：%1。").arg(targetName));
+                setError(error, i18n::text("packmeta.ftb.unsupported_loader").arg(targetName));
                 return false;
             }
             loaders.append({key, targetVersion});
         } else if (!type.isEmpty()) {
-            manifest->warnings.append(QStringLiteral("已忽略未支持的 FTB target 类型：%1").arg(type));
+            manifest->warnings.append(i18n::text("packmeta.ftb.unknown_target_ignored").arg(type));
         }
     }
     if (minecraft.isEmpty()) {
-        setError(error, QStringLiteral("FTB 清单缺少游戏版本（type=game 的 target）。"));
+        setError(error, i18n::text("packmeta.ftb.missing_game_version"));
         return false;
     }
-    if (!setMinecraftField(manifest, minecraft, QStringLiteral("FTB 清单"), error)) return false;
+    if (!setMinecraftField(manifest, minecraft, i18n::text("packmeta.label.format_ftb"), error)) return false;
     if (loaders.size() > 1) {
         QStringList names;
         for (const auto &loader : std::as_const(loaders)) names << loaderDisplayName(loader.first);
-        setError(error, QStringLiteral("FTB 清单指定了多个模组加载器：%1。").arg(names.join(QStringLiteral("、"))));
+        setError(error, i18n::text("packmeta.ftb.multiple_loaders").arg(names.join(i18n::text("packmeta.common.list_separator"))));
         return false;
     }
     if (loaders.isEmpty()) {
         manifest->loader = QStringLiteral("none");
         manifest->loaderVersion.clear();
     } else if (!setLoaderField(manifest, loaders.first().first, loaders.first().second,
-                               QStringLiteral("FTB 清单"), error)) {
+                               i18n::text("packmeta.label.format_ftb"), error)) {
         return false;
     }
     Q_UNUSED(optifineSeen);
@@ -2260,7 +2261,7 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
 
     const QJsonValue filesValue = obj.value(QStringLiteral("files"));
     if (!filesValue.isArray()) {
-        setError(error, QStringLiteral("FTB 清单缺少 files 数组。"));
+        setError(error, i18n::text("packmeta.ftb.missing_files"));
         return false;
     }
     QMap<QString, File> remoteMap;
@@ -2268,11 +2269,11 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
     const QJsonArray files = filesValue.toArray();
     for (int i = 0; i < files.size(); ++i) {
         if (!files.at(i).isObject()) {
-            setError(error, QStringLiteral("FTB 清单第 %1 个文件条目无效。").arg(i + 1));
+            setError(error, i18n::text("packmeta.ftb.invalid_file_entry").arg(i + 1));
             return false;
         }
         const QJsonObject entry = files.at(i).toObject();
-        const QString label = QStringLiteral("FTB 清单第 %1 个文件").arg(i + 1);
+        const QString label = i18n::text("packmeta.label.ftb_file").arg(i + 1);
         if (entry.value(QStringLiteral("serveronly")).toBool(false)) {
             // 仅服务端文件：仍校验路径边界，但不导入；实际目录里同路径的文件也不当本地内容导入。
             QString skippedPath;
@@ -2282,7 +2283,7 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
         }
         QString path;
         if (!resolveFtbEntryPath(entry, label, &path, error)) return false;
-        const QString fullLabel = QStringLiteral("%1（%2）").arg(label, path);
+        const QString fullLabel = i18n::text("packmeta.common.name_with_detail").arg(label, path);
 
         File file;
         file.path = path;
@@ -2327,7 +2328,7 @@ bool parseFtb(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, QS
                 continue;
             }
             actualMap.erase(actualIt); // 与清单不一致，按清单重新获取
-            manifest->warnings.append(QStringLiteral("本地文件与 FTB 清单不一致，将按清单重新获取：%1").arg(file.path));
+            manifest->warnings.append(i18n::text("packmeta.ftb.local_file_mismatch").arg(file.path));
         }
         if (!appendRemote(file, &remoteMap, &emptyRemote, error)) return false;
     }
@@ -2367,12 +2368,12 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
     manifest->format = QStringLiteral("MCBBS");
 
     QString name = obj.value(QStringLiteral("name")).toString();
-    if (!textField(name, QStringLiteral("整合包名称"), &manifest->name, error)) return false;
+    if (!textField(name, i18n::text("packmeta.label.pack_name"), &manifest->name, error)) return false;
     if (manifest->name.isEmpty()) manifest->name = c.fallbackName;
-    if (!textField(obj.value(QStringLiteral("version")).toString(), QStringLiteral("整合包版本"), &manifest->version, error))
+    if (!textField(obj.value(QStringLiteral("version")).toString(), i18n::text("packmeta.label.pack_version"), &manifest->version, error))
         return false;
     if (obj.value(QStringLiteral("description")).isString()) {
-        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), QStringLiteral("整合包描述"),
+        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), i18n::text("packmeta.label.pack_description"),
                               &manifest->description, error))
             return false;
     }
@@ -2380,7 +2381,7 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
 
     const QJsonValue addonsValue = obj.value(QStringLiteral("addons"));
     if (!addonsValue.isArray()) {
-        setError(error, QStringLiteral("MCBBS 清单缺少 addons 数组。"));
+        setError(error, i18n::text("packmeta.mcbbs.missing_addons"));
         return false;
     }
     QString minecraft;
@@ -2389,19 +2390,19 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
     bool optifineSeen = false;
     for (const QJsonValue &value : addonsValue.toArray()) {
         if (!value.isObject()) {
-            setError(error, QStringLiteral("MCBBS 清单的 addons 条目无效。"));
+            setError(error, i18n::text("packmeta.mcbbs.invalid_addon_entry"));
             return false;
         }
         const QJsonObject addon = value.toObject();
         const QString id = addon.value(QStringLiteral("id")).toString().trimmed().toLower();
         const QString version = addon.value(QStringLiteral("version")).toString().trimmed();
         if (id.isEmpty()) {
-            setError(error, QStringLiteral("MCBBS 清单的 addons 条目缺少 id。"));
+            setError(error, i18n::text("packmeta.mcbbs.addon_missing_id"));
             return false;
         }
         if (id == QStringLiteral("game") || id == QStringLiteral("minecraft")) {
             if (!minecraft.isEmpty()) {
-                setError(error, QStringLiteral("MCBBS 清单重复指定游戏版本。"));
+                setError(error, i18n::text("packmeta.mcbbs.duplicate_game_version"));
                 return false;
             }
             minecraft = version;
@@ -2409,30 +2410,30 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
         }
         if (id.contains(QStringLiteral("optifine"))) {
             optifineSeen = true;
-            manifest->warnings.append(QStringLiteral("整合包包含 OptiFine，未随包导入，请在实例中单独安装。"));
+            manifest->warnings.append(i18n::text("packmeta.warning.optifine"));
             continue;
         }
         const QString key = loaderKeyFromName(id);
         if (key.isEmpty() || key == QStringLiteral("none")) {
-            manifest->warnings.append(QStringLiteral("已忽略未支持的 MCBBS 组件：%1").arg(id));
+            manifest->warnings.append(i18n::text("packmeta.mcbbs.unknown_component_ignored").arg(id));
             continue;
         }
         if (!loaderKey.isEmpty()) {
-            setError(error, QStringLiteral("MCBBS 清单指定了多个模组加载器。"));
+            setError(error, i18n::text("packmeta.mcbbs.multiple_loaders"));
             return false;
         }
         loaderKey = key;
         loaderVersion = version;
     }
     if (minecraft.isEmpty()) {
-        setError(error, QStringLiteral("MCBBS 清单缺少游戏版本（addons 中的 game）。"));
+        setError(error, i18n::text("packmeta.mcbbs.missing_game_version"));
         return false;
     }
-    if (!setMinecraftField(manifest, minecraft, QStringLiteral("MCBBS 清单"), error)) return false;
+    if (!setMinecraftField(manifest, minecraft, i18n::text("packmeta.label.format_mcbbs"), error)) return false;
     if (loaderKey.isEmpty()) {
         manifest->loader = QStringLiteral("none");
         manifest->loaderVersion.clear();
-    } else if (!setLoaderField(manifest, loaderKey, loaderVersion, QStringLiteral("MCBBS 清单"), error)) {
+    } else if (!setLoaderField(manifest, loaderKey, loaderVersion, i18n::text("packmeta.label.format_mcbbs"), error)) {
         return false;
     }
     Q_UNUSED(optifineSeen);
@@ -2443,7 +2444,7 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
     // 未支持的自定义库与启动参数只提示，不导入。
     const QJsonValue librariesValue = obj.value(QStringLiteral("libraries"));
     if (librariesValue.isArray() && !librariesValue.toArray().isEmpty())
-        manifest->warnings.append(QStringLiteral("已忽略 MCBBS 清单附带的自定义库（%1 项），启动器未导入。")
+        manifest->warnings.append(i18n::text("packmeta.mcbbs.libraries_ignored")
                                       .arg(librariesValue.toArray().size()));
     const QJsonValue launchValue = obj.value(QStringLiteral("launchInfo"));
     if (launchValue.isObject()) {
@@ -2453,7 +2454,7 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
             || (launch.value(QStringLiteral("javaArgument")).isArray()
                 && !launch.value(QStringLiteral("javaArgument")).toArray().isEmpty());
         if (hasArgs)
-            manifest->warnings.append(QStringLiteral("已忽略 MCBBS 清单的启动参数，可能影响整合包运行。"));
+            manifest->warnings.append(i18n::text("packmeta.mcbbs.launch_args_ignored"));
     }
 
     const QString fileApiRaw = obj.value(QStringLiteral("fileApi")).toString().trimmed();
@@ -2466,7 +2467,7 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
 
     const QJsonValue filesValue = obj.value(QStringLiteral("files"));
     if (!filesValue.isArray()) {
-        setError(error, QStringLiteral("MCBBS 清单缺少 files 数组。"));
+        setError(error, i18n::text("packmeta.mcbbs.missing_files"));
         return false;
     }
     QMap<QString, File> remoteMap;
@@ -2474,11 +2475,11 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
     const QJsonArray files = filesValue.toArray();
     for (int i = 0; i < files.size(); ++i) {
         if (!files.at(i).isObject()) {
-            setError(error, QStringLiteral("MCBBS 清单第 %1 个文件条目无效。").arg(i + 1));
+            setError(error, i18n::text("packmeta.mcbbs.invalid_file_entry").arg(i + 1));
             return false;
         }
         const QJsonObject entry = files.at(i).toObject();
-        const QString label = QStringLiteral("MCBBS 清单第 %1 个文件").arg(i + 1);
+        const QString label = i18n::text("packmeta.label.mcbbs_file").arg(i + 1);
         const bool curseLike = entry.contains(QStringLiteral("projectID")) || entry.contains(QStringLiteral("projectId"))
             || entry.contains(QStringLiteral("fileID")) || entry.contains(QStringLiteral("fileId"));
         const bool addonLike = entry.contains(QStringLiteral("path")) || entry.contains(QStringLiteral("hash"));
@@ -2486,7 +2487,7 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
             qint64 projectId = 0, fileId = 0;
             if (!firstPositiveId(entry, {QStringLiteral("projectID"), QStringLiteral("projectId"), QStringLiteral("project_id")}, &projectId)
                 || !firstPositiveId(entry, {QStringLiteral("fileID"), QStringLiteral("fileId"), QStringLiteral("file_id")}, &fileId)) {
-                setError(error, QStringLiteral("%1缺少有效的 projectID/fileID。").arg(label));
+                setError(error, i18n::text("packmeta.file.missing_project_file_id").arg(label));
                 return false;
             }
             File file;
@@ -2513,28 +2514,28 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
         } else if (addonLike) {
             QString path = entry.value(QStringLiteral("path")).toString().trimmed();
             if (path.isEmpty()) {
-                setError(error, QStringLiteral("%1缺少 path。").arg(label));
+                setError(error, i18n::text("packmeta.file.missing_path").arg(label));
                 return false;
             }
             if (!safePath(path)) {
-                setError(error, QStringLiteral("%1的路径不安全：%2。").arg(label, path));
+                setError(error, i18n::text("packmeta.file.unsafe_path").arg(label, path));
                 return false;
             }
             if (!usableTarget(path)) {
-                setError(error, QStringLiteral("%1位于启动器保留目录，不能导入：%2。").arg(label, path));
+                setError(error, i18n::text("packmeta.file.reserved_path").arg(label, path));
                 return false;
             }
-            const QString fullLabel = QStringLiteral("%1（%2）").arg(label, path);
+            const QString fullLabel = i18n::text("packmeta.common.name_with_detail").arg(label, path);
             const QString key = normKey(path);
             if (localMap.contains(key)) continue; // 本地覆盖优先
             const QString hash = entry.value(QStringLiteral("hash")).toString().trimmed();
             if (!hash.isEmpty() && !validHex(hash, 40)) {
-                setError(error, QStringLiteral("%1的 SHA-1 校验值格式无效。").arg(fullLabel));
+                setError(error, i18n::text("packmeta.file.invalid_sha1").arg(fullLabel));
                 return false;
             }
             const QString url = fileApi + QStringLiteral("/overrides/") + path;
             if (fileApi.isEmpty() || !validHttpsUrl(url)) {
-                setError(error, QStringLiteral("%1缺少可用的 HTTPS fileApi，无法下载该文件。").arg(fullLabel));
+                setError(error, i18n::text("packmeta.mcbbs.missing_file_api").arg(fullLabel));
                 return false;
             }
             File file;
@@ -2548,7 +2549,7 @@ bool parseMcbbs(const QJsonObject &obj, const SourceDir &c, Manifest *manifest, 
             file.title = fileStem(path);
             if (!appendRemote(file, &remoteMap, &emptyRemote, error)) return false;
         } else {
-            setError(error, QStringLiteral("%1类型无法识别。").arg(label));
+            setError(error, i18n::text("packmeta.mcbbs.unknown_file_entry").arg(label));
             return false;
         }
     }
@@ -2563,18 +2564,18 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
 
     QString name = obj.value(QStringLiteral("name")).toString();
     if (name.trimmed().isEmpty()) name = obj.value(QStringLiteral("title")).toString();
-    if (!textField(name, QStringLiteral("整合包名称"), &manifest->name, error)) return false;
+    if (!textField(name, i18n::text("packmeta.label.pack_name"), &manifest->name, error)) return false;
     if (manifest->name.isEmpty()) manifest->name = c.fallbackName;
     QString version = obj.value(QStringLiteral("version")).toString();
     if (version.trimmed().isEmpty()) version = obj.value(QStringLiteral("versionId")).toString();
     if (version.trimmed().isEmpty()) version = obj.value(QStringLiteral("packVersion")).toString();
-    if (!textField(version, QStringLiteral("整合包版本"), &manifest->version, error)) return false;
+    if (!textField(version, i18n::text("packmeta.label.pack_version"), &manifest->version, error)) return false;
     if (obj.value(QStringLiteral("description")).isString()) {
-        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), QStringLiteral("整合包描述"),
+        if (!descriptionField(obj.value(QStringLiteral("description")).toString(), i18n::text("packmeta.label.pack_description"),
                               &manifest->description, error))
             return false;
     } else if (obj.value(QStringLiteral("summary")).isString()) {
-        if (!descriptionField(obj.value(QStringLiteral("summary")).toString(), QStringLiteral("整合包描述"),
+        if (!descriptionField(obj.value(QStringLiteral("summary")).toString(), i18n::text("packmeta.label.pack_description"),
                               &manifest->description, error))
             return false;
     }
@@ -2589,10 +2590,10 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
     if (minecraft.trimmed().isEmpty()) minecraft = obj.value(QStringLiteral("minecraftVersion")).toString();
     if (minecraft.trimmed().isEmpty()) minecraft = obj.value(QStringLiteral("mcVersion")).toString();
     if (minecraft.trimmed().isEmpty()) {
-        setError(error, QStringLiteral("清单缺少游戏版本（minecraft 或 gameVersion）。"));
+        setError(error, i18n::text("packmeta.manifest.missing_game_version"));
         return false;
     }
-    if (!setMinecraftField(manifest, minecraft, QStringLiteral("清单"), error)) return false;
+    if (!setMinecraftField(manifest, minecraft, i18n::text("packmeta.label.format_manifest"), error)) return false;
 
     // 加载器
     QString loaderRaw = obj.value(QStringLiteral("loader")).toString();
@@ -2603,7 +2604,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
     if (!loaderRaw.trimmed().isEmpty()) {
         loaderKey = loaderKeyFromName(loaderRaw);
         if (loaderKey.isEmpty()) {
-            setError(error, QStringLiteral("清单中的模组加载器不受支持：%1。").arg(loaderRaw));
+            setError(error, i18n::text("packmeta.manifest.unsupported_loader").arg(loaderRaw));
             return false;
         }
     } else {
@@ -2614,7 +2615,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
             if (value.isString() && !value.toString().trimmed().isEmpty()) found.append({field, value.toString()});
         }
         if (found.size() > 1) {
-            setError(error, QStringLiteral("清单指定了多个模组加载器。"));
+            setError(error, i18n::text("packmeta.manifest.multiple_loaders"));
             return false;
         }
         if (found.size() == 1) {
@@ -2624,7 +2625,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
             loaderKey = QStringLiteral("none");
         }
     }
-    if (!setLoaderField(manifest, loaderKey, loaderVersion, QStringLiteral("清单"), error)) return false;
+    if (!setLoaderField(manifest, loaderKey, loaderVersion, i18n::text("packmeta.label.format_manifest"), error)) return false;
 
     // 覆盖目录
     QString overridesDir = QStringLiteral("overrides");
@@ -2634,7 +2635,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
         while (raw.endsWith(QLatin1Char('/'))) raw.chop(1);
         if (!raw.isEmpty()) {
             if (!safePath(raw)) {
-                setError(error, QStringLiteral("清单的 overrides 目录不安全：%1。").arg(overridesValue.toString()));
+                setError(error, i18n::text("packmeta.manifest.unsafe_overrides").arg(overridesValue.toString()));
                 return false;
             }
             overridesDir = raw;
@@ -2648,7 +2649,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
 
     const QJsonValue filesValue = obj.value(QStringLiteral("files"));
     if (!filesValue.isArray()) {
-        setError(error, QStringLiteral("清单缺少 files 数组。"));
+        setError(error, i18n::text("packmeta.manifest.missing_files"));
         return false;
     }
     QMap<QString, File> remoteMap;
@@ -2656,11 +2657,11 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
     const QJsonArray files = filesValue.toArray();
     for (int i = 0; i < files.size(); ++i) {
         if (!files.at(i).isObject()) {
-            setError(error, QStringLiteral("清单第 %1 个文件条目无效。").arg(i + 1));
+            setError(error, i18n::text("packmeta.manifest.invalid_file_entry").arg(i + 1));
             return false;
         }
         const QJsonObject entry = files.at(i).toObject();
-        const QString label = QStringLiteral("清单第 %1 个文件").arg(i + 1);
+        const QString label = i18n::text("packmeta.label.manifest_file").arg(i + 1);
         QString path = entry.value(QStringLiteral("path")).toString().trimmed();
         if (path.isEmpty()) {
             const QString fileName = entry.value(QStringLiteral("fileName")).toString().trimmed();
@@ -2671,18 +2672,18 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
             }
         }
         if (path.isEmpty()) {
-            setError(error, QStringLiteral("%1缺少 path。").arg(label));
+            setError(error, i18n::text("packmeta.file.missing_path").arg(label));
             return false;
         }
         if (!safePath(path)) {
-            setError(error, QStringLiteral("%1的路径不安全：%2。").arg(label, path));
+            setError(error, i18n::text("packmeta.file.unsafe_path").arg(label, path));
             return false;
         }
         if (!usableTarget(path)) {
-            setError(error, QStringLiteral("%1位于启动器保留目录，不能导入：%2。").arg(label, path));
+            setError(error, i18n::text("packmeta.file.reserved_path").arg(label, path));
             return false;
         }
-        const QString fullLabel = QStringLiteral("%1（%2）").arg(label, path);
+        const QString fullLabel = i18n::text("packmeta.common.name_with_detail").arg(label, path);
 
         File file;
         file.path = path;
@@ -2693,7 +2694,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
         if (!platformRaw.isEmpty()) {
             if (platformRaw != QStringLiteral("modrinth") && platformRaw != QStringLiteral("curseforge")
                 && platformRaw != QStringLiteral("ftb") && platformRaw != QStringLiteral("direct")) {
-                setError(error, QStringLiteral("%1的平台不受支持：%2。").arg(fullLabel, platformRaw));
+                setError(error, i18n::text("packmeta.file.unsupported_platform").arg(fullLabel, platformRaw));
                 return false;
             }
             file.platform = platformRaw;
@@ -2713,7 +2714,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
             file.versionId = idString({QStringLiteral("versionId"), QStringLiteral("versionID"), QStringLiteral("fileId"), QStringLiteral("fileID")});
             if ((file.platform == QStringLiteral("modrinth") || file.platform == QStringLiteral("curseforge"))
                 && (file.projectId.isEmpty() || file.versionId.isEmpty())) {
-                setError(error, QStringLiteral("%1缺少明确的来源 ID（projectId/versionId）。").arg(fullLabel));
+                setError(error, i18n::text("packmeta.file.missing_source_id").arg(fullLabel));
                 return false;
             }
         } else {
@@ -2721,7 +2722,7 @@ bool parseGenericManifest(const QJsonObject &obj, const SourceDir &c, Manifest *
         }
         file.urls = collectUrls(entry);
         if (file.platform == QStringLiteral("direct") && file.urls.isEmpty()) {
-            setError(error, QStringLiteral("%1缺少有效的 HTTPS 下载地址。").arg(fullLabel));
+            setError(error, i18n::text("packmeta.file.missing_https_url").arg(fullLabel));
             return false;
         }
         if (!parseHashes(entry, fullLabel, &file, error)) return false;
@@ -2821,7 +2822,7 @@ Kind detectInDir(const QString &dirAbs, QString *error, bool *failed)
             built = built.isEmpty() ? parts.at(i) : built + QLatin1Char('/') + parts.at(i);
             const QFileInfo info(dirAbs + QLatin1Char('/') + built);
             if (info.isSymLink()) {
-                setError(error, QStringLiteral("清单文件不能是符号链接：%1。").arg(rel));
+                setError(error, i18n::text("packmeta.identify.manifest_symlink").arg(rel));
                 *failed = true;
                 return false;
             }
@@ -2831,7 +2832,7 @@ Kind detectInDir(const QString &dirAbs, QString *error, bool *failed)
             }
             *present = info.exists();
             if (info.exists() && !info.isFile()) {
-                setError(error, QStringLiteral("%1不是普通文件。").arg(rel));
+                setError(error, i18n::text("packmeta.common.not_regular_file").arg(rel));
                 *failed = true;
                 return false;
             }
@@ -2858,7 +2859,7 @@ Kind detectInDir(const QString &dirAbs, QString *error, bool *failed)
         }
         Kind kind = Kind::None;
         if (!classifyManifestJson(obj, &kind)) {
-            setError(error, QStringLiteral("无法识别的 manifest.json：不是受支持的整合包清单。"));
+            setError(error, i18n::text("packmeta.identify.unrecognized_manifest_json"));
             *failed = true;
             return Kind::None;
         }
@@ -2868,7 +2869,7 @@ Kind detectInDir(const QString &dirAbs, QString *error, bool *failed)
     {
         const QFileInfo versionInfo(dirAbs + QLatin1Char('/') + QStringLiteral("version.json"));
         if (versionInfo.isSymLink()) {
-            setError(error, QStringLiteral("清单文件不能是符号链接：version.json。"));
+            setError(error, i18n::text("packmeta.identify.manifest_symlink_version"));
             *failed = true;
             return Kind::None;
         }
@@ -2932,21 +2933,21 @@ bool parse(const QString &root, Manifest *result, QString *error)
 {
     if (error) error->clear();
     if (!result) {
-        setError(error, QStringLiteral("缺少整合包解析结果。"));
+        setError(error, i18n::text("packmeta.identify.missing_result"));
         return false;
     }
     *result = Manifest();
     if (root.trimmed().isEmpty()) {
-        setError(error, QStringLiteral("请选择整合包文件夹。"));
+        setError(error, i18n::text("packmeta.identify.choose_folder"));
         return false;
     }
     const QFileInfo rootInfo(root);
     if (rootInfo.isSymLink()) {
-        setError(error, QStringLiteral("整合包目录不能是符号链接。"));
+        setError(error, i18n::text("packmeta.identify.root_symlink"));
         return false;
     }
     if (!rootInfo.exists() || !rootInfo.isDir()) {
-        setError(error, QStringLiteral("找不到整合包目录。"));
+        setError(error, i18n::text("packmeta.identify.root_not_found"));
         return false;
     }
     const QString rootAbs = QDir::cleanPath(rootInfo.absoluteFilePath());
@@ -2985,23 +2986,23 @@ bool parse(const QString &root, Manifest *result, QString *error)
         }
         if (foundNames.size() == 1) {
             if (!safePath(foundNames.first())) {
-                setError(error, QStringLiteral("包装文件夹名称不安全：%1。").arg(foundNames.first()));
+                setError(error, i18n::text("packmeta.identify.unsafe_wrapper_name").arg(foundNames.first()));
                 return false;
             }
             baseRel = foundNames.first();
             kind = foundKinds.first();
         } else if (foundNames.size() > 1) {
-            setError(error, QStringLiteral("目录中有多个可能的整合包文件夹（%1），请分别选择要导入的文件夹。")
-                                 .arg(foundNames.join(QStringLiteral("、"))));
+            setError(error, i18n::text("packmeta.identify.multiple_wrapper_dirs")
+                                 .arg(foundNames.join(i18n::text("packmeta.common.list_separator"))));
             return false;
         } else if (errors.size() == 1) {
             setError(error, errors.first());
             return false;
         } else if (!errors.isEmpty()) {
-            setError(error, QStringLiteral("无法识别整合包格式：目录中的清单文件无效。"));
+            setError(error, i18n::text("packmeta.identify.invalid_manifests"));
             return false;
         } else {
-            setError(error, QStringLiteral("无法识别整合包格式：目录中没有受支持的清单文件（mcbbs.packmeta、modrinth.index.json、manifest.json、modpack.json、mmc-pack.json、instance.cfg 或 game.txt）。"));
+            setError(error, i18n::text("packmeta.identify.no_supported_manifest"));
             return false;
         }
     }
@@ -3012,7 +3013,7 @@ bool parse(const QString &root, Manifest *result, QString *error)
     c.baseAbs = baseRel.isEmpty() ? rootAbs : rootAbs + QLatin1Char('/') + baseRel;
     c.basePrefix = baseRel.isEmpty() ? QString() : baseRel + QLatin1Char('/');
     const QString dirName = QFileInfo(c.baseAbs).fileName();
-    c.fallbackName = (!dirName.isEmpty() && !hasControl(dirName)) ? dirName : QStringLiteral("整合包");
+    c.fallbackName = (!dirName.isEmpty() && !hasControl(dirName)) ? dirName : i18n::text("packmeta.name.fallback");
 
     Manifest manifest;
     bool ok = false;
@@ -3068,7 +3069,7 @@ bool parse(const QString &root, Manifest *result, QString *error)
             // 直接 version.json：只在具备 FTB 特征时识别（实例根的标记文件不算）。
             const QFileInfo versionInfo(c.abs(QStringLiteral("version.json")));
             if (versionInfo.isSymLink()) {
-                setError(error, QStringLiteral("清单文件不能是符号链接：%1。").arg(c.rel(QStringLiteral("version.json"))));
+                setError(error, i18n::text("packmeta.identify.manifest_symlink").arg(c.rel(QStringLiteral("version.json"))));
                 return false;
             }
             if (versionInfo.isFile()) {
@@ -3087,7 +3088,7 @@ bool parse(const QString &root, Manifest *result, QString *error)
             if (present) rel = QStringLiteral("pack.json");
         }
         if (rel.isEmpty()) {
-            setError(error, QStringLiteral("无法识别 FTB 整合包清单。"));
+            setError(error, i18n::text("packmeta.identify.unrecognized_ftb"));
             return false;
         }
         if (!loadJsonObject(c.abs(rel), c.rel(rel), &obj, error)) return false;
@@ -3102,13 +3103,13 @@ bool parse(const QString &root, Manifest *result, QString *error)
         break;
     }
     default:
-        setError(error, QStringLiteral("无法识别整合包格式。"));
+        setError(error, i18n::text("packmeta.identify.unrecognized_format"));
         return false;
     }
     if (!ok) return false;
     manifest.format = formatName(kind);
     if (manifest.files.size() > kMaxFiles) {
-        setError(error, QStringLiteral("整合包文件数量超过上限。"));
+        setError(error, i18n::text("packmeta.files.too_many"));
         return false;
     }
     *result = manifest;
@@ -3176,29 +3177,29 @@ bool parseModLine(const QString &line, File *file, QString *error)
 {
     if (error) error->clear();
     if (!file) {
-        setError(error, QStringLiteral("缺少模组记录结果。"));
+        setError(error, i18n::text("packmeta.record.missing_result"));
         return false;
     }
     const QString text = line.trimmed();
     if (text.isEmpty()) {
-        setError(error, QStringLiteral("模组记录为空。"));
+        setError(error, i18n::text("packmeta.record.empty"));
         return false;
     }
     if (text.toUtf8().size() > kMaxModLineBytes) {
-        setError(error, QStringLiteral("模组记录过长。"));
+        setError(error, i18n::text("packmeta.record.too_long"));
         return false;
     }
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(text.toUtf8(), &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        setError(error, QStringLiteral("模组记录不是有效的 JSON 对象。"));
+        setError(error, i18n::text("packmeta.record.not_json_object"));
         return false;
     }
     const QJsonObject obj = document.object();
     for (const QString &forbidden : {QStringLiteral("url"), QStringLiteral("urls"), QStringLiteral("downloads"),
                                      QStringLiteral("downloadUrl"), QStringLiteral("remoteUrl")}) {
         if (obj.contains(forbidden)) {
-            setError(error, QStringLiteral("模组记录不能包含远程下载地址。"));
+            setError(error, i18n::text("packmeta.record.remote_url_forbidden"));
             return false;
         }
     }
@@ -3207,18 +3208,18 @@ bool parseModLine(const QString &line, File *file, QString *error)
         const QJsonValue value = obj.value(key);
         if (value.isUndefined() || value.isNull()) {
             if (required) {
-                setError(error, QStringLiteral("模组记录缺少 %1。").arg(label));
+                setError(error, i18n::text("packmeta.record.missing_field").arg(label));
                 return false;
             }
             return true;
         }
         if (!value.isString()) {
-            setError(error, QStringLiteral("模组记录的 %1 必须是字符串。").arg(label));
+            setError(error, i18n::text("packmeta.record.field_not_string").arg(label));
             return false;
         }
         const QString raw = value.toString();
         if (hasControl(raw)) {
-            setError(error, QStringLiteral("模组记录的 %1 包含无效字符。").arg(label));
+            setError(error, i18n::text("packmeta.record.field_invalid_chars").arg(label));
             return false;
         }
         *out = raw;
@@ -3230,7 +3231,7 @@ bool parseModLine(const QString &line, File *file, QString *error)
     parsed.platform = parsed.platform.trimmed().toLower();
     if (parsed.platform != QStringLiteral("modrinth") && parsed.platform != QStringLiteral("curseforge")
         && parsed.platform != QStringLiteral("ftb")) {
-        setError(error, QStringLiteral("模组记录的 platform 不受支持：%1。").arg(parsed.platform));
+        setError(error, i18n::text("packmeta.record.unsupported_platform").arg(parsed.platform));
         return false;
     }
     if (!readString(QStringLiteral("projectId"), true, &parsed.projectId, QStringLiteral("projectId"))) return false;
@@ -3239,19 +3240,19 @@ bool parseModLine(const QString &line, File *file, QString *error)
     parsed.projectId = parsed.projectId.trimmed();
     parsed.versionId = parsed.versionId.trimmed();
     if (parsed.projectId.isEmpty()) {
-        setError(error, QStringLiteral("模组记录缺少 projectId。"));
+        setError(error, i18n::text("packmeta.record.missing_project_id"));
         return false;
     }
     if (parsed.versionId.isEmpty()) {
-        setError(error, QStringLiteral("模组记录缺少 versionId。"));
+        setError(error, i18n::text("packmeta.record.missing_version_id"));
         return false;
     }
     if (!safePath(parsed.path)) {
-        setError(error, QStringLiteral("模组记录的 path 不安全：%1。").arg(parsed.path));
+        setError(error, i18n::text("packmeta.record.unsafe_path").arg(parsed.path));
         return false;
     }
     if (!parsed.path.startsWith(QStringLiteral("mods/"))) {
-        setError(error, QStringLiteral("模组记录的 path 必须位于 mods/ 下：%1。").arg(parsed.path));
+        setError(error, i18n::text("packmeta.record.path_not_in_mods").arg(parsed.path));
         return false;
     }
 
@@ -3261,7 +3262,7 @@ bool parseModLine(const QString &line, File *file, QString *error)
         value = value.trimmed();
         if (value.isEmpty()) return true;
         if (!validHex(value, length)) {
-            setError(error, QStringLiteral("模组记录的 %1 校验值格式无效。").arg(key));
+            setError(error, i18n::text("packmeta.record.invalid_hash").arg(key));
             return false;
         }
         *out = value.toLower();
@@ -3275,12 +3276,12 @@ bool parseModLine(const QString &line, File *file, QString *error)
     const QJsonValue sizeValue = obj.value(QStringLiteral("size"));
     if (!sizeValue.isUndefined() && !sizeValue.isNull()) {
         if (!sizeValue.isDouble()) {
-            setError(error, QStringLiteral("模组记录的 size 必须是数字。"));
+            setError(error, i18n::text("packmeta.record.size_not_number"));
             return false;
         }
         const double number = sizeValue.toDouble();
         if (!(number >= 0.0) || number > static_cast<double>(kMaxItemBytes) || std::floor(number) != number) {
-            setError(error, QStringLiteral("模组记录的 size 无效或超过上限。"));
+            setError(error, i18n::text("packmeta.record.size_invalid"));
             return false;
         }
         parsed.size = static_cast<qint64>(number);
@@ -3289,7 +3290,7 @@ bool parseModLine(const QString &line, File *file, QString *error)
     if (obj.contains(QStringLiteral("title"))) {
         const QJsonValue titleValue = obj.value(QStringLiteral("title"));
         if (!titleValue.isString() || hasNul(titleValue.toString())) {
-            setError(error, QStringLiteral("模组记录的 title 无效。"));
+            setError(error, i18n::text("packmeta.record.invalid_title"));
             return false;
         }
         parsed.title = titleValue.toString();
@@ -3301,7 +3302,7 @@ bool parseModLine(const QString &line, File *file, QString *error)
     parsed.alternatePlatform = parsed.alternatePlatform.trimmed().toLower();
     if (!parsed.alternatePlatform.isEmpty() && parsed.alternatePlatform != QStringLiteral("modrinth")
         && parsed.alternatePlatform != QStringLiteral("curseforge") && parsed.alternatePlatform != QStringLiteral("ftb")) {
-        setError(error, QStringLiteral("模组记录的 alternatePlatform 不受支持：%1。").arg(parsed.alternatePlatform));
+        setError(error, i18n::text("packmeta.record.unsupported_alternate_platform").arg(parsed.alternatePlatform));
         return false;
     }
     if (!readString(QStringLiteral("alternateProjectId"), false, &parsed.alternateProjectId,

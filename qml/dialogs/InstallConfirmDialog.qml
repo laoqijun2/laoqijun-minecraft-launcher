@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 // 安装前确认对话框（HMCL 式安装清单确认）：内容全部来自 DownloadController 的
 // confirmation / installGroups / installSummary，QML 只展示；「开始安装」调用 install() 后
@@ -15,7 +16,7 @@ QQC2.Dialog {
     property string errorText: ""
 
     objectName: "installConfirmDialog"
-    title: "确认安装"
+    title: qsTrId("download.confirm.title")
     modal: true
     parent: QQC2.Overlay.overlay
     anchors.centerIn: parent
@@ -39,6 +40,22 @@ QQC2.Dialog {
         return value === undefined || value === null || value === "" ? fallback : String(value)
     }
 
+    // OptiFine 行：启用时显示版本、兼容标签与本地安装包；未启用时显示「不安装」。
+    function optiFineText() {
+        if (!root.info.optiFineEnabled)
+            return qsTrId("download.confirm.optiFine.disabled")
+        var display = root.textOf("optiFineDisplay", "—")
+        var compat = root.textOf("optiFineCompatibilityLabel", "")
+        var pkg = root.textOf("optiFinePackageText", "")
+        if (compat !== "" && pkg !== "")
+            return Format.formatArgs(qsTrId("download.confirm.optiFine.withCompatAndPackage"), [display, compat, pkg])
+        if (compat !== "")
+            return Format.formatArgs(qsTrId("download.confirm.optiFine.withCompat"), [display, compat])
+        if (pkg !== "")
+            return Format.formatArgs(qsTrId("download.confirm.optiFine.withPackage"), [display, pkg])
+        return qsTrId("download.confirm.optiFine.plain").arg(display)
+    }
+
     function start() {
         if (!root.controller)
             return
@@ -48,7 +65,7 @@ QQC2.Dialog {
         } else {
             root.errorText = root.controller.installBlockedReason !== ""
                            ? root.controller.installBlockedReason
-                           : "当前无法开始安装，请检查安装清单与下载源。"
+                           : qsTrId("download.confirm.error.blocked")
         }
     }
 
@@ -94,7 +111,7 @@ QQC2.Dialog {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
-                    text: "下载源：" + root.textOf("sourceModeName", "—")
+                    text: qsTrId("download.confirm.source").arg(root.textOf("sourceModeName", "—"))
                 }
                 QQC2.Label {
                     objectName: "confirmSourcePolicyLabel"
@@ -108,13 +125,13 @@ QQC2.Dialog {
                     wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
                     objectName: "confirmGameRootLabel"
-                    text: "游戏目录（安装位置）：" + root.textOf("gameRoot", "—")
+                    text: qsTrId("download.confirm.gameRoot").arg(root.textOf("gameRoot", "—"))
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
-                    text: "加载器：" + root.textOf("loaderText", "无（只安装原版）")
+                    text: qsTrId("download.confirm.loader").arg(root.textOf("loaderText", qsTrId("download.confirm.loader.none")))
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
@@ -128,19 +145,13 @@ QQC2.Dialog {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
-                    text: root.info.optiFineEnabled
-                          ? ("OptiFine：" + root.textOf("optiFineDisplay", "—")
-                             + (root.textOf("optiFineCompatibilityLabel", "") !== ""
-                                ? "（" + root.textOf("optiFineCompatibilityLabel", "") + "）" : "")
-                             + (root.textOf("optiFinePackageText", "") !== ""
-                                ? "\n安装包：" + root.textOf("optiFinePackageText", "") : ""))
-                          : "OptiFine：不安装"
+                    text: root.optiFineText()
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     color: Kirigami.Theme.textColor
-                    text: "Java：" + root.textOf("javaText", "—")
+                    text: qsTrId("download.confirm.java").arg(root.textOf("javaText", "—"))
                 }
 
                 // 预计下载与可复用汇总
@@ -160,17 +171,16 @@ QQC2.Dialog {
                         wrapMode: Text.Wrap
                         font.bold: true
                         color: Kirigami.Theme.textColor
-                        text: "预计下载 " + root.textOf("expectedDownloadText", "0 B")
-                              + " · 已可复用 " + root.textOf("reusableText", "0 B")
-                              + (root.info.unknownItems > 0
-                                 ? " · " + root.info.unknownItems + " 项大小未知" : "")
+                        text: root.info.unknownItems > 0
+                              ? Format.formatArgs(qsTrId("download.confirm.summary.withUnknown"), [root.textOf("expectedDownloadText", "0 B"), root.textOf("reusableText", "0 B"), root.info.unknownItems])
+                              : Format.formatArgs(qsTrId("download.confirm.summary.base"), [root.textOf("expectedDownloadText", "0 B"), root.textOf("reusableText", "0 B")])
                     }
                 }
 
                 // 内容分组摘要
                 QQC2.Label {
                     Layout.fillWidth: true
-                    text: "内容分组"
+                    text: qsTrId("download.confirm.groups")
                     font.bold: true
                     color: Kirigami.Theme.textColor
                 }
@@ -203,12 +213,12 @@ QQC2.Dialog {
         Item { Layout.fillWidth: true }
         QQC2.Button {
             objectName: "cancelInstallConfirmButton"
-            text: "取消"
+            text: qsTrId("download.common.cancel")
             onClicked: root.close()
         }
         QQC2.Button {
             objectName: "confirmInstallButton"
-            text: "开始安装"
+            text: qsTrId("download.confirm.start")
             highlighted: true
             enabled: root.controller !== null && root.controller.installReady
             onClicked: root.start()

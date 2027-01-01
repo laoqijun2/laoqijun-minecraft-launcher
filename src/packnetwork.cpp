@@ -1,5 +1,6 @@
 #include "packnetwork.h"
 #include "downloadsupport.h"
+#include "i18n.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -37,7 +38,7 @@ const QByteArray kCurseHeader = QByteArrayLiteral("x-api-key");
 
 bool isCancelled(const DownloadCancelPtr &cancel) { return cancel && cancel->isCancelled(); }
 
-QString cancelledError() { return QStringLiteral("已取消"); }
+QString cancelledError() { return i18n::text("packio.network.cancelled"); }
 
 bool validHex(const QString &value, int hexLength)
 {
@@ -244,12 +245,12 @@ bool readIdentity(const QString &path, Identity *out, QString *error)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("无法读取文件：%1").arg(file.errorString());
+        if (error) *error = i18n::text("packio.network.identity.readFailed").arg(file.errorString());
         return false;
     }
     const qint64 total = file.size();
     if (total < 0 || total > 0xffffffffLL) {
-        if (error) *error = QStringLiteral("文件大小超出可校验范围。");
+        if (error) *error = i18n::text("packio.network.identity.sizeOutOfRange");
         return false;
     }
     QCryptographicHash sha1(QCryptographicHash::Sha1);
@@ -263,7 +264,7 @@ bool readIdentity(const QString &path, Identity *out, QString *error)
         const qint64 want = qMin<qint64>(sizeof(buffer), remaining);
         const qint64 n = file.read(buffer, want);
         if (n <= 0) {
-            if (error) *error = QStringLiteral("读取文件时中断，请重试。");
+            if (error) *error = i18n::text("packio.network.identity.readInterrupted");
             return false;
         }
         remaining -= n;
@@ -298,7 +299,7 @@ bool declaredExpected(const File &file, Expected *out, QString *error)
         const QString v = value.trimmed();
         if (v.isEmpty()) return true;
         if (!validHex(v, length)) {
-            if (error) *error = QStringLiteral("清单中的 %1 格式无效，已拒绝下载。").arg(label);
+            if (error) *error = i18n::text("packio.network.manifest.invalidHashFormat").arg(label);
             return false;
         }
         *slot = v.toLower();
@@ -308,11 +309,11 @@ bool declaredExpected(const File &file, Expected *out, QString *error)
         || !check(file.sha256, 64, QStringLiteral("SHA-256"), &out->sha256)
         || !check(file.sha512, 128, QStringLiteral("SHA-512"), &out->sha512)) return false;
     if (file.size < -1) {
-        if (error) *error = QStringLiteral("清单中的文件大小无效，已拒绝下载。");
+        if (error) *error = i18n::text("packio.network.manifest.invalidSize");
         return false;
     }
     if (file.size > kMaxItemBytes) {
-        if (error) *error = QStringLiteral("清单声明的文件超过大小上限（1 GiB），已拒绝下载。");
+        if (error) *error = i18n::text("packio.network.manifest.sizeExceedsLimit");
         return false;
     }
     out->size = file.size;
@@ -325,24 +326,24 @@ bool mergeExpected(Expected *target, const Hashes &extra, QString *error)
         const QString v = value.trimmed().toLower();
         if (v.isEmpty()) return true;
         if (!slot->isEmpty() && slot->compare(v, Qt::CaseInsensitive) != 0) {
-            if (error) *error = QStringLiteral("%1 与清单不一致，已拒绝替换").arg(label);
+            if (error) *error = i18n::text("packio.network.manifest.hashMismatch").arg(label);
             return false;
         }
         *slot = v;
         return true;
     };
-    if (!mergeHash(QStringLiteral("来源文件指纹"), &target->sha1, extra.sha1)
-        || !mergeHash(QStringLiteral("来源文件指纹"), &target->sha256, extra.sha256)
-        || !mergeHash(QStringLiteral("来源文件指纹"), &target->sha512, extra.sha512)) return false;
+    if (!mergeHash(i18n::text("packio.network.manifest.sourceFingerprintLabel"), &target->sha1, extra.sha1)
+        || !mergeHash(i18n::text("packio.network.manifest.sourceFingerprintLabel"), &target->sha256, extra.sha256)
+        || !mergeHash(i18n::text("packio.network.manifest.sourceFingerprintLabel"), &target->sha512, extra.sha512)) return false;
     if (extra.size >= 0) {
         if (target->size >= 0 && target->size != extra.size) {
-            if (error) *error = QStringLiteral("来源提供的文件大小与清单不一致，已拒绝替换");
+            if (error) *error = i18n::text("packio.network.manifest.sourceSizeMismatch");
             return false;
         }
         target->size = extra.size;
     }
     if (target->size > kMaxItemBytes) {
-        if (error) *error = QStringLiteral("文件超过大小上限（1 GiB），已拒绝下载。");
+        if (error) *error = i18n::text("packio.network.verify.sizeExceedsLimit");
         return false;
     }
     return true;
@@ -351,19 +352,19 @@ bool mergeExpected(Expected *target, const Hashes &extra, QString *error)
 bool verifyExpected(const Identity &actual, const Expected &expected, QString *error)
 {
     if (expected.size >= 0 && actual.hashes.size != expected.size) {
-        if (error) *error = QStringLiteral("文件大小与期望不符（期望 %1 字节，实际 %2 字节），已拒绝写入").arg(expected.size).arg(actual.hashes.size);
+        if (error) *error = i18n::text("packio.network.verify.sizeMismatch").arg(expected.size).arg(actual.hashes.size);
         return false;
     }
     if (!expected.sha1.isEmpty() && actual.hashes.sha1.compare(expected.sha1, Qt::CaseInsensitive) != 0) {
-        if (error) *error = QStringLiteral("SHA-1 校验失败，文件内容与来源不一致，已拒绝写入");
+        if (error) *error = i18n::text("packio.network.verify.sha1Mismatch");
         return false;
     }
     if (!expected.sha256.isEmpty() && actual.hashes.sha256.compare(expected.sha256, Qt::CaseInsensitive) != 0) {
-        if (error) *error = QStringLiteral("SHA-256 校验失败，文件内容与来源不一致，已拒绝写入");
+        if (error) *error = i18n::text("packio.network.verify.sha256Mismatch");
         return false;
     }
     if (!expected.sha512.isEmpty() && actual.hashes.sha512.compare(expected.sha512, Qt::CaseInsensitive) != 0) {
-        if (error) *error = QStringLiteral("SHA-512 校验失败，文件内容与来源不一致，已拒绝写入");
+        if (error) *error = i18n::text("packio.network.verify.sha512Mismatch");
         return false;
     }
     return true;
@@ -394,15 +395,15 @@ class NetworkTransport final : public Transport {
 public:
     bool send(const Request &request, const DownloadCancelPtr &cancel, Response *response, QString *error) override
     {
-        if (!response) { if (error) *error = QStringLiteral("缺少响应对象。"); return false; }
+        if (!response) { if (error) *error = i18n::text("packio.network.request.missingResponse"); return false; }
         *response = Response();
         const QByteArray method = request.method.trimmed().toUpper().isEmpty() ? QByteArrayLiteral("GET") : request.method.trimmed().toUpper();
         if (method != QByteArrayLiteral("GET") && method != QByteArrayLiteral("POST")) {
-            if (error) *error = QStringLiteral("不支持的请求方法。");
+            if (error) *error = i18n::text("packio.network.request.unsupportedMethod");
             return false;
         }
         if (!publicHttpsUrl(request.url)) {
-            if (error) *error = QStringLiteral("请求地址不安全（仅允许公网 HTTPS），已拒绝发送。");
+            if (error) *error = i18n::text("packio.network.request.unsafeUrl");
             return false;
         }
         if (isCancelled(cancel)) { if (error) *error = cancelledError(); return false; }
@@ -413,7 +414,7 @@ public:
         for (int hop = 0; hop <= kMaxRedirects; ++hop) {
             if (isCancelled(cancel)) { if (error) *error = cancelledError(); return false; }
             if (!publicHttpsUrl(target)) {
-                if (error) *error = QStringLiteral("请求跳转到不允许的地址，已拒绝发送。");
+                if (error) *error = i18n::text("packio.network.request.redirectRejected");
                 return false;
             }
             QNetworkRequest qreq(target);
@@ -452,38 +453,38 @@ public:
             reply->deleteLater();
             if (wasCancelled) { if (error) *error = cancelledError(); return false; }
             if (oversize) {
-                if (error) *error = QStringLiteral("服务器响应超过大小上限（%1 字节），已拒绝。").arg(maxBytes);
+                if (error) *error = i18n::text("packio.network.request.responseTooLarge").arg(maxBytes);
                 return false;
             }
-            if (timedOut) { if (error) *error = QStringLiteral("请求超时，请检查网络或代理设置。"); return false; }
+            if (timedOut) { if (error) *error = i18n::text("packio.network.request.timeout"); return false; }
             if (status >= 300 && status < 400) {
                 if (method != QByteArrayLiteral("GET")) {
-                    if (error) *error = QStringLiteral("服务器返回重定向（HTTP %1），已拒绝重发请求。").arg(status);
+                    if (error) *error = i18n::text("packio.network.request.redirectWithBodyRejected").arg(status);
                     return false;
                 }
-                if (redirect.isEmpty()) { if (error) *error = QStringLiteral("服务器返回重定向但缺少目标地址。"); return false; }
+                if (redirect.isEmpty()) { if (error) *error = i18n::text("packio.network.request.redirectMissingLocation"); return false; }
                 const QUrl next = target.resolved(redirect);
                 if (!allowedRedirect(target, next)) {
-                    if (error) *error = QStringLiteral("请求跳转到不安全地址（仅允许公网 HTTPS），已拒绝发送。");
+                    if (error) *error = i18n::text("packio.network.request.redirectUnsafeUrl");
                     return false;
                 }
-                if (hop == kMaxRedirects) { if (error) *error = QStringLiteral("重定向次数过多，已停止。"); return false; }
+                if (hop == kMaxRedirects) { if (error) *error = i18n::text("packio.network.redirectTooMany"); return false; }
                 target = next;
                 continue;
             }
             if (status == 0) {
-                if (error) *error = QStringLiteral("网络请求失败：%1").arg(netError.isEmpty() ? QStringLiteral("连接错误") : netError);
+                if (error) *error = i18n::text("packio.network.request.failed").arg(netError.isEmpty() ? i18n::text("packio.network.connectionError") : netError);
                 return false;
             }
             if (status >= 200 && status < 300 && errorCode != QNetworkReply::NoError) {
-                if (error) *error = QStringLiteral("网络请求中断：%1").arg(netError.isEmpty() ? QStringLiteral("连接错误") : netError);
+                if (error) *error = i18n::text("packio.network.request.interrupted").arg(netError.isEmpty() ? i18n::text("packio.network.connectionError") : netError);
                 return false;
             }
             response->status = status;
             response->body = body;
             return true;
         }
-        if (error) *error = QStringLiteral("重定向次数过多，已停止。");
+        if (error) *error = i18n::text("packio.network.redirectTooMany");
         return false;
     }
 
@@ -492,10 +493,10 @@ public:
     {
         if (bytesWritten) *bytesWritten = 0;
         if (!publicHttpsUrl(url)) {
-            if (error) *error = QStringLiteral("下载地址不安全（仅允许公网 HTTPS），已拒绝发送。");
+            if (error) *error = i18n::text("packio.network.download.unsafeUrl");
             return false;
         }
-        if (partPath.trimmed().isEmpty()) { if (error) *error = QStringLiteral("缺少下载临时文件路径。"); return false; }
+        if (partPath.trimmed().isEmpty()) { if (error) *error = i18n::text("packio.network.download.missingPartPath"); return false; }
         if (isCancelled(cancel)) { if (error) *error = cancelledError(); return false; }
         const qint64 limit = maxBytes > 0 ? maxBytes : kMaxItemBytes;
         const LauncherProxyConfig proxy = effectiveProxyConfig();
@@ -504,7 +505,7 @@ public:
         for (int hop = 0; hop <= kMaxRedirects; ++hop) {
             if (isCancelled(cancel)) { if (error) *error = cancelledError(); return false; }
             if (!publicHttpsUrl(target)) {
-                if (error) *error = QStringLiteral("下载地址跳转到不安全位置（仅允许公网 HTTPS），已拒绝发送。");
+                if (error) *error = i18n::text("packio.network.download.redirectUnsafe");
                 return false;
             }
             QNetworkRequest qreq(target);
@@ -583,51 +584,51 @@ public:
             const QUrl redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
             reply->deleteLater();
             if (wasCancelled) { QFile::remove(partPath); if (error) *error = cancelledError(); return false; }
-            if (oversize) { QFile::remove(partPath); if (error) *error = QStringLiteral("文件超过大小上限（%1 字节），已拒绝下载。").arg(limit); return false; }
-            if (writeError) { QFile::remove(partPath); if (error) *error = QStringLiteral("无法写入下载临时文件，请检查磁盘空间与权限。"); return false; }
-            if (timedOut) { QFile::remove(partPath); if (error) *error = QStringLiteral("下载超时，请检查网络或代理设置。"); return false; }
+            if (oversize) { QFile::remove(partPath); if (error) *error = i18n::text("packio.network.download.sizeExceedsLimit").arg(limit); return false; }
+            if (writeError) { QFile::remove(partPath); if (error) *error = i18n::text("packio.network.download.writePartFailed"); return false; }
+            if (timedOut) { QFile::remove(partPath); if (error) *error = i18n::text("packio.network.download.timeout"); return false; }
             if (status >= 300 && status < 400) {
                 QFile::remove(partPath);
-                if (redirect.isEmpty()) { if (error) *error = QStringLiteral("下载地址重定向缺少目标。"); return false; }
+                if (redirect.isEmpty()) { if (error) *error = i18n::text("packio.network.download.redirectMissingLocation"); return false; }
                 const QUrl next = target.resolved(redirect);
                 if (!allowedRedirect(target, next)) {
-                    if (error) *error = QStringLiteral("下载地址跳转到不安全位置（仅允许公网 HTTPS），已拒绝发送。");
+                    if (error) *error = i18n::text("packio.network.download.redirectUnsafe");
                     return false;
                 }
-                if (hop == kMaxRedirects) { if (error) *error = QStringLiteral("重定向次数过多，已停止。"); return false; }
+                if (hop == kMaxRedirects) { if (error) *error = i18n::text("packio.network.redirectTooMany"); return false; }
                 target = next;
                 continue;
             }
             if (status < 200 || status >= 300) {
                 QFile::remove(partPath);
                 if (error) *error = status == 0
-                    ? QStringLiteral("下载失败：%1").arg(netError.isEmpty() ? QStringLiteral("网络错误") : netError)
-                    : QStringLiteral("下载失败（HTTP %1）").arg(status);
+                    ? i18n::text("packio.network.download.failed").arg(netError.isEmpty() ? i18n::text("packio.network.networkError") : netError)
+                    : i18n::text("packio.network.download.httpFailed").arg(status);
                 return false;
             }
             if (errorCode != QNetworkReply::NoError) {
                 QFile::remove(partPath);
-                if (error) *error = QStringLiteral("下载中断：%1").arg(netError.isEmpty() ? QStringLiteral("网络错误") : netError);
+                if (error) *error = i18n::text("packio.network.download.interrupted").arg(netError.isEmpty() ? i18n::text("packio.network.networkError") : netError);
                 return false;
             }
             if (!sinkOpen) {
                 QDir().mkpath(QFileInfo(partPath).absolutePath());
                 QFile empty(partPath);
                 if (!empty.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                    if (error) *error = QStringLiteral("无法写入下载临时文件，请检查磁盘空间与权限。");
+                    if (error) *error = i18n::text("packio.network.download.writePartFailed");
                     return false;
                 }
             }
             if (total >= 0 && written != total) {
                 QFile::remove(partPath);
-                if (error) *error = QStringLiteral("下载不完整（期望 %1 字节，实际 %2 字节）。").arg(total).arg(written);
+                if (error) *error = i18n::text("packio.network.download.incomplete").arg(total).arg(written);
                 return false;
             }
             notify(true);
             if (bytesWritten) *bytesWritten = written;
             return true;
         }
-        if (error) *error = QStringLiteral("重定向次数过多，已停止。");
+        if (error) *error = i18n::text("packio.network.redirectTooMany");
         return false;
     }
 };
@@ -757,13 +758,13 @@ quint32 curseFingerprintFile(const QString &path, qint64 *size, QString *error)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("无法读取文件：%1").arg(file.errorString());
+        if (error) *error = i18n::text("packio.network.identity.readFailed").arg(file.errorString());
         return 0;
     }
     const qint64 total = file.size();
     if (size) *size = total;
     if (total < 0 || total > 0xffffffffLL) {
-        if (error) *error = QStringLiteral("文件大小超出可校验范围。");
+        if (error) *error = i18n::text("packio.network.identity.sizeOutOfRange");
         return 0;
     }
     quint32 h = 1u ^ static_cast<quint32>(total);
@@ -773,7 +774,7 @@ quint32 curseFingerprintFile(const QString &path, qint64 *size, QString *error)
     while (remaining > 0) {
         const qint64 n = file.read(buffer, qMin<qint64>(sizeof(buffer), remaining));
         if (n <= 0) {
-            if (error) *error = QStringLiteral("读取文件时中断，请重试。");
+            if (error) *error = i18n::text("packio.network.identity.readInterrupted");
             return 0;
         }
         remaining -= n;
@@ -793,11 +794,11 @@ namespace {
 
 QString httpStatusMessage(const QString &service, int status)
 {
-    if (status == 404) return QStringLiteral("%1 未找到（HTTP 404）").arg(service);
-    if (status == 429) return QStringLiteral("%1 请求过于频繁（HTTP 429），请稍后再试").arg(service);
-    if (status == 401 || status == 403) return QStringLiteral("%1 拒绝访问（HTTP %2），请检查 API Key 或权限").arg(service).arg(status);
-    if (status >= 500) return QStringLiteral("%1 服务暂时不可用（HTTP %2）").arg(service).arg(status);
-    return QStringLiteral("%1 返回异常状态（HTTP %2）").arg(service).arg(status);
+    if (status == 404) return i18n::text("packio.network.http.notFound").arg(service);
+    if (status == 429) return i18n::text("packio.network.http.tooManyRequests").arg(service);
+    if (status == 401 || status == 403) return i18n::text("packio.network.http.accessDenied").arg(service).arg(status);
+    if (status >= 500) return i18n::text("packio.network.http.serviceUnavailable").arg(service).arg(status);
+    return i18n::text("packio.network.http.unexpectedStatus").arg(service).arg(status);
 }
 
 bool parseJsonObject(const QByteArray &body, QJsonObject *out, const QString &service, QString *error)
@@ -805,7 +806,7 @@ bool parseJsonObject(const QByteArray &body, QJsonObject *out, const QString &se
     QJsonParseError parseError;
     const auto doc = QJsonDocument::fromJson(body, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        if (error) *error = QStringLiteral("%1返回的数据无法解析").arg(service);
+        if (error) *error = i18n::text("packio.network.http.unparseableResponse").arg(service);
         return false;
     }
     *out = doc.object();
@@ -828,7 +829,7 @@ bool parseModrinthVersion(const QByteArray &body, const QString &wantSha1,
     if (r.title.isEmpty()) r.title = root.value(QStringLiteral("version_number")).toString().trimmed();
     const auto files = root.value(QStringLiteral("files")).toArray();
     if (files.isEmpty()) {
-        if (error) *error = QStringLiteral("Modrinth 版本中没有可下载的文件");
+        if (error) *error = i18n::text("packio.network.modrinth.noDownloadableFile");
         return false;
     }
     QJsonObject chosen;
@@ -847,11 +848,11 @@ bool parseModrinthVersion(const QByteArray &body, const QString &wantSha1,
     if (!validHex(r.hashes.sha512, 128)) r.hashes.sha512.clear();
     if (!validHex(r.hashes.sha256, 64)) r.hashes.sha256.clear();
     if (!wantSha1.isEmpty() && r.hashes.sha1.compare(wantSha1, Qt::CaseInsensitive) != 0) {
-        if (error) *error = QStringLiteral("Modrinth 版本中的文件与清单 SHA-1 不一致，已拒绝");
+        if (error) *error = i18n::text("packio.network.modrinth.hashMismatch");
         return false;
     }
     if (r.projectId.isEmpty() || r.versionId.isEmpty()) {
-        if (error) *error = QStringLiteral("Modrinth 返回的数据缺少项目或版本 ID");
+        if (error) *error = i18n::text("packio.network.modrinth.missingIds");
         return false;
     }
     r.fileName = chosen.value(QStringLiteral("filename")).toString().trimmed();
@@ -878,7 +879,7 @@ bool parseCurseFile(const QJsonObject &obj, const QString &fallbackProjectId,
     r.versionId = idNum > 0 ? QString::number(idNum) : fallbackVersionId.trimmed();
     r.projectId = modNum > 0 ? QString::number(modNum) : fallbackProjectId.trimmed();
     if (r.projectId.isEmpty() || r.versionId.isEmpty()) {
-        if (error) *error = QStringLiteral("CurseForge 返回的数据缺少模组或文件 ID");
+        if (error) *error = i18n::text("packio.network.curseforge.missingIds");
         return false;
     }
     const auto hashes = obj.value(QStringLiteral("hashes")).toArray();
@@ -894,14 +895,14 @@ bool parseCurseFile(const QJsonObject &obj, const QString &fallbackProjectId,
     const QString urlText = obj.value(QStringLiteral("downloadUrl")).toString().trimmed();
     if (urlText.isEmpty()) {
         if (requireUrl) {
-            if (error) *error = QStringLiteral("CurseForge 没有提供该文件的直接下载地址（作者可能禁止第三方分发），请手动选择对应文件或填写直链。");
+            if (error) *error = i18n::text("packio.network.curseforge.noDownloadUrl");
             return false;
         }
     } else {
         const QUrl candidate(urlText);
         if (publicHttpsUrl(candidate)) r.url = candidate;
         else if (requireUrl) {
-            if (error) *error = QStringLiteral("CurseForge 返回的下载地址不安全（仅允许公网 HTTPS），已拒绝");
+            if (error) *error = i18n::text("packio.network.curseforge.unsafeDownloadUrl");
             return false;
         }
     }
@@ -933,7 +934,7 @@ bool parseCurseFingerprint(const QByteArray &body, Resolved *out, QString *error
     // 空结果表示未找到（error 留空，由调用方表述为「未找到匹配」）；
     // 有匹配项但无法解析时返回具体原因。
     if (!matches.isEmpty()) {
-        if (error) *error = lastWhy.isEmpty() ? QStringLiteral("CurseForge 指纹匹配结果无法解析") : lastWhy;
+        if (error) *error = lastWhy.isEmpty() ? i18n::text("packio.network.curseforge.fingerprintUnparseable") : lastWhy;
         return false;
     }
     return false;
@@ -950,7 +951,7 @@ bool apiSend(const QUrl &url, const QByteArray &method, const QHash<QByteArray, 
     request.maxBytes = maxBytes;
     if (!activeTransport()->send(request, ctx.cancel, response, error)) return false;
     if (!response) {
-        if (error) *error = QStringLiteral("网络层没有返回响应。");
+        if (error) *error = i18n::text("packio.network.noResponse");
         return false;
     }
     return true;
@@ -962,7 +963,7 @@ bool resolveModrinth(const QString &versionId, const QString &expectedProjectId,
     const QString id = versionId.trimmed();
     static const QRegularExpression idPattern(QStringLiteral("^[A-Za-z0-9_-]{1,64}$"));
     if (!idPattern.match(id).hasMatch()) {
-        if (error) *error = QStringLiteral("Modrinth 版本 ID 格式无效，已拒绝请求。");
+        if (error) *error = i18n::text("packio.network.modrinth.invalidVersionId");
         return false;
     }
     const QUrl url(QStringLiteral("https://api.modrinth.com/v2/version/") + id);
@@ -975,7 +976,7 @@ bool resolveModrinth(const QString &versionId, const QString &expectedProjectId,
         return false;
     }
     if (response.status == 404) {
-        if (error) *error = QStringLiteral("Modrinth 未找到版本 %1（可能已删除或版本 ID 有误）").arg(id);
+        if (error) *error = i18n::text("packio.network.modrinth.versionNotFound").arg(id);
         return false;
     }
     if (response.status != 200) {
@@ -983,18 +984,18 @@ bool resolveModrinth(const QString &versionId, const QString &expectedProjectId,
         return false;
     }
     if (response.body.size() > kMaxApiBytes) {
-        if (error) *error = QStringLiteral("Modrinth 返回的数据超过大小上限");
+        if (error) *error = i18n::text("packio.network.modrinth.responseTooLarge");
         return false;
     }
     Resolved r;
     if (!parseModrinthVersion(response.body, probe.sha1.trimmed(), id, &r, error)) return false;
     const QString declaredProject = expectedProjectId.trimmed();
     if (!declaredProject.isEmpty() && r.projectId != declaredProject) {
-        if (error) *error = QStringLiteral("Modrinth 返回的项目 ID（%1）与清单声明的项目 ID（%2）不一致，已拒绝下载（不会改下同版本号的其他项目）；请核对来源 ID 或手动选择对应文件。").arg(r.projectId, declaredProject);
+        if (error) *error = i18n::text("packio.network.modrinth.projectIdMismatch").arg(r.projectId, declaredProject);
         return false;
     }
     if (!r.url.isValid()) {
-        if (error) *error = QStringLiteral("Modrinth 返回的下载地址缺失或不安全（仅允许公网 HTTPS），已拒绝");
+        if (error) *error = i18n::text("packio.network.modrinth.unsafeDownloadUrl");
         return false;
     }
     *out = r;
@@ -1005,17 +1006,17 @@ bool resolveCurseForge(const QString &fileId, const QString &expectedProjectId, 
 {
     const QString key = ctx.curseKey.trimmed();
     if (key.isEmpty()) {
-        if (error) *error = QStringLiteral("缺少 CurseForge API Key（CURSEFORGE_API_KEY），无法解析 CurseForge 文件；请手动选择对应文件。");
+        if (error) *error = i18n::text("packio.network.curseforge.missingApiKey");
         return false;
     }
     if (!validApiKey(key)) {
-        if (error) *error = QStringLiteral("CurseForge API Key 格式无效，已拒绝发送请求。");
+        if (error) *error = i18n::text("packio.network.curseforge.invalidApiKey");
         return false;
     }
     const QString id = fileId.trimmed();
     static const QRegularExpression idPattern(QStringLiteral("^[0-9]{1,18}$"));
     if (!idPattern.match(id).hasMatch()) {
-        if (error) *error = QStringLiteral("CurseForge 文件 ID 格式无效，已拒绝请求。");
+        if (error) *error = i18n::text("packio.network.curseforge.invalidFileId");
         return false;
     }
     QJsonObject bodyObject;
@@ -1035,11 +1036,11 @@ bool resolveCurseForge(const QString &fileId, const QString &expectedProjectId, 
         return false;
     }
     if (response.status == 401 || response.status == 403) {
-        if (error) *error = QStringLiteral("CurseForge API Key 无效或无权访问（HTTP %1）。").arg(response.status);
+        if (error) *error = i18n::text("packio.network.curseforge.apiKeyDenied").arg(response.status);
         return false;
     }
     if (response.status == 404) {
-        if (error) *error = QStringLiteral("CurseForge 未找到文件 ID %1（可能已删除或 ID 有误）。").arg(id);
+        if (error) *error = i18n::text("packio.network.curseforge.fileNotFound").arg(id);
         return false;
     }
     if (response.status != 200) {
@@ -1047,7 +1048,7 @@ bool resolveCurseForge(const QString &fileId, const QString &expectedProjectId, 
         return false;
     }
     if (response.body.size() > kMaxApiBytes) {
-        if (error) *error = QStringLiteral("CurseForge 返回的数据超过大小上限");
+        if (error) *error = i18n::text("packio.network.curseforge.responseTooLarge");
         return false;
     }
     QJsonObject root;
@@ -1060,7 +1061,7 @@ bool resolveCurseForge(const QString &fileId, const QString &expectedProjectId, 
         if (obj.value(QStringLiteral("id")).toInteger(-1) == want) { picked = obj; break; }
     }
     if (picked.isEmpty()) {
-        if (error) *error = QStringLiteral("CurseForge 未找到文件 ID %1（可能已删除或 ID 有误）。").arg(id);
+        if (error) *error = i18n::text("packio.network.curseforge.fileNotFound").arg(id);
         return false;
     }
     Resolved r;
@@ -1107,12 +1108,12 @@ bool hasKnownHash(const File &file)
 
 QString lockedBmclDownloadMessage()
 {
-    return QStringLiteral("当前下载源锁定为「仅 BMCLAPI」，不会从 Modrinth、CurseForge 或清单直链等外部来源自动下载模组或附件；请把下载源切换为自动或仅官方源，或在缺件列表中手动选择本地文件。");
+    return i18n::text("packio.network.lock.bmclapiDownloadBlocked");
 }
 
 QString lockedBmclIdentifyMessage()
 {
-    return QStringLiteral("当前下载源锁定为「仅 BMCLAPI」，不会访问 Modrinth 或 CurseForge 自动识别模组；请把下载源切换为自动或仅官方源，或手动填写来源 ID / 勾选随包保存。");
+    return i18n::text("packio.network.lock.bmclapiIdentifyBlocked");
 }
 
 bool appendApiAttempt(QList<Attempt> *out, const QString &platform, const QString &projectId,
@@ -1142,7 +1143,7 @@ bool appendApiAttempt(QList<Attempt> *out, const QString &platform, const QStrin
         a.platform = p;
         a.label = QStringLiteral("CurseForge");
     } else {
-        if (!alternate && error) *error = QStringLiteral("不支持的下载平台：%1").arg(platform);
+        if (!alternate && error) *error = i18n::text("packio.network.attempt.unsupportedPlatform").arg(platform);
         return false;
     }
     out->append(a);
@@ -1157,7 +1158,7 @@ QList<Attempt> buildAttempts(const File &file, const QList<QUrl> &direct, QStrin
         || platform == QStringLiteral("curseforge") || platform == QStringLiteral("ftb")
         || platform == QStringLiteral("direct");
     if (!known) {
-        if (error) *error = QStringLiteral("不支持的下载平台：%1").arg(file.platform);
+        if (error) *error = i18n::text("packio.network.attempt.unsupportedPlatform").arg(file.platform);
         return out;
     }
     const auto addDirect = [&out, &platform, &direct]() {
@@ -1166,7 +1167,7 @@ QList<Attempt> buildAttempts(const File &file, const QList<QUrl> &direct, QStrin
             a.kind = Attempt::DirectUrl;
             a.platform = platform;
             a.url = u;
-            a.label = QStringLiteral("清单直链");
+            a.label = i18n::text("packio.network.attempt.manifestDirect");
             out.append(a);
         }
     };
@@ -1191,15 +1192,15 @@ QList<Attempt> buildAttempts(const File &file, const QList<QUrl> &direct, QStrin
         appendApiAttempt(&out, altPlatform, file.alternateProjectId, file.alternateVersionId, true, nullptr);
     if (out.isEmpty() && error) {
         if (!file.urls.isEmpty() && direct.isEmpty())
-            *error = QStringLiteral("清单中的下载地址不安全（仅允许公网 HTTPS），已拒绝下载。");
+            *error = i18n::text("packio.network.attempt.unsafeManifestUrl");
         else if (platform == QStringLiteral("modrinth"))
-            *error = QStringLiteral("缺少 Modrinth 版本 ID，无法下载该模组；请手动选择对应文件。");
+            *error = i18n::text("packio.network.attempt.missingModrinthVersionId");
         else if (platform == QStringLiteral("curseforge"))
-            *error = QStringLiteral("缺少 CurseForge 文件 ID，无法下载该模组；请手动选择对应文件。");
+            *error = i18n::text("packio.network.attempt.missingCurseForgeFileId");
         else if (platform == QStringLiteral("ftb"))
-            *error = QStringLiteral("FTB 文件缺少可用的直接下载地址或 CurseForge 文件 ID；请手动选择对应文件。");
+            *error = i18n::text("packio.network.attempt.missingFtbSource");
         else
-            *error = QStringLiteral("该文件缺少下载来源（没有平台 ID 或直链）；请手动选择对应文件。");
+            *error = i18n::text("packio.network.attempt.missingSource");
     }
     return out;
 }
@@ -1237,7 +1238,7 @@ QString modFileName(const QString &resolvedName, const QString &localPath, const
 bool validTargetPath(const QString &path, QString *error)
 {
     if (!safeRelativePath(path)) {
-        if (error) *error = QStringLiteral("目标路径不安全（必须是实例内的相对路径，不能包含 ..、绝对路径、盘符或保留字符）：%1").arg(path);
+        if (error) *error = i18n::text("packio.network.target.unsafePath").arg(path);
         return false;
     }
     const QString first = path.section(QChar(47), 0, 0).toLower();
@@ -1245,7 +1246,7 @@ bool validTargetPath(const QString &path, QString *error)
         QStringLiteral("assets"), QStringLiteral(".launcher"),
         QStringLiteral("launcher_accounts.json"), QStringLiteral("accounts.json")};
     if (blocked.contains(first)) {
-        if (error) *error = QStringLiteral("目标路径不允许写入保留目录：%1").arg(path);
+        if (error) *error = i18n::text("packio.network.target.reservedDirectory").arg(path);
         return false;
     }
     return true;
@@ -1262,15 +1263,15 @@ bool prepareParent(const QString &root, const QString &relative, QString *error)
         current += QStringLiteral("/") + part;
         const QFileInfo info(current);
         if (info.isSymLink()) {
-            if (error) *error = QStringLiteral("目标目录包含符号链接，已拒绝：%1").arg(relative);
+            if (error) *error = i18n::text("packio.network.target.symlinkRejected").arg(relative);
             return false;
         }
         if (info.exists() && !info.isDir()) {
-            if (error) *error = QStringLiteral("目标目录与已有文件冲突：%1").arg(relative);
+            if (error) *error = i18n::text("packio.network.target.conflict").arg(relative);
             return false;
         }
         if (!info.exists() && !QDir().mkdir(current)) {
-            if (error) *error = QStringLiteral("无法创建目标目录：%1").arg(relative);
+            if (error) *error = i18n::text("packio.network.target.createDirectoryFailed").arg(relative);
             return false;
         }
     }
@@ -1302,15 +1303,15 @@ bool materializeLocal(File *file, const QString &root, QString targetRel, const 
 {
     const QFileInfo source(replacement);
     if (!source.exists() || !source.isFile() || source.isSymLink()) {
-        if (error) *error = QStringLiteral("无法读取手选文件，请重新选择本地文件。");
+        if (error) *error = i18n::text("packio.network.manual.readFailed");
         return false;
     }
     if (source.size() <= 0) {
-        if (error) *error = QStringLiteral("手选文件为空，无法作为模组或附件文件。");
+        if (error) *error = i18n::text("packio.network.manual.emptyFile");
         return false;
     }
     if (source.size() > kMaxItemBytes) {
-        if (error) *error = QStringLiteral("手选文件超过大小上限（1 GiB），已拒绝。");
+        if (error) *error = i18n::text("packio.network.manual.sizeExceedsLimit");
         return false;
     }
     if (targetRel.isEmpty()) {
@@ -1319,32 +1320,32 @@ bool materializeLocal(File *file, const QString &root, QString targetRel, const 
     }
     const QString target = root + QStringLiteral("/") + targetRel;
     if (QFileInfo::exists(target) || QFileInfo(target).isSymLink()) {
-        if (error) *error = QStringLiteral("目标已存在，拒绝覆盖：%1").arg(targetRel);
+        if (error) *error = i18n::text("packio.network.target.existsRejected").arg(targetRel);
         return false;
     }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
     TempCleanup cleanup(uniquePartPathIn(root));
     if (!QFile::copy(replacement, cleanup.path)) {
-        if (error) *error = QStringLiteral("无法复制手选文件到暂存目录，请检查磁盘空间与权限。");
+        if (error) *error = i18n::text("packio.network.manual.copyFailed");
         return false;
     }
     Identity identity;
     QString why;
     if (!readIdentity(cleanup.path, &identity, &why)) { if (error) *error = why; return false; }
     if (!verifyExpected(identity, expected, &why)) { if (error) *error = why; return false; }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
     if (!prepareParent(root, targetRel, error)) return false;
     if (QFileInfo::exists(target) || QFileInfo(target).isSymLink()) {
-        if (error) *error = QStringLiteral("目标已存在，拒绝覆盖：%1").arg(targetRel);
+        if (error) *error = i18n::text("packio.network.target.existsRejected").arg(targetRel);
         return false;
     }
     if (!QFile::rename(cleanup.path, target)) {
-        if (error) *error = QStringLiteral("无法写入目标文件：%1").arg(targetRel);
+        if (error) *error = i18n::text("packio.network.target.writeFailed").arg(targetRel);
         return false;
     }
     cleanup.dismiss();
     applyResult(file, targetRel, identity, nullptr, false);
-    if (ctx.progress) ctx.progress(QStringLiteral("已校验并补入手选文件 %1").arg(targetRel), identity.hashes.size, identity.hashes.size);
+    if (ctx.progress) ctx.progress(i18n::text("packio.network.manual.ready").arg(targetRel), identity.hashes.size, identity.hashes.size);
     return true;
 }
 
@@ -1364,10 +1365,10 @@ bool materializeRemote(File *file, const QString &root, QString targetRel, const
     QStringList notes;
     bool lockedBlocked = false;
     for (const auto &attempt : attempts) {
-        if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+        if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
         if (attempt.alternate && !ctx.policy.allowsSourceSwitch()) {
             lockedBlocked = true;
-            notes << QStringLiteral("下载源已锁定，未自动改用备用来源 %1").arg(attempt.label);
+            notes << i18n::text("packio.network.materialize.alternateBlockedByLock").arg(attempt.label);
             continue;
         }
         Resolved resolved;
@@ -1386,7 +1387,7 @@ bool materializeRemote(File *file, const QString &root, QString targetRel, const
             resolved.fileName = attempt.url.fileName();
             resolved.title = file->title.trimmed();
         }
-        if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+        if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
         if (!ok) { notes << why; continue; }
         Expected expected = declared;
         if (!mergeExpected(&expected, resolved.hashes, &why)) { notes << why; continue; }
@@ -1399,7 +1400,7 @@ bool materializeRemote(File *file, const QString &root, QString targetRel, const
         }
         const QString target = root + QStringLiteral("/") + targetRelFinal;
         if (QFileInfo::exists(target) || QFileInfo(target).isSymLink()) {
-            if (error) *error = QStringLiteral("目标已存在，拒绝覆盖：%1").arg(targetRelFinal);
+            if (error) *error = i18n::text("packio.network.target.existsRejected").arg(targetRelFinal);
             return false;
         }
         TempCleanup cleanup(uniquePartPathIn(root));
@@ -1407,36 +1408,36 @@ bool materializeRemote(File *file, const QString &root, QString targetRel, const
         const QString label = resolved.fileName.isEmpty() ? targetRelFinal : resolved.fileName;
         const ByteProgress byteProgress = [&ctx, label](qint64 received, qint64 total) {
             if (!ctx.progress) return;
-            ctx.progress(QStringLiteral("下载 %1").arg(label), total > 0 ? qMin(received, total) : received, total);
+            ctx.progress(i18n::text("packio.network.download.progress").arg(label), total > 0 ? qMin(received, total) : received, total);
         };
         qint64 written = 0;
         if (!activeTransport()->download(resolved.url, cleanup.path, cap, ctx.cancel, byteProgress, &written, &why)) {
-            if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+            if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
             notes << why;
             continue;
         }
-        if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+        if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
         Identity identity;
         if (!readIdentity(cleanup.path, &identity, &why)) { notes << why; continue; }
-        if (identity.hashes.size != written) { notes << QStringLiteral("下载写入不完整，已丢弃"); continue; }
-        if (identity.hashes.size <= 0) { notes << QStringLiteral("下载的文件为空，已丢弃"); continue; }
+        if (identity.hashes.size != written) { notes << i18n::text("packio.network.materialize.partialWriteDiscarded"); continue; }
+        if (identity.hashes.size <= 0) { notes << i18n::text("packio.network.materialize.emptyFileDiscarded"); continue; }
         if (!verifyExpected(identity, expected, &why)) { notes << why; continue; }
         if (!prepareParent(root, targetRelFinal, &why)) { if (error) *error = why; return false; }
         if (QFileInfo::exists(target) || QFileInfo(target).isSymLink()) {
-            if (error) *error = QStringLiteral("目标已存在，拒绝覆盖：%1").arg(targetRelFinal);
+            if (error) *error = i18n::text("packio.network.target.existsRejected").arg(targetRelFinal);
             return false;
         }
         if (!QFile::rename(cleanup.path, target)) {
-            if (error) *error = QStringLiteral("无法写入目标文件：%1").arg(targetRelFinal);
+            if (error) *error = i18n::text("packio.network.target.writeFailed").arg(targetRelFinal);
             return false;
         }
         cleanup.dismiss();
         applyResult(file, targetRelFinal, identity, &resolved, attempt.alternate);
-        if (ctx.progress) ctx.progress(QStringLiteral("已就绪 %1").arg(targetRelFinal), identity.hashes.size, identity.hashes.size);
+        if (ctx.progress) ctx.progress(i18n::text("packio.network.materialize.ready").arg(targetRelFinal), identity.hashes.size, identity.hashes.size);
         return true;
     }
-    if (lockedBlocked) notes << QStringLiteral("如需使用备用来源，请把下载源设为自动模式，或手动选择对应文件。");
-    if (error) *error = notes.isEmpty() ? QStringLiteral("下载失败，请手动选择对应文件。") : notes.join(QStringLiteral("；"));
+    if (lockedBlocked) notes << i18n::text("packio.network.materialize.lockHint");
+    if (error) *error = notes.isEmpty() ? i18n::text("packio.network.materialize.failed") : notes.join(i18n::text("packio.network.list.separator"));
     return false;
 }
 
@@ -1451,57 +1452,57 @@ bool fetchPack(const QUrl &url, const QString &output, const Context &ctx, QStri
     using namespace net;
     // 用户自己指定的整包 HTTPS 直链不参与下载源锁定：即使锁定「仅 BMCLAPI」也允许导入。
     if (!publicHttpsUrl(url)) {
-        if (error) *error = QStringLiteral("整合包直链必须是公网 HTTPS 地址；本机或内网地址请先下载到本地再选择文件。");
+        if (error) *error = i18n::text("packio.network.pack.unsafeUrl");
         return false;
     }
-    if (output.trimmed().isEmpty()) { if (error) *error = QStringLiteral("缺少整合包保存位置。"); return false; }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (output.trimmed().isEmpty()) { if (error) *error = i18n::text("packio.network.pack.missingOutput"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
     const QFileInfo outputInfo(output);
-    if (outputInfo.exists() || outputInfo.isSymLink()) { if (error) *error = QStringLiteral("目标文件已存在，拒绝覆盖。"); return false; }
+    if (outputInfo.exists() || outputInfo.isSymLink()) { if (error) *error = i18n::text("packio.network.pack.targetExists"); return false; }
     const QString parent = outputInfo.absolutePath();
-    if (parent.isEmpty() || !QDir().mkpath(parent)) { if (error) *error = QStringLiteral("无法创建整合包保存目录。"); return false; }
-    if (QFileInfo(parent).isSymLink()) { if (error) *error = QStringLiteral("保存目录不可用。"); return false; }
+    if (parent.isEmpty() || !QDir().mkpath(parent)) { if (error) *error = i18n::text("packio.network.pack.createOutputDirectoryFailed"); return false; }
+    if (QFileInfo(parent).isSymLink()) { if (error) *error = i18n::text("packio.network.pack.outputDirectoryUnavailable"); return false; }
     const QString outAbs = outputInfo.absoluteFilePath();
-    if (QFileInfo::exists(outAbs) || QFileInfo(outAbs).isSymLink()) { if (error) *error = QStringLiteral("目标文件已存在，拒绝覆盖。"); return false; }
+    if (QFileInfo::exists(outAbs) || QFileInfo(outAbs).isSymLink()) { if (error) *error = i18n::text("packio.network.pack.targetExists"); return false; }
     TempCleanup cleanup(uniquePartPath(outAbs));
     const ByteProgress byteProgress = [&ctx](qint64 received, qint64 total) {
         if (!ctx.progress) return;
-        ctx.progress(QStringLiteral("下载整合包…"), total > 0 ? qMin(received, total) : received, total);
+        ctx.progress(i18n::text("packio.network.pack.downloading"), total > 0 ? qMin(received, total) : received, total);
     };
     qint64 written = 0;
     QString why;
     if (!activeTransport()->download(url, cleanup.path, kMaxPackBytes, ctx.cancel, byteProgress, &written, &why)) {
-        if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
-        if (error) *error = why.isEmpty() ? QStringLiteral("下载整合包失败。") : why;
+        if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
+        if (error) *error = why.isEmpty() ? i18n::text("packio.network.pack.downloadFailed") : why;
         return false;
     }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
     const QFileInfo partInfo(cleanup.path);
     if (!partInfo.exists() || !partInfo.isFile() || partInfo.size() <= 0) {
-        if (error) *error = QStringLiteral("下载的整合包为空或不可读取。");
+        if (error) *error = i18n::text("packio.network.pack.emptyOrUnreadable");
         return false;
     }
-    if (partInfo.size() > kMaxPackBytes) { if (error) *error = QStringLiteral("整合包超过大小上限（2 GiB）。"); return false; }
-    if (QFileInfo::exists(outAbs) || QFileInfo(outAbs).isSymLink()) { if (error) *error = QStringLiteral("目标文件已存在，拒绝覆盖。"); return false; }
-    if (!QFile::rename(cleanup.path, outAbs)) { if (error) *error = QStringLiteral("无法写入整合包文件，请检查保存位置。"); return false; }
+    if (partInfo.size() > kMaxPackBytes) { if (error) *error = i18n::text("packio.network.pack.sizeExceedsLimit"); return false; }
+    if (QFileInfo::exists(outAbs) || QFileInfo(outAbs).isSymLink()) { if (error) *error = i18n::text("packio.network.pack.targetExists"); return false; }
+    if (!QFile::rename(cleanup.path, outAbs)) { if (error) *error = i18n::text("packio.network.pack.writeFailed"); return false; }
     cleanup.dismiss();
-    if (ctx.progress) ctx.progress(QStringLiteral("整合包已下载"), written, written);
+    if (ctx.progress) ctx.progress(i18n::text("packio.network.pack.downloaded"), written, written);
     return true;
 }
 
 bool materialize(File *file, const QString &localReplacement, const QString &emptyRoot, const Context &ctx, QString *error)
 {
     using namespace net;
-    if (!file) { if (error) *error = QStringLiteral("缺少文件信息。"); return false; }
-    if (emptyRoot.trimmed().isEmpty()) { if (error) *error = QStringLiteral("缺少下载暂存目录。"); return false; }
+    if (!file) { if (error) *error = i18n::text("packio.network.materialize.missingFileInfo"); return false; }
+    if (emptyRoot.trimmed().isEmpty()) { if (error) *error = i18n::text("packio.network.materialize.missingStagingDirectory"); return false; }
     const QFileInfo rootInfo(emptyRoot);
-    if (!rootInfo.exists() || !rootInfo.isDir() || rootInfo.isSymLink()) { if (error) *error = QStringLiteral("下载暂存目录不可用。"); return false; }
+    if (!rootInfo.exists() || !rootInfo.isDir() || rootInfo.isSymLink()) { if (error) *error = i18n::text("packio.network.materialize.stagingDirectoryUnavailable"); return false; }
     const QString root = rootInfo.absoluteFilePath();
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
     QString targetRel;
     const QString givenPath = file->path;
     if (!givenPath.isEmpty()) {
-        if (givenPath != givenPath.trimmed()) { if (error) *error = QStringLiteral("目标路径包含首尾空白，已拒绝。"); return false; }
+        if (givenPath != givenPath.trimmed()) { if (error) *error = i18n::text("packio.network.target.leadingTrailingWhitespaceRejected"); return false; }
         if (!validTargetPath(givenPath, error)) return false;
         targetRel = givenPath;
     }
@@ -1517,17 +1518,17 @@ bool materialize(File *file, const QString &localReplacement, const QString &emp
 bool identify(const QString &localFile, File *file, const Context &ctx, QString *error)
 {
     using namespace net;
-    if (!file) { if (error) *error = QStringLiteral("缺少模组文件信息。"); return false; }
-    if (localFile.trimmed().isEmpty()) { if (error) *error = QStringLiteral("找不到可读取的本地模组文件。"); return false; }
+    if (!file) { if (error) *error = i18n::text("packio.network.identify.missingFileInfo"); return false; }
+    if (localFile.trimmed().isEmpty()) { if (error) *error = i18n::text("packio.network.identify.localFileMissing"); return false; }
     const QFileInfo info(localFile);
-    if (!info.exists() || !info.isFile() || info.isSymLink()) { if (error) *error = QStringLiteral("找不到可读取的本地模组文件。"); return false; }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
-    if (info.size() <= 0) { if (error) *error = QStringLiteral("本地模组文件为空，无法识别。"); return false; }
-    if (info.size() > kMaxItemBytes) { if (error) *error = QStringLiteral("本地模组文件超过大小上限（1 GiB），无法识别。"); return false; }
+    if (!info.exists() || !info.isFile() || info.isSymLink()) { if (error) *error = i18n::text("packio.network.identify.localFileMissing"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
+    if (info.size() <= 0) { if (error) *error = i18n::text("packio.network.identify.localFileEmpty"); return false; }
+    if (info.size() > kMaxItemBytes) { if (error) *error = i18n::text("packio.network.identify.localFileTooLarge"); return false; }
     Identity local;
     QString why;
     if (!readIdentity(localFile, &local, &why)) { if (error) *error = why; return false; }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
     if (!sourceAllowsExternalMods(ctx.policy)) {
         // 锁定「仅 BMCLAPI」时不访问 Modrinth/CurseForge API，仅提示手填来源 ID 或随包保存。
         if (error) *error = lockedBmclIdentifyMessage();
@@ -1547,10 +1548,10 @@ bool identify(const QString &localFile, File *file, const Context &ctx, QString 
         if (!apiSend(url, QByteArrayLiteral("GET"), headers, {}, kMaxApiBytes, ctx, &response, &netWhy)) {
             modrinthError = netWhy;
         } else if (response.status == 200) {
-            if (response.body.size() > kMaxApiBytes) modrinthError = QStringLiteral("Modrinth 返回的数据超过大小上限");
+            if (response.body.size() > kMaxApiBytes) modrinthError = i18n::text("packio.network.modrinth.responseTooLarge");
             else if (parseModrinthVersion(response.body, local.hashes.sha1, {}, &modrinth, &modrinthError)) {
                 if (!modrinth.hashes.sha1.isEmpty() && modrinth.hashes.sha1.compare(local.hashes.sha1, Qt::CaseInsensitive) != 0)
-                    modrinthError = QStringLiteral("Modrinth 返回的文件指纹与本地文件不一致");
+                    modrinthError = i18n::text("packio.network.identify.modrinthHashMismatch");
                 else modrinthOk = true;
             }
         } else if (response.status == 404) {
@@ -1559,7 +1560,7 @@ bool identify(const QString &localFile, File *file, const Context &ctx, QString 
             modrinthError = httpStatusMessage(QStringLiteral("Modrinth"), response.status);
         }
     }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
 
     // —— CurseForge：按 Murmur2 指纹查（仅有有效 Key 时才查询） ——
     bool curseOk = false;
@@ -1570,7 +1571,7 @@ bool identify(const QString &localFile, File *file, const Context &ctx, QString 
     if (key.isEmpty()) {
         curseSkipped = true;
     } else if (!validApiKey(key)) {
-        curseError = QStringLiteral("CurseForge API Key 格式无效，未查询 CurseForge");
+        curseError = i18n::text("packio.network.identify.curseforgeApiKeyInvalid");
     } else {
         QJsonObject entry;
         entry.insert(QStringLiteral("fingerprint"), static_cast<double>(local.fingerprint));
@@ -1590,26 +1591,26 @@ bool identify(const QString &localFile, File *file, const Context &ctx, QString 
                      headers, body, kMaxApiBytes, ctx, &response, &netWhy)) {
             curseError = netWhy;
         } else if (response.status == 200) {
-            if (response.body.size() > kMaxApiBytes) curseError = QStringLiteral("CurseForge 返回的数据超过大小上限");
+            if (response.body.size() > kMaxApiBytes) curseError = i18n::text("packio.network.curseforge.responseTooLarge");
             else if (parseCurseFingerprint(response.body, &curse, &curseError)) curseOk = true;
         } else if (response.status == 401 || response.status == 403) {
-            curseError = QStringLiteral("CurseForge API Key 无效或无权访问");
+            curseError = i18n::text("packio.network.identify.curseforgeApiKeyDenied");
         } else if (response.status == 404) {
             // 未找到，保持 curseError 为空。
         } else {
             curseError = httpStatusMessage(QStringLiteral("CurseForge"), response.status);
         }
     }
-    if (ctx.cancelled()) { if (error) *error = QStringLiteral("已取消"); return false; }
+    if (ctx.cancelled()) { if (error) *error = i18n::text("packio.network.cancelled"); return false; }
 
     if (!modrinthOk && !curseOk) {
         QStringList parts;
-        parts << (!modrinthError.isEmpty() ? QStringLiteral("Modrinth 查询失败：%1").arg(modrinthError)
-                                          : QStringLiteral("Modrinth 未找到匹配"));
-        if (curseSkipped) parts << QStringLiteral("未配置 CurseForge API Key，未查询 CurseForge");
-        else parts << (!curseError.isEmpty() ? QStringLiteral("CurseForge 查询失败：%1").arg(curseError)
-                                             : QStringLiteral("CurseForge 未找到匹配"));
-        if (error) *error = QStringLiteral("未识别该模组：%1；请手动填写来源 ID，或勾选随包保存。").arg(parts.join(QStringLiteral("；")));
+        parts << (!modrinthError.isEmpty() ? i18n::text("packio.network.identify.modrinthQueryFailed").arg(modrinthError)
+                                          : i18n::text("packio.network.identify.modrinthNotFound"));
+        if (curseSkipped) parts << i18n::text("packio.network.identify.curseforgeApiKeyMissing");
+        else parts << (!curseError.isEmpty() ? i18n::text("packio.network.identify.curseforgeQueryFailed").arg(curseError)
+                                             : i18n::text("packio.network.identify.curseforgeNotFound"));
+        if (error) *error = i18n::text("packio.network.identify.unrecognized").arg(parts.join(i18n::text("packio.network.list.separator")));
         return false;
     }
 

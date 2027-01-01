@@ -14,7 +14,7 @@ QQC2.Dialog {
     property var controller: (typeof importer !== "undefined" ? importer : null)
     property var instancesController: (typeof instances !== "undefined" ? instances : null)
 
-    title: "导入本地游戏"
+    title: qsTrId("pack.local.title")
     modal: true
     anchors.centerIn: QQC2.Overlay.overlay
     width: Math.min(Kirigami.Units.gridUnit * 35,
@@ -60,12 +60,11 @@ QQC2.Dialog {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.neutralTextColor
-            text: "只复制选定的存档、模组和配置；游戏版本、assets 与 libraries 只读复用原件，从不改动来源。"
-                  + "清单外的实验版可以从官方发布的压缩包导入：包内只有版本描述时，按描述声明的来源准备必要内容。"
+            text: qsTrId("pack.local.intro")
         }
 
         // ---- 来源选择 ----
-        QQC2.Label { text: "导入来源" }
+        QQC2.Label { text: qsTrId("pack.local.source.label") }
         RowLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
@@ -73,7 +72,7 @@ QQC2.Dialog {
                 id: sourceField
                 objectName: "importSourceField"
                 Layout.fillWidth: true
-                placeholderText: "选择 versions 下的版本文件夹、包含 versions 的游戏目录，或实验版 ZIP"
+                placeholderText: qsTrId("pack.local.source.placeholder")
                 text: root.controller ? root.controller.sourcePath : ""
                 enabled: root.controller ? !root.controller.importing : false
                 onTextEdited: {
@@ -87,14 +86,14 @@ QQC2.Dialog {
             }
             QQC2.Button {
                 objectName: "importBrowseButton"
-                text: "选择目录"
+                text: qsTrId("pack.local.source.chooseDir")
                 icon.name: "folder-open"
                 enabled: root.controller ? !root.controller.importing : false
                 onClicked: root.openFolderPicker()
             }
             QQC2.Button {
                 objectName: "importBrowseZipButton"
-                text: "选择压缩包"
+                text: qsTrId("pack.local.source.chooseZip")
                 icon.name: "application-zip"
                 enabled: root.controller ? !root.controller.importing : false
                 onClicked: zipDialog.open()
@@ -106,7 +105,7 @@ QQC2.Dialog {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Button {
                 objectName: "importPreviewButton"
-                text: "预览"
+                text: qsTrId("pack.local.preview")
                 icon.name: "view-refresh"
                 enabled: root.controller ? !root.controller.importing : false
                 onClicked: {
@@ -156,7 +155,7 @@ QQC2.Dialog {
             wrapMode: Text.WordWrap
             visible: root.controller ? (!root.controller.previewReady && root.controller.problemsText.length === 0 && !root.controller.importing) : true
             color: Kirigami.Theme.neutralTextColor
-            text: "点「预览」查看这个来源的可导入内容；确认后点「开始导入」。"
+            text: qsTrId("pack.local.hint.preview")
         }
 
         // ---- 将复制/只读复用的项 ----
@@ -188,7 +187,7 @@ QQC2.Dialog {
                             }
                         }
                         QQC2.Label {
-                            text: (modelData.writable ? "复制" : "只读复用") + " · " + modelData.kindName
+                            text: (modelData.writable ? qsTrId("pack.common.copy") : qsTrId("pack.common.readonlyReuse")) + " · " + modelData.kindName
                             color: modelData.writable ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
                         }
                         QQC2.Label {
@@ -210,14 +209,14 @@ QQC2.Dialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Label { text: "目标实例名称" }
+            QQC2.Label { text: qsTrId("pack.local.targetName.label") }
             QQC2.TextField {
                 id: nameField
                 objectName: "importNameField"
                 Layout.fillWidth: true
                 placeholderText: root.controller && root.controller.previewVersion.length > 0
-                                 ? "留空则使用版本号 " + root.controller.previewVersion
-                                 : "留空则使用版本号"
+                                 ? qsTrId("pack.local.targetName.placeholderWithVersion").arg(root.controller.previewVersion)
+                                 : qsTrId("pack.local.targetName.placeholder")
                 text: root.controller ? root.controller.targetName : ""
                 enabled: root.controller ? (!root.controller.importing && root.controller.previewReady) : false
                 onTextEdited: {
@@ -262,7 +261,7 @@ QQC2.Dialog {
             wrapMode: Text.WordWrap
             visible: root.controller ? root.controller.importing : false
             color: Kirigami.Theme.neutralTextColor
-            text: "导入进行中；关闭前请先点「取消导入」。已复制的临时内容会被清理，原件不受影响。"
+            text: qsTrId("pack.local.importingHint")
         }
     }
 
@@ -272,8 +271,8 @@ QQC2.Dialog {
         QQC2.Button {
             objectName: "importCancelButton"
             text: root.controller && root.controller.importing
-                  ? "取消导入"
-                  : (root.controller && root.controller.imported ? "完成" : "关闭")
+                  ? qsTrId("pack.local.cancelImport")
+                  : (root.controller && root.controller.imported ? qsTrId("pack.local.done") : qsTrId("pack.common.close"))
             onClicked: {
                 if (root.controller && root.controller.importing)
                     root.controller.cancelImport()
@@ -283,7 +282,7 @@ QQC2.Dialog {
         }
         QQC2.Button {
             objectName: "importStartButton"
-            text: "开始导入"
+            text: qsTrId("pack.local.startImport")
             highlighted: true
             visible: root.controller ? (!root.controller.imported && !root.controller.importing) : false
             enabled: root.controller ? root.controller.canImport : false
@@ -310,7 +309,7 @@ QQC2.Dialog {
             var start = sourceField.text.trim()
             if (start.length === 0 && root.controller)
                 start = root.controller.sourcePath ? root.controller.sourcePath : ""
-            item.title = "选择版本文件夹或游戏目录"
+            item.title = Qt.binding(function() { return qsTrId("pack.local.folderPicker.title") })
             item.initialPath = start ? start : ""
             item.directoryChosen.connect(function(path) {
                 if (!root.controller)
@@ -328,8 +327,11 @@ QQC2.Dialog {
     }
     FileDialog {
         id: zipDialog
-        title: "选择实验版压缩包"
-        nameFilters: ["Minecraft 实验版包 (*.zip)", "所有文件 (*)"]
+        title: qsTrId("pack.local.zipDialog.title")
+        fileMode: FileDialog.OpenFile
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("pack.local.zipDialog.filter.experimental"), qsTrId("pack.common.fileFilter.all")]
         onAccepted: {
             if (!root.controller)
                 return

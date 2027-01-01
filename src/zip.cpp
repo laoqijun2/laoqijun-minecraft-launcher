@@ -1,5 +1,7 @@
 #include "zip.h"
 
+#include "i18n.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -56,12 +58,12 @@ bool readDirectory(const QByteArray &data, const ZipLimits &limits,
         if (read32(data, offset) == endOfCentral) { end = offset; break; }
     }
     if (end < 0) {
-        *error = QStringLiteral("不是有效的 zip 压缩包");
+        *error = i18n::text("imports.zip.invalid_archive");
         return false;
     }
     const qint64 count = read16(data, end + 10);
     if (count > limits.maxEntries) {
-        *error = QStringLiteral("压缩包条目过多");
+        *error = i18n::text("imports.zip.too_many_entries");
         return false;
     }
     qint64 cursor = read32(data, end + 16);
@@ -69,7 +71,7 @@ bool readDirectory(const QByteArray &data, const ZipLimits &limits,
     qint64 extractedBytes = 0;
     for (qint64 index = 0; index < count; ++index) {
         if (cursor < 0 || cursor + 46 > data.size() || read32(data, cursor) != centralHeader) {
-            *error = QStringLiteral("压缩包目录损坏");
+            *error = i18n::text("imports.zip.corrupt_directory");
             return false;
         }
         const quint16 method = read16(data, cursor + 10);
@@ -81,7 +83,7 @@ bool readDirectory(const QByteArray &data, const ZipLimits &limits,
         // 目录项里的偏移是 32 位无符号数：按 quint64/qint64 比较，超出 2^31 时不会变成负偏移。
         const qint64 localOffset = read32(data, cursor + 42);
         if (cursor + 46 + nameLength > data.size()) {
-            *error = QStringLiteral("压缩包目录损坏");
+            *error = i18n::text("imports.zip.corrupt_directory");
             return false;
         }
         const auto name = QString::fromUtf8(data.mid(int(cursor + 46), int(nameLength)));
@@ -90,33 +92,33 @@ bool readDirectory(const QByteArray &data, const ZipLimits &limits,
         // 反斜杠在 Windows 上是路径分隔符：拒绝它，避免 \..\ 之类绕开检查。
         if (name.isEmpty() || name.contains("..") || name.contains('\\') || name.contains(':')
             || name.startsWith('/') || QDir::cleanPath(name) != name) {
-            *error = QStringLiteral("压缩包包含不安全的路径 %1").arg(name);
+            *error = i18n::text("imports.zip.unsafe_path").arg(name);
             return false;
         }
         // ZIP64 的 0xFFFFFFFF 占位值不在支持范围内：安装包与产物都远小于 4 GiB。
         if (compressedSize == 0xffffffffLL || size == 0xffffffffLL
             || localOffset == 0xffffffffLL) {
-            *error = QStringLiteral("不支持 ZIP64 压缩包");
+            *error = i18n::text("imports.zip.zip64_unsupported");
             return false;
         }
         if (size < 0 || size > limits.maxEntryBytes || compressedSize < 0
             || compressedSize > limits.maxEntryBytes) {
-            *error = QStringLiteral("压缩包条目异常 %1").arg(name);
+            *error = i18n::text("imports.zip.invalid_entry").arg(name);
             return false;
         }
         extractedBytes += size;
         if (extractedBytes > limits.maxTotalBytes) {
-            *error = QStringLiteral("压缩包累计解压大小超出上限");
+            *error = i18n::text("imports.zip.total_size_exceeded");
             return false;
         }
         if (localOffset + 30 > data.size() || read32(data, localOffset) != localHeader) {
-            *error = QStringLiteral("压缩包条目损坏 %1").arg(name);
+            *error = i18n::text("imports.zip.corrupt_entry").arg(name);
             return false;
         }
         const qint64 start = localOffset + 30 + read16(data, localOffset + 26)
             + read16(data, localOffset + 28);
         if (start < 0 || start + compressedSize > data.size()) {
-            *error = QStringLiteral("压缩包条目越界 %1").arg(name);
+            *error = i18n::text("imports.zip.entry_out_of_bounds").arg(name);
             return false;
         }
         entries->append(ArchiveEntry{name, method, compressedSize, size, start});
@@ -129,11 +131,11 @@ bool openArchive(const QString &archivePath, const ZipLimits &limits, QByteArray
 {
     QFile archive(archivePath);
     if (!archive.open(QIODevice::ReadOnly)) {
-        *error = QStringLiteral("无法打开 %1").arg(archivePath);
+        *error = i18n::text("imports.zip.open_failed").arg(archivePath);
         return false;
     }
     if (archive.size() > limits.maxArchiveBytes) {
-        *error = QStringLiteral("压缩包过大 %1").arg(archivePath);
+        *error = i18n::text("imports.zip.too_large").arg(archivePath);
         return false;
     }
     *data = archive.readAll();
@@ -146,8 +148,8 @@ bool readArchive(const QString &archivePath, const ZipLimits &limits, QByteArray
     if (!openArchive(archivePath, limits, data, error)) return false;
     QString detail;
     if (!readDirectory(*data, limits, entries, &detail)) {
-        *error = detail.isEmpty() ? QStringLiteral("无法读取压缩包 %1").arg(archivePath)
-                                  : QStringLiteral("%1 %2").arg(detail, archivePath);
+        *error = detail.isEmpty() ? i18n::text("imports.zip.read_failed").arg(archivePath)
+                                  : i18n::text("imports.zip.error_with_path").arg(detail, archivePath);
         return false;
     }
     return true;
@@ -162,15 +164,15 @@ bool decodeEntry(const QByteArray &data, const ArchiveEntry &entry, QByteArray *
         *content = raw;
     } else if (entry.method == 8) {
         if (!inflateRaw(raw, entry.size, *content)) {
-            *error = QStringLiteral("无法解压 %1").arg(entry.name);
+            *error = i18n::text("imports.zip.inflate_failed").arg(entry.name);
             return false;
         }
     } else {
-        *error = QStringLiteral("不支持的压缩方式 %1").arg(entry.name);
+        *error = i18n::text("imports.zip.unsupported_method").arg(entry.name);
         return false;
     }
     if (content->size() != entry.size) {
-        *error = QStringLiteral("解压结果大小不符 %1").arg(entry.name);
+        *error = i18n::text("imports.zip.size_mismatch").arg(entry.name);
         return false;
     }
     return true;
@@ -182,19 +184,19 @@ bool extractZip(const QString &archivePath, const QString &destination, QString 
 {
     const auto stopped = [&cancelled] { return cancelled && cancelled(); };
     if (stopped()) {
-        if (error) *error = QStringLiteral("已取消");
+        if (error) *error = i18n::text("imports.zip.canceled");
         return false;
     }
     QByteArray data;
     QList<ArchiveEntry> entries;
     if (!readArchive(archivePath, limits, &data, &entries, error)) return false;
     if (!QDir().mkpath(destination)) {
-        *error = QStringLiteral("无法创建目录 %1").arg(destination);
+        *error = i18n::text("imports.zip.create_dir_failed").arg(destination);
         return false;
     }
     for (const auto &entry : entries) {
         if (stopped()) {
-            if (error) *error = QStringLiteral("已取消");
+            if (error) *error = i18n::text("imports.zip.canceled");
             return false;
         }
         // 原生库等归档里的 META-INF 不进入解压目录，与旧行为保持一致。
@@ -205,12 +207,12 @@ bool extractZip(const QString &archivePath, const QString &destination, QString 
         if (!decodeEntry(data, entry, &content, error)) return false;
         const auto path = QDir(destination).filePath(entry.name);
         if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
-            *error = QStringLiteral("无法创建目录 %1").arg(QFileInfo(path).absolutePath());
+            *error = i18n::text("imports.zip.create_dir_failed").arg(QFileInfo(path).absolutePath());
             return false;
         }
         QFile output(path);
         if (!output.open(QIODevice::WriteOnly) || output.write(content) != content.size()) {
-            *error = QStringLiteral("无法写入 %1").arg(path);
+            *error = i18n::text("imports.zip.write_failed").arg(path);
             return false;
         }
     }

@@ -181,10 +181,33 @@ ensure_zlib() {
 
 # list_pro PRO VAR: print whitespace-separated SOURCES/HEADERS/RESOURCES entries
 # from a qmake .pro file, joining backslash continuations.
+# 手工扫描器只读字面赋值，不展开 include()；.pro 通过 include() 引入的 src/i18n.pri
+# 在此补读（展开 $$PWD），以免 i18n 源码/头与内置 zh_CN.lang 资源被静默漏掉。
+# 其他 .pri（packs/components）仍不展开：目标 Qt 包未带 libarchive，不能顺手引入。
 list_pro() {
-    awk -v var="$2" '
+    awk -v var="$2" -v pro_dir="$(dirname "$1")" '
         function strip_cont(s) { sub(/[ \t]*\\[ \t]*$/, "", s); return s }
-        BEGIN { collecting = 0 }
+        function emit(text,   n, i, parts) {
+            n = split(text, parts, /[ \t]+/)
+            for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
+        }
+        function emit_i18n_pri(inc,   pri, line, pri_dir) {
+            if (inc ~ /^\$\$PWD\//) inc = substr(inc, 7)
+            pri = pro_dir "/" inc
+            pri_dir = inc
+            sub(/\/[^\/]*$/, "", pri_dir)
+            if (pri_dir == "") pri_dir = "."
+            while ((getline line < pri) > 0) {
+                sub(/^[ \t]+/, "", line)
+                if (line ~ ("^" var "[ \t]*[+*]?=")) {
+                    sub(("^" var "[ \t]*[+*]?=[ \t]*"), "", line)
+                    gsub(/\$\$PWD/, pri_dir, line)
+                    emit(line)
+                }
+            }
+            close(pri)
+        }
+        BEGIN { collecting = 0; i18n_inc = "" }
         {
             line = $0
             if (collecting) {
@@ -194,6 +217,14 @@ list_pro() {
                 if (!cont) { collecting = 0; print "" }
                 next
             }
+            if (line ~ /^[ \t]*#/) next
+            if (line ~ /^[ \t]*include\(/ && line ~ /i18n\.pri/) {
+                inc = line
+                sub(/^[ \t]*include\([ \t]*/, "", inc)
+                sub(/[ \t]*\).*$/, "", inc)
+                i18n_inc = inc
+                next
+            }
             if (line ~ ("^" var "[ \t]*[+*]?=")) {
                 sub(("^" var "[ \t]*[+*]?=[ \t]*"), "", line)
                 cont = (line ~ /\\[ \t]*$/)
@@ -201,7 +232,8 @@ list_pro() {
                 printf "%s ", line
                 if (!cont) print ""; else collecting = 1
             }
-        }' "$1" | tr ' \t' '\n\n' | sed '/^$/d'
+        }
+        END { if (i18n_inc != "") emit_i18n_pri(i18n_inc) }' "$1" | tr ' \t' '\n\n' | sed '/^$/d'
 }
 
 # Resolve a path relative to the .pro file's directory.

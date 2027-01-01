@@ -1,5 +1,7 @@
 #include "versiontypes.h"
 
+#include "i18n.h"
+
 #include <QDate>
 #include <QDateTime>
 #include <QRegularExpression>
@@ -45,13 +47,13 @@ VersionClassification VersionClassifier::classify(const QString &id, const QStri
         result.partitionKey = partitionKey(result.partition);
         result.partitionLabel = partitionLabel(result.partition);
         result.tagKey = QStringLiteral("aprilfools");
-        result.tagLabel = QStringLiteral("愚人节版本");
+        result.tagLabel = versionTagLabel(result.tagKey);
         return result;
     }
     if (type == QStringLiteral("release")) {
         result.partition = VersionPartition::Release;
         result.tagKey = QStringLiteral("release");
-        result.tagLabel = QStringLiteral("正式版");
+        result.tagLabel = versionTagLabel(result.tagKey);
     } else if (type == QStringLiteral("snapshot")) {
         result.partition = VersionPartition::Snapshot;
         // 预发布与候选按版本标识区分：1.20-pre1 / 1.20-pre-1 / 1.20-rc1 / 1.20-rc-1。
@@ -59,26 +61,26 @@ VersionClassification VersionClassifier::classify(const QString &id, const QStri
         static const QRegularExpression candidate(QStringLiteral("-rc-?\\d+"));
         if (preRelease.match(id).hasMatch()) {
             result.tagKey = QStringLiteral("prerelease");
-            result.tagLabel = QStringLiteral("预发布");
+            result.tagLabel = versionTagLabel(result.tagKey);
         } else if (candidate.match(id).hasMatch()) {
             result.tagKey = QStringLiteral("rc");
-            result.tagLabel = QStringLiteral("候选");
+            result.tagLabel = versionTagLabel(result.tagKey);
         } else {
             result.tagKey = QStringLiteral("snapshot");
-            result.tagLabel = QStringLiteral("快照");
+            result.tagLabel = versionTagLabel(result.tagKey);
         }
     } else if (type == QStringLiteral("old_alpha")) {
         result.partition = VersionPartition::OldVersion;
         result.tagKey = QStringLiteral("alpha");
-        result.tagLabel = QStringLiteral("Alpha");
+        result.tagLabel = versionTagLabel(result.tagKey);
     } else if (type == QStringLiteral("old_beta")) {
         result.partition = VersionPartition::OldVersion;
         result.tagKey = QStringLiteral("beta");
-        result.tagLabel = QStringLiteral("Beta");
+        result.tagLabel = versionTagLabel(result.tagKey);
     } else {
         result.partition = VersionPartition::Other;
         result.tagKey = QStringLiteral("other");
-        result.tagLabel = QStringLiteral("其他");
+        result.tagLabel = versionTagLabel(result.tagKey);
     }
     result.partitionKey = partitionKey(result.partition);
     result.partitionLabel = partitionLabel(result.partition);
@@ -106,13 +108,13 @@ QString VersionClassifier::partitionKey(VersionPartition partition)
 QString VersionClassifier::partitionLabel(VersionPartition partition)
 {
     switch (partition) {
-    case VersionPartition::Release: return QStringLiteral("正式版");
-    case VersionPartition::Snapshot: return QStringLiteral("快照版");
-    case VersionPartition::OldVersion: return QStringLiteral("远古版本");
-    case VersionPartition::AprilFools: return QStringLiteral("愚人节版本");
+    case VersionPartition::Release: return i18n::text("install.version.partition.release");
+    case VersionPartition::Snapshot: return i18n::text("install.version.partition.snapshot");
+    case VersionPartition::OldVersion: return i18n::text("install.version.partition.old");
+    case VersionPartition::AprilFools: return i18n::text("install.version.partition.aprilfools");
     case VersionPartition::Other: break;
     }
-    return QStringLiteral("其他");
+    return i18n::text("install.version.partition.other");
 }
 
 bool VersionClassifier::parsePartition(const QString &key, VersionPartition *partition)
@@ -139,6 +141,26 @@ QString versionPartitionKey(VersionPartition partition)
 QString versionPartitionLabel(VersionPartition partition)
 {
     return VersionClassifier::partitionLabel(partition);
+}
+
+QString versionTagLabel(const QString &tagKey)
+{
+    if (tagKey == QStringLiteral("release"))
+        return i18n::text("install.version.tag.release");
+    if (tagKey == QStringLiteral("snapshot"))
+        return i18n::text("install.version.tag.snapshot");
+    if (tagKey == QStringLiteral("prerelease"))
+        return i18n::text("install.version.tag.prerelease");
+    if (tagKey == QStringLiteral("rc"))
+        return i18n::text("install.version.tag.candidate");
+    if (tagKey == QStringLiteral("aprilfools"))
+        return i18n::text("install.version.tag.aprilfools");
+    if (tagKey == QStringLiteral("other"))
+        return i18n::text("install.version.tag.other");
+    // Alpha/Beta 是版本类型名称，两种界面语言下保持原样。
+    if (tagKey == QStringLiteral("alpha")) return QStringLiteral("Alpha");
+    if (tagKey == QStringLiteral("beta")) return QStringLiteral("Beta");
+    return tagKey;
 }
 
 QString versionReleaseDate(const QString &releaseTime)

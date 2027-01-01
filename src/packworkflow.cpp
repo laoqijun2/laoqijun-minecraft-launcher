@@ -1,5 +1,6 @@
 #include "packworkflow.h"
 #include "packarchive.h"
+#include "i18n.h"
 #include "componentjars.h"
 #include "componentstate.h"
 #include "lwjglcomponents.h"
@@ -23,9 +24,10 @@
 namespace packs {
 namespace {
 
-bool report(const Context &ctx, const QString &message, qint64 done = 0, qint64 total = 0)
+bool report(const Context &ctx, const LocalizedText &message, qint64 done = 0, qint64 total = 0)
 {
-    if (ctx.progress) ctx.progress(message, done, total);
+    if (ctx.localizedProgress) ctx.localizedProgress(message, done, total);
+    else if (ctx.progress) ctx.progress(message.render(), done, total);
     return !ctx.cancelled();
 }
 
@@ -117,17 +119,20 @@ struct ComponentSpec {
     bool replacementEnabled = true;
 };
 
-bool readComponentSpec(Manifest *manifest, ComponentSpec *spec, QString *error)
+bool readComponentSpec(Manifest *manifest, ComponentSpec *spec, LocalizedText *error)
 {
     *spec = ComponentSpec{};
     QString normalized;
-    if (!normalizeComponentPlan(manifest->componentPlan, manifest->minecraft, &normalized, error))
+    QString externalError;
+    if (!normalizeComponentPlan(manifest->componentPlan, manifest->minecraft, &normalized, &externalError)) {
+        *error = LocalizedText::raw(externalError);
         return false;
+    }
     manifest->componentPlan = normalized;
     if (normalized.size() == 0) return true;
     const auto document = QJsonDocument::fromJson(normalized.toUtf8());
     if (!document.isObject()) {
-        *error = QStringLiteral("整合包的组件声明不是有效的 JSON 对象。");
+        *error = LocalizedText::keyed("packmeta.component.spec_not_json");
         return false;
     }
     const auto object = document.object();
@@ -156,36 +161,36 @@ bool readComponentSpec(Manifest *manifest, ComponentSpec *spec, QString *error)
 
 // 在写入任何实例文件前核对加载器、OptiFine 组合与组件声明：不支持的组合要明确拒绝，
 // 不能把不匹配的版本或没有发布方依据的组合当作可用版本导入。
-bool validateComponentChoices(const Manifest &manifest, const ComponentSpec &spec, QString *error)
+bool validateComponentChoices(const Manifest &manifest, const ComponentSpec &spec, LocalizedText *error)
 {
     const auto family = manifest.loader.size() == 0 ? QStringLiteral("none") : manifest.loader;
     LoaderKind kind;
     if (!parseLoaderKind(family, &kind)
         || (kind != LoaderKind::None && manifest.loaderVersion.size() == 0)) {
-        *error = QStringLiteral("整合包未指定支持的加载器和具体构建版本：%1").arg(family);
+        *error = LocalizedText::keyed("packmeta.component.unsupported_loader", {family});
         return false;
     }
     static const QRegularExpression buildId(QStringLiteral("^[A-Za-z0-9_+.~-]{1,160}$"));
     if (kind != LoaderKind::None && (!buildId.match(manifest.loaderVersion).hasMatch()
                                       || manifest.loaderVersion.contains(".."))) {
-        *error = QStringLiteral("整合包中的加载器版本无效。");
+        *error = LocalizedText::keyed("packmeta.component.invalid_loader_version");
         return false;
     }
     if (spec.optiFine.size() > 0) {
         const auto build = optiFineBuild(manifest.minecraft, spec.optiFine);
         if (!build.isValid()) {
-            *error = QStringLiteral("整合包指定的 OptiFine 版本无效：%1").arg(spec.optiFine);
+            *error = LocalizedText::keyed("packmeta.component.invalid_optifine_version", {spec.optiFine});
             return false;
         }
         const QString loaderValue = kind == LoaderKind::None ? QString() : loaderKindKey(kind);
         const auto compat = evaluateOptiFineCombination(manifest.minecraft, loaderValue,
                                                         manifest.loaderVersion, build, nullptr);
         if (!compat.installable()) {
-            QString message = QStringLiteral("不支持的 OptiFine 组合：%1。%2")
-                                  .arg(compat.summary, compat.reason);
-            if (compat.alternatives.size() > 0)
-                message += QStringLiteral(" 可改用：%1。").arg(compat.alternatives.join(QStringLiteral("；")));
-            *error = message;
+            *error = compat.alternatives.size() > 0
+                ? LocalizedText::keyed("packmeta.optifine.unsupported_with_alternatives",
+                                       {compat.summary, compat.reason,
+                                        LocalizedText::joined(compat.alternatives, "packmeta.common.alternative_separator").spec()})
+                : LocalizedText::keyed("packmeta.optifine.unsupported", {compat.summary, compat.reason});
             return false;
         }
     }
@@ -194,22 +199,22 @@ bool validateComponentChoices(const Manifest &manifest, const ComponentSpec &spe
 
 // A previously installed profile is reusable only for the exact game and loader build.
 bool prepareGame(const Manifest &manifest, const Setup &setup, const Context &ctx,
-                 Prepared *out, QString *error)
+                 Prepared *out, LocalizedText *error)
 {
     const auto &base = setup.install;
     const auto family = manifest.loader.isEmpty() ? QStringLiteral("none") : manifest.loader;
     LoaderKind kind;
     if (!parseLoaderKind(family, &kind) || (kind != LoaderKind::None && manifest.loaderVersion.isEmpty())) {
-        *error = QStringLiteral("整合包未指定支持的加载器和具体构建版本：%1").arg(family);
+        *error = LocalizedText::keyed("packmeta.component.unsupported_loader", {family});
         return false;
     }
     static const QRegularExpression buildId(QStringLiteral("^[A-Za-z0-9_+.~-]{1,160}$"));
     if (kind != LoaderKind::None && (!buildId.match(manifest.loaderVersion).hasMatch()
                                       || manifest.loaderVersion.contains(".."))) {
-        *error = QStringLiteral("整合包中的加载器版本无效。");
+        *error = LocalizedText::keyed("packmeta.component.invalid_loader_version");
         return false;
     }
-    report(ctx, QStringLiteral("核对已安装的游戏版本和加载器…"));
+    report(ctx, LocalizedText::keyed("packmeta.progress.check_installed"));
     const QDir versions(base.gameRoot + "/versions");
     const auto profiles = versions.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
     for (const auto &profile : profiles) {
@@ -226,15 +231,15 @@ bool prepareGame(const Manifest &manifest, const Setup &setup, const Context &ct
             return true;
         }
     }
-    if (!report(ctx, QStringLiteral("读取游戏版本清单…"))) return false;
+    if (!report(ctx, LocalizedText::keyed("packmeta.progress.read_version_list"))) return false;
     const auto catalog = loadCatalog(setup.catalog.fetch, setup.catalog.cache, base.source).result();
-    if (!catalog.ok()) { *error = catalog.error; return false; }
+    if (!catalog.ok()) { *error = LocalizedText::raw(catalog.error); return false; }
     InstallRequest request;
     for (const auto &version : catalog.versions) {
         if (version.id == manifest.minecraft) { request.version = version; break; }
     }
     if (request.version.id.isEmpty()) {
-        *error = QStringLiteral("版本清单中没有 Minecraft %1，无法按原版本安装。").arg(manifest.minecraft);
+        *error = LocalizedText::keyed("packmeta.game.version_missing", {manifest.minecraft});
         return false;
     }
     request.cache = setup.catalog.cache;
@@ -251,10 +256,10 @@ bool prepareGame(const Manifest &manifest, const Setup &setup, const Context &ct
     request.allowJavaDownload = setup.allowJavaDownload;
     request.loader = {kind, manifest.loaderVersion};
     request.installerRunner = request.forgeInstaller = base.forgeInstaller;
-    if (!report(ctx, QStringLiteral("安装 Minecraft %1 和所需组件…").arg(manifest.minecraft))) return false;
+    if (!report(ctx, LocalizedText::keyed("packmeta.progress.install_base", {manifest.minecraft}))) return false;
     const auto result = installVersion(request).result();
     if (!result.ok || (kind != LoaderKind::None && !result.loaderInstalled)) {
-        *error = result.error.isEmpty() ? QStringLiteral("未能安装清单中指定的加载器。") : result.error;
+        *error = result.error.isEmpty() ? LocalizedText::keyed("packmeta.game.loader_install_failed") : LocalizedText::raw(result.error);
         return false;
     }
     out->versionDirectory = result.versionDirectory;
@@ -262,7 +267,7 @@ bool prepareGame(const Manifest &manifest, const Setup &setup, const Context &ct
     return true;
 }
 
-bool saveMetadata(const Preview &preview, const QString &directory, QString *error)
+bool saveMetadata(const Preview &preview, const QString &directory, LocalizedText *error)
 {
     // Only keep verifiable origin IDs. Do not persist download URLs, local paths or credentials.
     const auto &m = preview.manifest;
@@ -278,7 +283,7 @@ bool saveMetadata(const Preview &preview, const QString &directory, QString *err
     QFile file(directory + "/.launcher/pack.json");
     if (!QDir().mkpath(directory + "/.launcher") || !file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
         || file.write(data) != data.size() || !file.flush()) {
-        *error = QStringLiteral("无法保存整合包的版本和模组来源。");
+        *error = LocalizedText::keyed("packmeta.metadata.save_failed");
         return false;
     }
     return true;
@@ -287,23 +292,26 @@ bool saveMetadata(const Preview &preview, const QString &directory, QString *err
 
 // 玩家手选的组件 JAR：先核对 SHA256（与清单声明一致）再导入内容寻址缓存；失败原因
 // 写回条目，供界面展示后重新选择。绝不执行或解包到游戏目录。
-QString verifyManualComponent(const QString &selectedPath, const QString &expectedHash,
-                              const QString &label, const QString &instanceDir)
+LocalizedText verifyManualComponent(const QString &selectedPath, const QString &expectedHash,
+                                    const LocalizedText &label, const QString &instanceDir)
 {
     const QFileInfo info(selectedPath);
     if (selectedPath.trimmed().size() == 0 || !info.exists() || !info.isFile() || info.isSymLink())
-        return QStringLiteral("找不到可读取的本地%1文件，请重新选择。").arg(label);
+        return LocalizedText::keyed("packmeta.component.manual_file_not_found", {label.spec()});
     const auto actual = checksum(info.absoluteFilePath());
     if (actual.size() == 0)
-        return QStringLiteral("无法读取所选%1文件，请重新选择。").arg(label);
+        return LocalizedText::keyed("packmeta.component.manual_file_unreadable", {label.spec()});
     if (actual != expectedHash)
-        return QStringLiteral("SHA-256 校验失败：所选文件与整合包记录的%1不一致，请重新选择。").arg(label);
+        return LocalizedText::keyed("packmeta.component.manual_checksum_mismatch", {label.spec()});
     QString imported;
     QString importError;
     if (!components::importArtifact(instanceDir, info.absoluteFilePath(), &imported, &importError)
         || imported != expectedHash) {
-        return QStringLiteral("所选文件无法作为%1 JAR 使用：%2")
-            .arg(label, importError.size() > 0 ? importError : QStringLiteral("内容无法核对"));
+        const LocalizedText why = importError.size() > 0
+            ? LocalizedText::raw(importError)
+            : LocalizedText::keyed("packmeta.common.unverifiable_content");
+        return LocalizedText::keyed("packmeta.component.manual_jar_unusable",
+                                    {label.spec(), why.spec()});
     }
     return {};
 }
@@ -314,7 +322,7 @@ QString verifyManualComponent(const QString &selectedPath, const QString &expect
 // 禁用项保留状态与哈希，不要求本地文件、不参与运行。
 bool prepareComponents(Preview *preview, const ComponentSpec &spec, const QString &instanceDir,
                        components::Plan *plan, int *missing, QString *optiFinePackage,
-                       QString *error)
+                       LocalizedText *error)
 {
     const QFileInfo packRoot(preview->root);
     auto findEntry = [preview](const char *kind, const QString &hash, const QString &optiFineBuildId) {
@@ -329,9 +337,17 @@ bool prepareComponents(Preview *preview, const ComponentSpec &spec, const QStrin
         }
         return -1;
     };
-    auto failEntry = [preview, missing](int index, const QString &message) {
-        if (index >= 0) preview->entries[index].error = message;
+    auto failEntry = [preview, missing](int index, const LocalizedText &message) {
+        if (index >= 0) {
+            preview->entries[index].errorText = message;
+            preview->entries[index].error = message.render();
+        }
         ++*missing;
+    };
+    auto clearEntryError = [preview](int index) {
+        if (index < 0) return;
+        preview->entries[index].error.clear();
+        preview->entries[index].errorText = LocalizedText();
     };
 
     // 补丁按声明顺序处理：顺序即覆盖顺序。
@@ -342,33 +358,35 @@ bool prepareComponents(Preview *preview, const ComponentSpec &spec, const QStrin
             auto &entry = preview->entries[index];
             const QFileInfo source(preview->root + "/" + entry.file.source);
             const bool inside = source.absoluteFilePath().startsWith(packRoot.absoluteFilePath() + "/");
-            QString problem;
+            LocalizedText problem;
             const QString actual = (source.exists() && source.isFile() && !source.isSymLink() && inside)
                 ? checksum(source.absoluteFilePath()) : QString();
             if (actual.size() == 0)
-                problem = QStringLiteral("随包补丁的暂存文件不可用，请重新检查整合包来源。");
+                problem = LocalizedText::keyed("packmeta.component.bundled_patch_unavailable");
             else if (actual != patch.hash)
-                problem = QStringLiteral("随包补丁校验失败：SHA-256 与组件声明不一致，请重新检查整合包来源。");
+                problem = LocalizedText::keyed("packmeta.component.bundled_patch_checksum_failed");
             else {
                 QString imported;
                 QString importError;
                 if (!components::importArtifact(instanceDir, source.absoluteFilePath(), &imported, &importError)
                     || imported != patch.hash) {
-                    problem = QStringLiteral("随包补丁无法作为核心补丁使用：%1")
-                                  .arg(importError.size() > 0 ? importError : QStringLiteral("内容无法核对"));
+                    const LocalizedText why = importError.size() > 0
+                        ? LocalizedText::raw(importError)
+                        : LocalizedText::keyed("packmeta.common.unverifiable_content");
+                    problem = LocalizedText::keyed("packmeta.component.bundled_patch_unusable", {why.spec()});
                 }
             }
-            if (problem.size() > 0) {
+            if (!problem.isEmpty()) {
                 if (!entry.selected) {
                     // 玩家在预览里取消勾选（禁用）的随包补丁不要求缓存完整，只保留禁用状态。
-                    entry.error.clear();
+                    clearEntryError(index);
                     plan->patches.append(components::Patch{patch.hash, patch.name, false});
                     continue;
                 }
                 failEntry(index, problem);
                 continue;
             }
-            entry.error.clear();
+            clearEntryError(index);
             plan->patches.append(components::Patch{patch.hash, patch.name, entry.selected});
             continue;
         }
@@ -378,19 +396,19 @@ bool prepareComponents(Preview *preview, const ComponentSpec &spec, const QStrin
             continue;
         }
         if (index < 0) {
-            *error = QStringLiteral("整合包缺少补丁 %1 的补齐项。").arg(patch.name);
+            *error = LocalizedText::keyed("packmeta.component.missing_patch_entry", {patch.name});
             return false;
         }
         auto &entry = preview->entries[index];
         const auto selected = entry.replacement.trimmed();
-        const auto problem = selected.size() == 0
-            ? QStringLiteral("整合包未随包提供此补丁，请手动选择与清单 SHA-256 匹配的本地文件。")
-            : verifyManualComponent(selected, patch.hash, QStringLiteral("补丁"), instanceDir);
-        if (problem.size() > 0) {
+        const LocalizedText problem = selected.size() == 0
+            ? LocalizedText::keyed("packmeta.component.patch_not_bundled")
+            : verifyManualComponent(selected, patch.hash, LocalizedText::keyed("packmeta.component.patch"), instanceDir);
+        if (!problem.isEmpty()) {
             failEntry(index, problem);
             continue;
         }
-        entry.error.clear();
+        clearEntryError(index);
         entry.replacement = selected;
         plan->patches.append(components::Patch{patch.hash, patch.name, true});
     }
@@ -403,18 +421,18 @@ bool prepareComponents(Preview *preview, const ComponentSpec &spec, const QStrin
             plan->replacementName = spec.replacementName;
             plan->replacementEnabled = false;
         } else if (index < 0) {
-            *error = QStringLiteral("整合包缺少客户端替换 JAR 的补齐项。");
+            *error = LocalizedText::keyed("packmeta.component.missing_replacement_entry");
             return false;
         } else {
             auto &entry = preview->entries[index];
             const auto selected = entry.replacement.trimmed();
-            const auto problem = selected.size() == 0
-                ? QStringLiteral("整合包未随包提供客户端替换 JAR，请手动选择与清单 SHA-256 匹配的本地文件。")
-                : verifyManualComponent(selected, spec.replacementHash, QStringLiteral("客户端替换"), instanceDir);
-            if (problem.size() > 0) {
+            const LocalizedText problem = selected.size() == 0
+                ? LocalizedText::keyed("packmeta.component.replacement_not_bundled")
+                : verifyManualComponent(selected, spec.replacementHash, LocalizedText::keyed("packmeta.component.replacement"), instanceDir);
+            if (!problem.isEmpty()) {
                 failEntry(index, problem);
             } else {
-                entry.error.clear();
+                clearEntryError(index);
                 entry.replacement = selected;
                 plan->replacement = spec.replacementHash;
                 plan->replacementName = spec.replacementName;
@@ -427,32 +445,32 @@ bool prepareComponents(Preview *preview, const ComponentSpec &spec, const QStrin
     if (spec.optiFine.size() > 0) {
         const int index = findEntry("optifine", {}, spec.optiFine);
         if (index < 0) {
-            *error = QStringLiteral("整合包缺少 OptiFine 安装包的补齐项。");
+            *error = LocalizedText::keyed("packmeta.component.missing_optifine_entry");
             return false;
         }
         auto &entry = preview->entries[index];
         const auto selected = entry.replacement.trimmed();
         const auto build = optiFineBuild(preview->manifest.minecraft, spec.optiFine);
-        QString problem;
+        LocalizedText problem;
         if (selected.size() == 0) {
-            problem = QStringLiteral("整合包未随包提供 OptiFine 安装包；请手动选择与 Minecraft %1 匹配的官方 %2 安装包。")
-                          .arg(preview->manifest.minecraft, build.displayName);
+            problem = LocalizedText::keyed("packmeta.component.optifine_package_not_bundled",
+                                           {preview->manifest.minecraft, build.displayName});
         } else {
             const QFileInfo info(selected);
             OptiFinePackage package;
             QString why;
             if (!info.exists() || !info.isFile() || info.isSymLink())
-                problem = QStringLiteral("找不到可读取的 OptiFine 安装包，请重新选择。");
+                problem = LocalizedText::keyed("packmeta.component.optifine_package_not_found");
             else if (!inspectOptiFinePackage(info.absoluteFilePath(), &package, &why))
-                problem = QStringLiteral("所选文件不是可用的 OptiFine 安装包：%1").arg(why);
+                problem = LocalizedText::keyed("packmeta.component.optifine_package_unusable", {why});
             else if (!optiFinePackageMatches(package, build, &why))
-                problem = QStringLiteral("所选文件与整合包指定的 OptiFine 不匹配：%1").arg(why);
+                problem = LocalizedText::keyed("packmeta.component.optifine_package_mismatch", {why});
             else {
                 *optiFinePackage = info.absoluteFilePath();
-                entry.error.clear();
+                clearEntryError(index);
             }
         }
-        if (problem.size() > 0) failEntry(index, problem);
+        if (!problem.isEmpty()) failEntry(index, problem);
     }
     return true;
 }
@@ -463,12 +481,12 @@ bool prepareComponents(Preview *preview, const ComponentSpec &spec, const QStrin
 // 不覆盖同名无关文件；请求的 LWJGL 必须能在本机按同代兼容规则满足。
 bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const Context &ctx,
                            Prepared *out, components::Plan *plan, const QString &instanceDir,
-                           const QString &optiFinePackage, QString *error)
+                           const QString &optiFinePackage, LocalizedText *error)
 {
     const auto family = manifest.loader.size() == 0 ? QStringLiteral("none") : manifest.loader;
     LoaderKind kind;
     if (!parseLoaderKind(family, &kind)) {
-        *error = QStringLiteral("整合包未指定支持的加载器和具体构建版本：%1").arg(family);
+        *error = LocalizedText::keyed("packmeta.component.unsupported_loader", {family});
         return false;
     }
     const auto &base = setup.install;
@@ -506,7 +524,7 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
                 OptiFineInstallPlan optiFinePlan;
                 QString why;
                 if (!buildOptiFineInstallPlan(request, &optiFinePlan, &why)) {
-                    *error = QStringLiteral("OptiFine 未就绪：%1").arg(why);
+                    *error = LocalizedText::keyed("packmeta.optifine.not_ready", {why});
                     return false;
                 }
                 OptiFineInstallSetup install;
@@ -517,11 +535,14 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
                     if (ctx.progress) ctx.progress(phase, 0, 0);
                 };
                 OptiFineInstallResult installed;
-                if (!report(ctx, QStringLiteral("安装 OptiFine %1…").arg(optiFineRelease.build))
+                if (!report(ctx, LocalizedText::keyed("packmeta.progress.install_optifine", {optiFineRelease.build}))
                     || !installOptiFine(optiFinePlan, install, &installed, &why)) {
-                    if (!ctx.cancelled())
-                        *error = QStringLiteral("OptiFine 未就绪：%1")
-                                     .arg(why.size() > 0 ? why : QStringLiteral("安装未完成"));
+                    if (!ctx.cancelled()) {
+                        const LocalizedText reason = why.size() > 0
+                            ? LocalizedText::raw(why)
+                            : LocalizedText::keyed("packmeta.optifine.install_incomplete");
+                        *error = LocalizedText::keyed("packmeta.optifine.not_ready", {reason.spec()});
+                    }
                     return false;
                 }
                 out->versionDirectory = installed.versionDirectory;
@@ -542,12 +563,15 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
             };
             OptiFineForgeInstallResult installed;
             QString why;
-            if (!report(ctx, QStringLiteral("安装 OptiFine %1（%2 组合）…")
-                                   .arg(optiFineRelease.build, loaderKindName(kind)))
+            if (!report(ctx, LocalizedText::keyed("packmeta.progress.install_optifine_combo",
+                                                  {optiFineRelease.build, loaderKindName(kind)}))
                 || !installOptiFineForForge(request, &installed, &why)) {
-                if (!ctx.cancelled())
-                    *error = QStringLiteral("OptiFine 未就绪：%1")
-                                 .arg(why.size() > 0 ? why : QStringLiteral("组合安装未完成"));
+                if (!ctx.cancelled()) {
+                    const LocalizedText reason = why.size() > 0
+                        ? LocalizedText::raw(why)
+                        : LocalizedText::keyed("packmeta.optifine.combo_install_incomplete");
+                    *error = LocalizedText::keyed("packmeta.optifine.not_ready", {reason.spec()});
+                }
                 return false;
             }
             QString hash;
@@ -555,8 +579,10 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
             if (installed.packagePath.size() == 0 || installed.fileName.size() == 0
                 || !components::importArtifact(instanceDir, installed.packagePath, &hash, &importError)
                 || !lowerHex64(hash)) {
-                *error = QStringLiteral("OptiFine 受管模组无法缓存：%1")
-                             .arg(importError.size() > 0 ? importError : QStringLiteral("内容无法核对"));
+                const LocalizedText reason = importError.size() > 0
+                    ? LocalizedText::raw(importError)
+                    : LocalizedText::keyed("packmeta.common.unverifiable_content");
+                *error = LocalizedText::keyed("packmeta.optifine.mod_cache_failed", {reason.spec()});
                 return false;
             }
             const auto target = instanceDir + "/mods/" + installed.fileName;
@@ -564,9 +590,7 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
             const bool exists = targetInfo.exists() || targetInfo.isSymLink();
             if (exists) {
                 if (!targetInfo.isFile() || targetInfo.isSymLink() || checksum(target) != hash) {
-                    *error = QStringLiteral("暂存实例的 mods 目录中已有不同内容的 %1，不能覆盖；"
-                                            "请检查整合包是否携带了同名文件，或移除后重试。")
-                                 .arg(installed.fileName);
+                    *error = LocalizedText::keyed("packmeta.optifine.mod_conflict", {installed.fileName});
                     return false;
                 }
             } else {
@@ -574,7 +598,7 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
                 if (!QDir().mkpath(instanceDir + "/mods") || blob.size() == 0 || !QFileInfo(blob).isFile()
                     || !QFile::copy(blob, target) || checksum(target) != hash) {
                     QFile::remove(target);
-                    *error = QStringLiteral("无法把受管 OptiFine 模组放入暂存实例的 mods/。");
+                    *error = LocalizedText::keyed("packmeta.optifine.mod_place_failed");
                     return false;
                 }
             }
@@ -590,14 +614,12 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
         mcmeta::LayeredVersion version;
         QString why;
         if (!mcmeta::resolveVersion(out->versionDirectory, &version, &why)) {
-            *error = QStringLiteral("无法读取游戏版本描述来核对 LWJGL %1：%2").arg(plan->lwjgl, why);
+            *error = LocalizedText::keyed("packmeta.lwjgl.version_read_failed", {plan->lwjgl, why});
             return false;
         }
         QJsonObject adjusted = version.data;
         if (!components::applyLwjgl(&adjusted, base.gameRoot, plan->lwjgl, &why)) {
-            *error = QStringLiteral("不支持的 LWJGL 组合：无法在本机启用 LWJGL %1（%2）。"
-                                    "请先安装提供同代 LWJGL %1 的游戏版本，再重试导入。")
-                         .arg(plan->lwjgl, why);
+            *error = LocalizedText::keyed("packmeta.lwjgl.unsupported", {plan->lwjgl, why});
             return false;
         }
     }
@@ -605,36 +627,45 @@ bool prepareGameComponents(const Manifest &manifest, const Setup &setup, const C
 }
 
 } // namespace
-Preview inspectSource(const QString &source, const Context &ctx, QString *error)
+Preview inspectSource(const QString &source, const Context &ctx, LocalizedText *error)
 {
     Preview p;
     const QUrl url(source);
     QString local = url.isLocalFile() ? url.toLocalFile() : source;
     const bool remote = url.scheme() == "https";
     if (!remote && !url.isLocalFile() && url.scheme().size() == 0 && !QDir::isAbsolutePath(local)) {
-        *error = QStringLiteral("请选择本地整合包或提供 HTTPS 直链。");
+        *error = LocalizedText::keyed("packmeta.import.choose_source");
         return {};
     }
     p.temporary = std::make_shared<QTemporaryDir>();
-    if (!p.temporary->isValid()) { *error = p.temporary->errorString(); return {}; }
+    if (!p.temporary->isValid()) { *error = LocalizedText::raw(p.temporary->errorString()); return {}; }
     if (remote) {
         local = p.temporary->filePath("download");
-        report(ctx, QStringLiteral("下载整合包…"));
-        if (!fetchPack(url, local, ctx, error)) return {};
+        report(ctx, LocalizedText::keyed("packmeta.progress.downloading"));
+        QString externalError;
+        if (!fetchPack(url, local, ctx, &externalError)) { *error = LocalizedText::raw(externalError); return {}; }
     }
     const QFileInfo info(local);
     if (info.isSymLink() || (!info.isDir() && !info.isFile())) {
-        *error = QStringLiteral("请选择可读取的本地文件或文件夹。");
+        *error = LocalizedText::keyed("packmeta.import.choose_readable_file");
         return {};
     }
     p.root = info.absoluteFilePath();
     if (info.isFile()) {
         p.root = p.temporary->filePath("source");
-        report(ctx, QStringLiteral("解压并检查整合包…"));
-        if (!QDir().mkdir(p.root) || !unpack(local, p.root, ctx, error)) return {};
+        report(ctx, LocalizedText::keyed("packmeta.progress.extracting"));
+        QString externalError;
+        if (!QDir().mkdir(p.root) || !unpack(local, p.root, ctx, &externalError)) {
+            *error = LocalizedText::raw(externalError);
+            return {};
+        }
     }
-    if (!report(ctx, QStringLiteral("识别整合包…")) || !parse(p.root, &p.manifest, error)) return {};
-    if (p.manifest.minecraft.size() == 0) { *error = QStringLiteral("整合包没有指定游戏版本。"); return {}; }
+    if (!report(ctx, LocalizedText::keyed("packmeta.progress.identifying"))) return {};
+    {
+        QString externalError;
+        if (!parse(p.root, &p.manifest, &externalError)) { *error = LocalizedText::raw(externalError); return {}; }
+    }
+    if (p.manifest.minecraft.size() == 0) { *error = LocalizedText::keyed("packmeta.import.missing_game_version"); return {}; }
     // game.txt 的 components=：校验并规范化为紧凑单行，随后补上未随包组件的补齐项。
     ComponentSpec spec;
     if (!readComponentSpec(&p.manifest, &spec, error)
@@ -647,7 +678,7 @@ Preview inspectSource(const QString &source, const Context &ctx, QString *error)
             // pack-meta 只为随包补丁（data/.lqj-patches/<hash>.jar）设置 componentKind=patch；
             // 它们不按普通游戏文件复制，而是核对后写入实例组件缓存。
             if (!hasComponentKind(file, "patch")) {
-                *error = QStringLiteral("整合包把普通文件标记成了不支持的组件类型：%1").arg(file.path);
+                *error = LocalizedText::keyed("packmeta.import.unsupported_component_kind", {file.path});
                 return {};
             }
             const auto hash = componentHashOf(file);
@@ -655,19 +686,19 @@ Preview inspectSource(const QString &source, const Context &ctx, QString *error)
             for (const auto &patch : std::as_const(spec.patches))
                 if (patch.hash == hash) { declared = &patch; break; }
             if (hash.size() == 0 || !reservedPackedPatch(file, hash)) {
-                *error = QStringLiteral("整合包中的随包补丁位置无效：%1").arg(file.path);
+                *error = LocalizedText::keyed("packmeta.import.bundled_patch_bad_location", {file.path});
                 return {};
             }
             if (!declared) {
-                *error = QStringLiteral("整合包包含未在组件声明中列出的随包补丁：%1").arg(file.path);
+                *error = LocalizedText::keyed("packmeta.import.bundled_patch_undeclared", {file.path});
                 return {};
             }
             if (!declared->bundled) {
-                *error = QStringLiteral("随包补丁与组件声明不一致（未标记为随包）：%1").arg(declared->name);
+                *error = LocalizedText::keyed("packmeta.import.bundled_patch_not_marked", {declared->name});
                 return {};
             }
             if (packedHashes.contains(hash)) {
-                *error = QStringLiteral("整合包重复包含同一个补丁：%1").arg(hash.left(12));
+                *error = LocalizedText::keyed("packmeta.import.duplicate_patch", {hash.left(12)});
                 return {};
             }
             packedHashes.insert(hash);
@@ -681,7 +712,7 @@ Preview inspectSource(const QString &source, const Context &ctx, QString *error)
         const auto key = file.path.normalized(QString::NormalizationForm_C).toCaseFolded();
         if ((key.size() > 0 && (!usableTarget(file.path) || seen.contains(key)))
             || (file.source.size() > 0 && (key.size() == 0 || !safePath(file.source)))) {
-            *error = QStringLiteral("整合包中的文件路径不安全或重复：%1").arg(file.path);
+            *error = LocalizedText::keyed("packmeta.import.unsafe_or_duplicate_path", {file.path});
             return {};
         }
         if (key.size() > 0) seen.insert(key);
@@ -710,26 +741,30 @@ Preview inspectSource(const QString &source, const Context &ctx, QString *error)
         File file;
         file.componentKind = QStringLiteral("optifine");
         file.versionId = spec.optiFine;
-        file.title = optiFineBuild(p.manifest.minecraft, spec.optiFine).displayName
-                     + QStringLiteral(" 安装包");
+        const LocalizedText entryTitle = LocalizedText::keyed(
+            "packmeta.optifine.entry_title",
+            {optiFineBuild(p.manifest.minecraft, spec.optiFine).displayName});
+        file.title = entryTitle.render();
         file.required = true;
-        p.entries.append(Selection{file, true, {}, {}});
+        Selection row{file, true, {}, {}};
+        row.titleText = entryTitle;
+        p.entries.append(row);
     }
     return p;
 }
-Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, QString *error)
+Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, LocalizedText *error)
 {
     Prepared p;
     const auto root = setup.install.gameRoot + "/instances";
     if (setup.install.gameRoot.size() == 0 || !QDir().mkpath(root) || QFileInfo(root).isSymLink()) {
-        *error = QStringLiteral("实例目录不可用。");
+        *error = LocalizedText::keyed("packmeta.import.instance_dir_unavailable");
         return {};
     }
     p.staging = std::make_shared<QTemporaryDir>(root + "/.pack-XXXXXX");
-    if (!p.staging->isValid()) { *error = p.staging->errorString(); return {}; }
+    if (!p.staging->isValid()) { *error = LocalizedText::raw(p.staging->errorString()); return {}; }
     const QString target = p.staging->filePath("instance");
     for (const auto &dir : {"mods", "saves", "config"}) {
-        if (!QDir().mkpath(target + "/" + dir)) { *error = QStringLiteral("无法创建临时实例。"); return {}; }
+        if (!QDir().mkpath(target + "/" + dir)) { *error = LocalizedText::keyed("packmeta.import.create_staging_failed"); return {}; }
     }
     // 组件声明与不支持的组合在复制任何文件、安装任何内容之前先核对。
     ComponentSpec spec;
@@ -753,9 +788,12 @@ Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, QStri
     for (int i = 0; i < preview->entries.size(); ++i) {
         auto &entry = preview->entries[i];
         entry.error.clear();
+        entry.errorText = LocalizedText();
         if (!entry.selected || isComponentFile(entry.file)) continue;
         auto &file = entry.file;
-        if (!report(ctx, QStringLiteral("准备 %1").arg(file.path.size() == 0 ? file.title : file.path),
+        if (!report(ctx, LocalizedText::keyed(
+                        "packmeta.progress.preparing",
+                        {file.path.size() == 0 ? file.title : file.path}),
                     i, preview->entries.size())) return {};
         QString sourceRoot = preview->root, source = file.source;
         if (source.size() == 0) {
@@ -767,14 +805,18 @@ Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, QStri
                 && usableTarget(file.path) && cachedFile.isFile() && !cachedFile.isSymLink();
             if (!cached) {
                 if (QFileInfo::exists(sourceRoot) && !QDir(sourceRoot).removeRecursively()) {
-                    *error = QStringLiteral("无法清理暂存文件。"); return {};
+                    *error = LocalizedText::keyed("packmeta.import.cleanup_staging_failed"); return {};
                 }
-                if (!QDir().mkdir(sourceRoot)) { *error = QStringLiteral("无法暂存下载文件。"); return {}; }
+                if (!QDir().mkdir(sourceRoot)) { *error = LocalizedText::keyed("packmeta.import.stage_download_failed"); return {}; }
                 File resolved = file;
                 if (!materialize(&resolved, entry.replacement, sourceRoot, ctx, &entry.error)) {
                     if (ctx.cancelled()) return {};
                     QDir(sourceRoot).removeRecursively();
-                    if (entry.error.size() == 0) entry.error = QStringLiteral("请手动选择对应文件。");
+                    // materialize 失败原因来自下载/网络等外部模块时原样直通；缺省才用本地化提示。
+                    entry.errorText = entry.error.size() == 0
+                        ? LocalizedText::keyed("packmeta.import.choose_file_manually")
+                        : LocalizedText::raw(entry.error);
+                    entry.error = entry.errorText.render();
                     ++missing;
                     continue;
                 }
@@ -784,17 +826,21 @@ Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, QStri
         }
         const auto key = file.path.normalized(QString::NormalizationForm_C).toCaseFolded();
         if (!usableTarget(file.path) || used.contains(key)) {
-            *error = QStringLiteral("目标路径不安全或重复：%1").arg(file.path);
+            *error = LocalizedText::keyed("packmeta.import.unsafe_target_path", {file.path});
             return {};
         }
         used.insert(key);
-        if (!copyFile(sourceRoot, source, target, file.path, ctx, error)) return {};
+        QString externalError;
+        if (!copyFile(sourceRoot, source, target, file.path, ctx, &externalError)) {
+            *error = LocalizedText::raw(externalError);
+            return {};
+        }
     }
     // 组件：随包补丁按保留区读取并写入实例缓存；未随包的补丁/替换/OptiFine 按声明核对手选文件。
     QString optiFinePackage;
     if (!prepareComponents(preview, spec, target, &plan, &missing, &optiFinePackage, error)) return {};
     if (missing) {
-        *error = QStringLiteral("有 %1 个文件未能取得，请在列表中手动补齐后重试。").arg(missing);
+        *error = LocalizedText::keyed("packmeta.import.missing_files", {missing});
         return {};
     }
     if (ctx.cancelled() || !saveMetadata(*preview, target, error)
@@ -806,10 +852,11 @@ Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, QStri
     return p;
 }
 GameInstance commit(InstanceStore &store, const InstanceRequest &request,
-                    const Prepared &prepared, QString *error)
+                    const Prepared &prepared, LocalizedText *error)
 {
     store.load(); // Another window may have added or edited an instance while we were downloading.
-    if (!store.storageAvailable(error)) return {};
+    QString externalError;
+    if (!store.storageAvailable(&externalError)) { *error = LocalizedText::raw(externalError); return {}; }
     const auto previous = store.selected().id;
     // 准备好的组件方案在提交时交给 InstanceStore::create 写入实例索引；
     // 游戏版本与 Java 字段与现有实例字段保持同步。
@@ -822,16 +869,20 @@ GameInstance commit(InstanceStore &store, const InstanceRequest &request,
         if (effective.components.javaExecutable.size() == 0)
             effective.components.javaExecutable = effective.javaExecutable;
     }
-    const auto created = store.create(effective, error);
-    if (!created.isValid() || !prepared.staging) return created;
+    const auto created = store.create(effective, &externalError);
+    if (!created.isValid() || !prepared.staging) {
+        if (!created.isValid()) *error = LocalizedText::raw(externalError);
+        return created;
+    }
     const auto empty = prepared.staging->filePath("empty");
     QDir dir;
     if (dir.rename(created.directory, empty)
         && dir.rename(prepared.staging->filePath("instance"), created.directory)) return created;
-    *error = QStringLiteral("无法提交实例文件，原实例保留。");
+    LocalizedText failure = LocalizedText::keyed("packmeta.import.commit_failed");
     QString undo;
     if (!store.remove(created.id, &undo) || (previous.size() > 0 && !store.select(previous, &undo)))
-        *error += undo;
+        failure = LocalizedText::concat({failure, LocalizedText::raw(undo)});
+    *error = failure;
     return {};
 }
 
@@ -960,7 +1011,7 @@ struct ExportTree
     QString root;
     QString optiFineMod;
     QJsonObject savedMods;
-    QString error;
+    LocalizedText error;
 
     void finishDir(int index)
     {
@@ -997,8 +1048,8 @@ struct ExportTree
         const QString full = dirRel.isEmpty() ? root : root + QLatin1Char('/') + dirRel;
         const QFileInfo info(full);
         if (!info.isDir() || info.isSymLink() || !info.isReadable()) {
-            error = QStringLiteral("无法读取实例目录：%1")
-                        .arg(dirRel.isEmpty() ? QStringLiteral(".") : dirRel);
+            error = LocalizedText::keyed("packmeta.export.read_dir_failed",
+                                         {dirRel.isEmpty() ? QStringLiteral(".") : dirRel});
             return false;
         }
         const QFileInfoList children = QDir(full).entryInfoList(
@@ -1072,12 +1123,12 @@ struct ExportTree
 
 } // namespace
 
-Preview forExport(const GameInstance &instance, QString *error)
+Preview forExport(const GameInstance &instance, LocalizedText *error)
 {
     Preview p;
     const QFileInfo root(instance.directory);
     if (!instance.isValid() || !root.isDir() || root.isSymLink()) {
-        *error = QStringLiteral("找不到选定的游戏实例。");
+        *error = LocalizedText::keyed("packmeta.export.instance_not_found");
         return {};
     }
     p.root = root.absoluteFilePath();
@@ -1086,11 +1137,17 @@ Preview forExport(const GameInstance &instance, QString *error)
     m.name = instance.name;
     m.icon = instance.icon;
     mcmeta::LayeredVersion version;
-    if (!mcmeta::resolveVersion(instance.versionDirectory, &version, error)) return {};
+    {
+        QString externalError;
+        if (!mcmeta::resolveVersion(instance.versionDirectory, &version, &externalError)) {
+            *error = LocalizedText::raw(externalError);
+            return {};
+        }
+    }
     m.minecraft = version.baseId;
     m.loader = loaderKey(version);
     m.loaderVersion = version.loaderVersion;
-    if (m.loader.isEmpty()) { *error = QStringLiteral("无法识别此实例的模组加载器。"); return {}; }
+    if (m.loader.isEmpty()) { *error = LocalizedText::keyed("packmeta.export.unknown_loader"); return {}; }
 
     // 已有组件（game.txt 的 components=）：补丁成为独立行（默认不随包），替换与 OptiFine 只进入元数据；
     // 补丁与替换的纯文件名必须合法且互不重复，无法直接使用时用哈希文件名兜底；
@@ -1178,11 +1235,11 @@ Preview forExport(const GameInstance &instance, QString *error)
     return p;
 }
 
-bool exportSelected(const Preview &preview, const QString &output, const Context &ctx, QString *error)
+bool exportSelected(const Preview &preview, const QString &output, const Context &ctx, LocalizedText *error)
 {
     auto m = preview.manifest;
     if (m.name.trimmed().isEmpty() || m.version.trimmed().isEmpty()) {
-        *error = QStringLiteral("请填写整合包名称和版本。");
+        *error = LocalizedText::keyed("packmeta.export.name_version_required");
         return false;
     }
     const QString root = QDir::cleanPath(QFileInfo(preview.root).absoluteFilePath());
@@ -1213,7 +1270,7 @@ bool exportSelected(const Preview &preview, const QString &output, const Context
         if (entry.isPatch || entry.isDir) continue;
         // 随包优先：被勾选的模组 JAR 也在这里进入 data/，不会同时写进 mods.txt。
         if (!(entry.selected || entry.mode == QLatin1String("bundle"))) continue;
-        if (entry.file.path.isEmpty()) { *error = QStringLiteral("导出路径无效。"); return false; }
+        if (entry.file.path.isEmpty()) { *error = LocalizedText::keyed("packmeta.export.invalid_path"); return false; }
         const QString key = pathKey(entry.file.path);
         if (bundledKeys.contains(key)) continue;
         bundledKeys.insert(key);
@@ -1248,22 +1305,22 @@ bool exportSelected(const Preview &preview, const QString &output, const Context
         if (bundledKeys.contains(key)) continue;
         auto f = entry.file;
         if (!lockedMod(f)) {
-            *error = QStringLiteral("%1 未锁定来源，请填写项目与版本 ID、勾选随包保存或明确排除。").arg(f.path);
+            *error = LocalizedText::keyed("packmeta.export.mod_source_unlocked", {f.path});
             return false;
         }
         if (!safePath(f.path) || !f.path.startsWith(QStringLiteral("mods/")) || !ancestorsSafe(f.path)) {
-            *error = QStringLiteral("模组文件已移动或不可读：%1").arg(f.path);
+            *error = LocalizedText::keyed("packmeta.export.mod_file_unreadable", {f.path});
             return false;
         }
         const QString full = root + QLatin1Char('/') + f.path;
         const QFileInfo info(full);
         if (info.isSymLink() || !info.isFile()) {
-            *error = QStringLiteral("模组文件已移动或不可读：%1").arg(f.path);
+            *error = LocalizedText::keyed("packmeta.export.mod_file_unreadable", {f.path});
             return false;
         }
         const auto hash = checksum(full);
         if (hash.isEmpty() || (!f.sha256.isEmpty() && hash != f.sha256)) {
-            *error = QStringLiteral("模组已变化，请重新读取实例：%1").arg(f.path);
+            *error = LocalizedText::keyed("packmeta.export.mod_changed", {f.path});
             return false;
         }
         f.sha256 = hash;
@@ -1281,7 +1338,7 @@ bool exportSelected(const Preview &preview, const QString &output, const Context
         QJsonParseError parseError;
         const auto document = QJsonDocument::fromJson(m.componentPlan.toUtf8(), &parseError);
         if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-            *error = QStringLiteral("整合包的组件信息无效。");
+            *error = LocalizedText::keyed("packmeta.export.invalid_component_plan");
             return false;
         }
         planObject = document.object();
@@ -1298,7 +1355,7 @@ bool exportSelected(const Preview &preview, const QString &output, const Context
             if (seenHashes.contains(hash)) continue;
             const QString display = exportDisplayName(row->file.title, hash);
             if (!exportHash(hash)) {
-                *error = QStringLiteral("补丁哈希无效，无法写入组件信息：%1").arg(display);
+                *error = LocalizedText::keyed("packmeta.export.invalid_patch_hash", {display});
                 return false;
             }
             seenHashes.insert(hash);
@@ -1336,7 +1393,7 @@ bool exportSelected(const Preview &preview, const QString &output, const Context
             const QString componentsRoot = root + "/.launcher/components";
             if (artifact.isEmpty() || info.isSymLink() || !info.isFile()
                 || !QDir::cleanPath(artifact).startsWith(QDir::cleanPath(componentsRoot) + QLatin1Char('/'))) {
-                *error = QStringLiteral("补丁缓存文件缺失，无法随包保存：%1").arg(display);
+                *error = LocalizedText::keyed("packmeta.export.patch_cache_missing", {display});
                 return false;
             }
             patchFiles.insert(hash, QDir::cleanPath(artifact));
@@ -1348,15 +1405,58 @@ bool exportSelected(const Preview &preview, const QString &output, const Context
             && !planObject.contains(QStringLiteral("patches")) && !planObject.contains(QStringLiteral("replacement")));
     m.componentPlan = emptyPlan ? QString()
         : QString::fromUtf8(QJsonDocument(planObject).toJson(QJsonDocument::Compact));
-
     // 树形导出走精确快照：只把预览确认的叶文件与空目录交给 writeLqj，不传任何含未选
     // 兄弟的父目录；空目录只写空目录项、不再扫描，预览后的类型变化/符号链接会被拒绝，
     // 避免把预览后写入或替换进来的未授权内容打进包。
     Context snapshotCtx = ctx;
     snapshotCtx.exactSnapshot = true;
     snapshotCtx.snapshotDirs = emptyDirs;
-    return writeLqj(root, m, paths, output, snapshotCtx, error, patchFiles);
+    QString externalError;
+    const bool ok = writeLqj(root, m, paths, output, snapshotCtx, &externalError, patchFiles);
+    if (!ok) *error = LocalizedText::raw(externalError);
+    return ok;
 }
 
+// ---- 兼容入口：旧 QString* 契约返回同一条文案在当前语言下的渲染结果 ----
+Preview inspectSource(const QString &source, const Context &ctx, QString *error)
+{
+    LocalizedText text;
+    Preview preview = inspectSource(source, ctx, &text);
+    if (error) *error = text.render();
+    return preview;
+}
+
+Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, QString *error)
+{
+    LocalizedText text;
+    Prepared prepared = prepare(preview, setup, ctx, &text);
+    if (error) *error = text.render();
+    return prepared;
+}
+
+GameInstance commit(InstanceStore &store, const InstanceRequest &request,
+                    const Prepared &prepared, QString *error)
+{
+    LocalizedText text;
+    GameInstance item = commit(store, request, prepared, &text);
+    if (error) *error = text.render();
+    return item;
+}
+
+Preview forExport(const GameInstance &instance, QString *error)
+{
+    LocalizedText text;
+    Preview preview = forExport(instance, &text);
+    if (error) *error = text.render();
+    return preview;
+}
+
+bool exportSelected(const Preview &preview, const QString &output, const Context &ctx, QString *error)
+{
+    LocalizedText text;
+    const bool ok = exportSelected(preview, output, ctx, &text);
+    if (error) *error = text.render();
+    return ok;
+}
 
 } // namespace packs

@@ -1,4 +1,5 @@
 #include "componentmanager_p.h"
+#include "i18n.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -34,7 +35,7 @@ QString loaderDisplayName(const QString &key)
     if (value == QStringLiteral("quilt")) return QStringLiteral("Quilt Loader");
     if (value == QStringLiteral("legacyfabric")) return QStringLiteral("Legacy Fabric");
     if (value == QStringLiteral("liteloader")) return QStringLiteral("LiteLoader");
-    return QStringLiteral("原版");
+    return componentText("components.loader.vanilla");
 }
 
 QString normalizeLoaderVersion(const QString &loader, const QString &minecraft, const QString &raw)
@@ -325,28 +326,28 @@ QString sha256HexOfFile(const QString &path)
 // 实例内受管的补丁/替换 JAR 缓存是否可用于启用：blob 必须存在、是普通文件、
 // 受管路径不含符号链接，且内容 SHA256 与记录一致。可用时返回空串，否则返回
 // 给玩家的恢复提示（重新添加对应文件）。
-QString coreArtifactProblem(const QString &instanceDir, const QString &hash, const QString &label)
+StateText coreArtifactProblem(const QString &instanceDir, const QString &hash, const QString &label)
 {
     const QString artifact = components::artifactPath(instanceDir, hash);
     if (artifact.size() == 0)
-        return QStringLiteral("%1 的记录哈希无效；请重新添加对应文件后再启用。").arg(label);
+        return componentText("components.artifact.invalid_hash").arg(label);
     const QStringList managedParts{QStringLiteral(".launcher"),
                                    QStringLiteral(".launcher/components"),
                                    QStringLiteral(".launcher/components/blobs")};
     for (const QString &part : managedParts) {
         if (QFileInfo(QDir(instanceDir).filePath(part)).isSymLink())
-            return QStringLiteral("%1 的受管缓存路径是符号链接；请重新添加对应文件后再启用。").arg(label);
+            return componentText("components.artifact.managed_path_symlink").arg(label);
     }
     const QFileInfo info(artifact);
     if (info.isSymLink())
-        return QStringLiteral("%1 的受管文件是符号链接；请重新添加对应文件后再启用。").arg(label);
+        return componentText("components.artifact.managed_file_symlink").arg(label);
     if (!info.isFile())
-        return QStringLiteral("%1 的受管文件缺失；请重新添加对应文件后再启用。").arg(label);
+        return componentText("components.artifact.managed_file_missing").arg(label);
     const QString actual = sha256HexOfFile(artifact);
     if (actual.size() == 0)
-        return QStringLiteral("%1 的受管文件无法读取；请重新添加对应文件后再启用。").arg(label);
+        return componentText("components.artifact.managed_file_unreadable").arg(label);
     if (actual != hash)
-        return QStringLiteral("%1 的受管文件已损坏；请重新添加对应文件后再启用。").arg(label);
+        return componentText("components.artifact.managed_file_corrupted").arg(label);
     return {};
 }
 
@@ -377,23 +378,23 @@ QVariantList buildRows(const components::Plan &plan, const QList<Profile> &profi
 {
     QVariantList rows;
     const bool bootstrap = effectiveBootstrap(plan, profiles);
-    const QString bootHint = QStringLiteral("当前加载器通过 BootstrapLauncher 启动，客户端 JAR 不在 classpath，补丁与替换 JAR 无法生效。");
+    const QString bootHint = componentText("components.bootstrap.row_hint");
 
     // 基础 Minecraft：禁用与删除不可用。
     rows << makeRow(QStringLiteral("minecraft"), QStringLiteral("Minecraft"),
-                    plan.minecraft.isEmpty() ? QStringLiteral("未知") : plan.minecraft, true,
+                    plan.minecraft.isEmpty() ? componentText("components.common.unknown") : plan.minecraft, true,
                     false, false, false, false, true,
-                    QStringLiteral("基础游戏版本，不能禁用或删除；可在安装面板更换版本。"));
+                    componentText("components.row.minecraft.detail"));
 
     // 必要 LWJGL：禁用与删除不可用；可切到同代兼容版本或跟随版本。
     const QString nativeLwjgl = components::lwjglVersion(versionData);
     const bool lwjglSpecified = !plan.lwjgl.isEmpty();
     const QString lwjglShown = lwjglSpecified ? plan.lwjgl
-        : (nativeLwjgl.isEmpty() ? QStringLiteral("未知") : nativeLwjgl);
+        : (nativeLwjgl.isEmpty() ? componentText("components.common.unknown") : nativeLwjgl);
     const QString lwjglDetail = lwjglSpecified
-        ? QStringLiteral("已指定 LWJGL %1；必要运行库，不能禁用或删除。").arg(plan.lwjgl)
-        : QStringLiteral("跟随版本默认%1；必要运行库，不能禁用或删除。")
-              .arg(nativeLwjgl.isEmpty() ? QString() : QStringLiteral("（LWJGL %1）").arg(nativeLwjgl));
+        ? componentText("components.row.lwjgl.detail_specified").arg(plan.lwjgl)
+        : componentText("components.row.lwjgl.detail_follow_default")
+              .arg(nativeLwjgl.isEmpty() ? QString() : componentText("components.row.lwjgl.default_version_hint").arg(nativeLwjgl));
     rows << makeRow(QStringLiteral("lwjgl"), QStringLiteral("LWJGL"), lwjglShown, true, false, false,
                     false, false, !lwjglChoices.isEmpty() || lwjglSpecified, lwjglDetail);
 
@@ -408,23 +409,25 @@ QVariantList buildRows(const components::Plan &plan, const QList<Profile> &profi
     if (loaderPresent) {
         shownLoaderVersion = normalizeLoaderVersion(shownLoader, plan.minecraft, shownLoaderVersion);
     }
-    QString loaderVersion = QStringLiteral("未安装");
+    QString loaderVersion = componentText("components.row.not_installed");
+    QString shownLoaderLabel = loaderDisplayName(shownLoader);
     if (loaderPresent) {
         loaderVersion = loaderDisplayName(shownLoader);
-        if (!shownLoaderVersion.isEmpty()) loaderVersion += QLatin1Char(' ') + shownLoaderVersion;
-        if (loaderDisabled) loaderVersion += QStringLiteral("（已禁用）");
+        if (!shownLoaderVersion.isEmpty()) {
+            shownLoaderLabel += QLatin1Char(' ') + shownLoaderVersion;
+            loaderVersion += QLatin1Char(' ') + shownLoaderVersion;
+        }
+        if (loaderDisabled) loaderVersion += componentText("components.common.disabled_suffix");
     }
     QString loaderDetail;
     if (loaderActive) {
-        loaderDetail = QStringLiteral("已启用；可禁用（保留以便恢复）或移除；切换加载器或版本请使用安装面板。");
+        loaderDetail = componentText("components.row.loader.detail_enabled");
     } else if (loaderDisabled) {
-        loaderDetail = QStringLiteral("已禁用并保留；启用后恢复 %1%2；也可移除。")
-                           .arg(loaderDisplayName(shownLoader),
-                                shownLoaderVersion.isEmpty() ? QString() : QLatin1Char(' ') + shownLoaderVersion);
+        loaderDetail = componentText("components.row.loader.detail_disabled").arg(shownLoaderLabel);
     } else {
-        loaderDetail = QStringLiteral("未启用；可在安装面板选择加载器并安装。");
+        loaderDetail = componentText("components.row.loader.detail_absent");
     }
-    rows << makeRow(QStringLiteral("loader"), QStringLiteral("模组加载器"), loaderVersion,
+    rows << makeRow(QStringLiteral("loader"), componentText("components.row.loader.name"), loaderVersion,
                     loaderActive, loaderPresent, false, false, loaderPresent, true, loaderDetail);
 
     // OptiFine：启用/禁用/移除可用；独立或组合模式由加载器与受管模组决定。
@@ -432,39 +435,39 @@ QVariantList buildRows(const components::Plan &plan, const QList<Profile> &profi
     const bool optiFineDisabled = !optiFineActive && !plan.disabledOptiFine.isEmpty();
     const bool optiFinePresent = optiFineActive || optiFineDisabled;
     const QString shownOptiFine = optiFineActive ? plan.optiFine : plan.disabledOptiFine;
-    QString optiFineVersion = QStringLiteral("未安装");
+    QString optiFineVersion = componentText("components.row.not_installed");
     if (optiFinePresent) {
         optiFineVersion = shownOptiFine;
-        if (optiFineDisabled) optiFineVersion += QStringLiteral("（已禁用）");
+        if (optiFineDisabled) optiFineVersion += componentText("components.common.disabled_suffix");
     }
     QString optiFineDetail;
     if (optiFineActive && loaderActive && (activeLoader == QStringLiteral("forge") || activeLoader == QStringLiteral("neoforge"))) {
-        optiFineDetail = QStringLiteral("已启用（%1 组合模组，由实例 mods/ 下的受管 OptiFine 模组加载）；可禁用（保留以便恢复）或移除。")
+        optiFineDetail = componentText("components.row.optifine.detail_enabled_combo")
                              .arg(loaderDisplayName(activeLoader));
     } else if (optiFineActive) {
-        optiFineDetail = QStringLiteral("已启用（独立版本目录，不添加额外模组）；可禁用（保留以便恢复）或移除。");
+        optiFineDetail = componentText("components.row.optifine.detail_enabled_standalone");
     } else if (optiFineDisabled) {
-        optiFineDetail = QStringLiteral("已禁用并保留；启用后恢复 OptiFine %1（组合模式需要受管的组合模组）。").arg(shownOptiFine);
+        optiFineDetail = componentText("components.row.optifine.detail_disabled").arg(shownOptiFine);
     } else {
-        optiFineDetail = QStringLiteral("未启用；可在安装面板选择 OptiFine 并安装（需要匹配的官方本地安装包或已缓存的官方安装包）。");
+        optiFineDetail = componentText("components.row.optifine.detail_absent");
     }
     rows << makeRow(QStringLiteral("optifine"), QStringLiteral("OptiFine"), optiFineVersion,
                     optiFineActive, optiFinePresent, false, false, optiFinePresent, true, optiFineDetail);
 
     // 替换客户端 JAR：可切换、禁用、移除；Forge/NeoForge 的 BootstrapLauncher 下不能生效。
     const bool replacementSet = !plan.replacement.isEmpty();
-    QString replacementVersion = QStringLiteral("未设置");
+    QString replacementVersion = componentText("components.row.not_configured");
     if (replacementSet) {
         replacementVersion = !plan.replacementName.isEmpty()
             ? plan.replacementName : QStringLiteral("SHA256 ") + shortHash(plan.replacement);
-        if (!plan.replacementEnabled) replacementVersion += QStringLiteral("（已禁用）");
+        if (!plan.replacementEnabled) replacementVersion += componentText("components.common.disabled_suffix");
     }
     const QString replacementDetail = bootstrap
-        ? bootHint + QStringLiteral(" 可移除或禁用；切换加载器后再添加。")
+        ? componentText("components.row.replacement.detail_bootstrap").arg(bootHint)
         : (replacementSet
-               ? QStringLiteral("以本地 JAR 整体替换客户端（SHA256 %1）；可禁用、移除或更换。").arg(shortHash(plan.replacement))
-               : QStringLiteral("未设置；可选择本地 JAR 替换客户端。"));
-    rows << makeRow(QStringLiteral("replacement"), QStringLiteral("替换客户端 JAR"),
+               ? componentText("components.row.replacement.detail_set").arg(shortHash(plan.replacement))
+               : componentText("components.row.replacement.detail_absent"));
+    rows << makeRow(QStringLiteral("replacement"), componentText("components.row.replacement.name"),
                     replacementVersion, replacementSet && plan.replacementEnabled, replacementSet && !(bootstrap && !plan.replacementEnabled),
                     false, false, replacementSet, !bootstrap, replacementDetail);
 
@@ -473,12 +476,12 @@ QVariantList buildRows(const components::Plan &plan, const QList<Profile> &profi
         const auto &patch = plan.patches.at(index);
         const bool usable = !patch.hash.isEmpty();
         const QString name = patch.name.isEmpty()
-            ? QStringLiteral("补丁 %1").arg(index + 1) : patch.name;
+            ? componentText("components.patch.label").arg(index + 1) : patch.name;
         const QString version = usable ? QStringLiteral("SHA256 ") + shortHash(patch.hash)
-                                       : QStringLiteral("无效补丁");
+                                       : componentText("components.patch.invalid");
         const QString detail = bootstrap
-            ? bootHint + QStringLiteral(" 可移除；切换加载器后再启用。")
-            : QStringLiteral("补丁 %1：覆盖客户端 JAR 中的同名条目；后列出的补丁优先。").arg(index + 1);
+            ? componentText("components.row.patch.detail_bootstrap").arg(bootHint)
+            : componentText("components.row.patch.detail").arg(index + 1);
         rows << makeRow(patchKey(index), name, version, usable && patch.enabled,
                         usable && !(bootstrap && !patch.enabled), index > 0,
                         index + 1 < plan.patches.size(), true, false, detail);
@@ -496,9 +499,25 @@ ComponentManager::ComponentManager(QObject *parent)
     : QObject(parent), d(std::make_unique<Private>())
 {
     d->q = this;
+    // 语言热切换：只重译已保存状态并发出只读通知；不重跑安装、不重置选择、不改变实例归属。
+    if (I18n *context = I18n::instance())
+        connect(context, &I18n::languageChanged, this, &ComponentManager::retranslate);
 }
 
 ComponentManager::~ComponentManager() = default;
+
+void ComponentManager::retranslate()
+{
+    // getter 按当前语言渲染；仅在渲染值确实可能变化时发出对应属性通知（空值不发，
+    // 避免面板把空错误/空候选取作“重置选项”的时机）。归属信号不发出，归属保持不变。
+    // 不发 changed()/cancelled()/busyChanged()：语言切换不是业务终态，不触发实例刷新、
+    // 不重跑安装、不重选实例；retranslated() 只让面板重取 info() 中已渲染的行与标题。
+    if (!d->error.isEmpty()) emit errorChanged();
+    if (!d->status.isEmpty()) emit statusChanged();
+    if (!d->conflictReason.isEmpty()) emit conflictReasonChanged();
+    if (!d->alternativeOps.isEmpty()) emit alternativesChanged();
+    emit retranslated();
+}
 
 void ComponentManager::setStore(InstanceStore *store)
 {
@@ -548,14 +567,36 @@ void ComponentManager::setUrlOpener(std::function<bool(const QUrl &)> opener)
 
 bool ComponentManager::busy() const { return d->busy; }
 QString ComponentManager::activeId() const { return d->activeId; }
-QString ComponentManager::error() const { return d->error; }
+QString ComponentManager::error() const { return d->error.render(); }
+QVariantMap ComponentManager::errorMessage() const { return d->snapshot(d->error, d->errorToken); }
+QString ComponentManager::messageText(qint64 token) const
+{
+    const auto found = d->retainedMessages.constFind(token);
+    return found == d->retainedMessages.constEnd() ? QString() : found->render();
+}
 QString ComponentManager::errorOwnerId() const { return d->errorOwnerId; }
-QString ComponentManager::status() const { return d->status; }
+QString ComponentManager::status() const { return d->status.render(); }
+QVariantMap ComponentManager::statusMessage() const { return d->snapshot(d->status, d->statusToken); }
 QString ComponentManager::statusOwnerId() const { return d->statusOwnerId; }
-QVariantList ComponentManager::alternatives() const { return d->alternatives; }
+QVariantList ComponentManager::alternatives() const
+{
+    QVariantList list;
+    list.reserve(d->alternativeOps.size());
+    for (const auto &op : d->alternativeOps) {
+        QVariantMap item;
+        item.insert(QStringLiteral("title"), op.title.render());
+        item.insert(QStringLiteral("description"), op.description.render());
+        list << item;
+    }
+    return list;
+}
 QString ComponentManager::alternativesOwnerId() const { return d->alternativesOwnerId; }
 QString ComponentManager::conflictOwnerId() const { return d->conflictOwnerId; }
-QString ComponentManager::conflictReason() const { return d->conflictReason; }
+QString ComponentManager::conflictReason() const { return d->conflictReason.render(); }
+QVariantMap ComponentManager::conflictReasonMessage() const
+{
+    return d->snapshot(d->conflictReason, d->conflictToken);
+}
 
 // ============================================================================
 // Private 基础
@@ -580,7 +621,32 @@ void ComponentManager::Private::noteActor(const QString &id)
     currentActorId = id.trimmed();
 }
 
-void ComponentManager::Private::setError(const QString &value)
+qint64 ComponentManager::Private::retainMessage(const StateText &value)
+{
+    if (value.isEmpty()) return 0;
+    const qint64 token = nextMessageToken++;
+    retainedMessages.insert(token, value);
+    while (retainedMessages.size() > 128) retainedMessages.erase(retainedMessages.begin());
+    return token;
+}
+
+QVariantMap ComponentManager::Private::snapshot(const StateText &value, qint64 token) const
+{
+    if (token == 0 || value.isEmpty()) return {};
+    return {{QStringLiteral("token"), token}, {QStringLiteral("text"), value.render()}};
+}
+
+bool ComponentManager::Private::sameAlternatives(const QList<Alternative> &a, const QList<Alternative> &b)
+{
+    if (a.size() != b.size()) return false;
+    for (int i = 0; i < a.size(); ++i) {
+        if (a.at(i).identity != b.at(i).identity || a.at(i).keepCurrent != b.at(i).keepCurrent)
+            return false;
+    }
+    return true;
+}
+
+void ComponentManager::Private::setError(const StateText &value)
 {
     // 空值只清除当前实例（或无人持有）的错误；其他实例的错误与归属保留，避免 B 的操作抹掉 A 的冲突说明。
     if (value.isEmpty()) {
@@ -588,21 +654,27 @@ void ComponentManager::Private::setError(const QString &value)
             && errorOwnerId != currentActorId)
             return;
         if (error.isEmpty() && errorOwnerId.isEmpty()) return;
-        error.clear();
+        error = StateText();
+        errorToken = 0;
         errorOwnerId.clear();
         q->errorChanged();
         q->errorOwnerIdChanged();
         return;
     }
     const QString owner = currentActorId;
-    if (error == value && errorOwnerId == owner) return;
+    if (errorOwnerId == owner && error.render() == value.render()) {
+        error = value;
+        errorToken = retainMessage(value);
+        return;
+    }
     error = value;
+    errorToken = retainMessage(value);
     errorOwnerId = owner;
     q->errorChanged();
     q->errorOwnerIdChanged();
 }
 
-void ComponentManager::Private::setStatus(const QString &value)
+void ComponentManager::Private::setStatus(const StateText &value)
 {
     // 状态同属发起实例；空状态不覆盖其他实例保留的冲突说明。
     if (value.isEmpty()) {
@@ -610,15 +682,21 @@ void ComponentManager::Private::setStatus(const QString &value)
             && statusOwnerId != currentActorId)
             return;
         if (status.isEmpty() && statusOwnerId.isEmpty()) return;
-        status.clear();
+        status = StateText();
+        statusToken = 0;
         statusOwnerId.clear();
         q->statusChanged();
         q->statusOwnerIdChanged();
         return;
     }
     const QString owner = currentActorId;
-    if (status == value && statusOwnerId == owner) return;
+    if (statusOwnerId == owner && status.render() == value.render()) {
+        status = value;
+        statusToken = retainMessage(value);
+        return;
+    }
     status = value;
+    statusToken = retainMessage(value);
     statusOwnerId = owner;
     q->statusChanged();
     q->statusOwnerIdChanged();
@@ -626,19 +704,11 @@ void ComponentManager::Private::setStatus(const QString &value)
 
 void ComponentManager::Private::setAlternatives(const QList<Alternative> &ops)
 {
-    alternativeOps = ops;
-    QVariantList list;
-    for (const auto &op : ops) {
-        QVariantMap item;
-        item.insert(QStringLiteral("title"), op.title);
-        item.insert(QStringLiteral("description"), op.description);
-        list << item;
-    }
     const QString owner = ops.isEmpty() ? QString()
         : (!conflictOwnerId.isEmpty() ? conflictOwnerId : currentActorId);
-    if (alternatives == list && alternativesOwnerId == owner && !ops.isEmpty()) return;
+    if (sameAlternatives(alternativeOps, ops) && alternativesOwnerId == owner && !ops.isEmpty()) return;
+    alternativeOps = ops;
     const bool ownerChanged = alternativesOwnerId != owner;
-    alternatives = list;
     alternativesOwnerId = owner;
     if (ownerChanged) q->alternativesOwnerIdChanged();
     q->alternativesChanged();
@@ -650,21 +720,21 @@ bool ComponentManager::Private::isConflictOwner(const QString &id) const
 }
 
 void ComponentManager::Private::applyConflictState(const QString &id, const Selection &pending,
-                                                    const QString &reason,
+                                                    const StateText &reason,
                                                     const QList<Alternative> &candidates,
                                                     bool pendingForOffer)
 {
     const bool ownerChanged = conflictOwnerId != id;
-    const bool reasonChanged = conflictReason != reason;
+    const bool reasonChanged = conflictReason.render() != reason.render();
     conflictPending = pending;
     conflictReason = reason;
+    conflictToken = retainMessage(reason);
     hasConflictPending = pendingForOffer;
     conflictOwnerId = id;
     if (ownerChanged) q->conflictOwnerIdChanged();
     if (reasonChanged) q->conflictReasonChanged();
     if (candidates.isEmpty()) {
-        if (!alternatives.isEmpty() || !alternativeOps.isEmpty() || !alternativesOwnerId.isEmpty()) {
-            alternatives.clear();
+        if (!alternativeOps.isEmpty() || !alternativesOwnerId.isEmpty()) {
             alternativeOps.clear();
             const bool altOwnerChanged = !alternativesOwnerId.isEmpty();
             alternativesOwnerId.clear();
@@ -677,14 +747,14 @@ void ComponentManager::Private::applyConflictState(const QString &id, const Sele
 }
 
 void ComponentManager::Private::setConflictFor(const QString &id, const Selection &pending,
-                                               const QString &reason,
+                                               const StateText &reason,
                                                const QList<Alternative> &candidates)
 {
     applyConflictState(id, pending, reason, candidates, true);
 }
 
 void ComponentManager::Private::setSessionConflictFor(const QString &id, const Selection &pending,
-                                                      const QString &reason,
+                                                      const StateText &reason,
                                                       const QList<Alternative> &candidates)
 {
     // 会话内冲突：候选属于本会话实例，但 hasConflictPending 保持 false，
@@ -694,22 +764,24 @@ void ComponentManager::Private::setSessionConflictFor(const QString &id, const S
 }
 
 bool ComponentManager::Private::reportConflict(const QString &id, const Selection &pending,
-                                               const QString &reason,
+                                               const StateText &reason,
                                                const QList<Alternative> &candidates)
 {
     setError(reason);
+    auto withReason = [&reason](const char *key) {
+        return StateText::dynamicText([key = QString::fromLatin1(key), reason] {
+            return i18n::message(key, {reason.render()}).render();
+        });
+    };
     // 已有其他实例的待处理冲突时，不抢占/清除它的候选与冲突说明；本次只报告自己的失败原因。
     if (!conflictOwnerId.isEmpty() && conflictOwnerId != id) {
-        setStatus(reason + (candidates.isEmpty()
-            ? QStringLiteral(" 没有可证明兼容的备选，保留现状。")
-            : QStringLiteral(" 当前冲突属于另一个实例，请先在发起实例中处理；本次操作保留现状。")));
+        setStatus(withReason(candidates.isEmpty() ? "components.conflict.retained"
+                                                  : "components.conflict.foreign_pending"));
         return false;
     }
     setConflictFor(id, pending, reason, candidates);
-    if (!candidates.isEmpty())
-        setStatus(QStringLiteral("存在冲突：%1 可选择兼容候选（换成兼容版本），或保留当前组件。").arg(reason));
-    else
-        setStatus(reason + QStringLiteral(" 没有可证明兼容的备选，保留现状。"));
+    setStatus(withReason(candidates.isEmpty() ? "components.conflict.retained"
+                                              : "components.conflict.choose_or_keep"));
     return false;
 }
 
@@ -724,7 +796,8 @@ void ComponentManager::Private::clearConflictFor(const QString &id)
     if (ownsConflict && (!conflictOwnerId.isEmpty() || hasConflictPending || !conflictReason.isEmpty())) {
         hasConflictPending = false;
         conflictPending = Selection{};
-        conflictReason.clear();
+        conflictReason = StateText();
+        conflictToken = 0;
         conflictOwnerId.clear();
         conflictChanged = true;
     }
@@ -733,9 +806,8 @@ void ComponentManager::Private::clearConflictFor(const QString &id)
         q->conflictReasonChanged();
     }
     if (!ownsAlternatives) return;
-    const bool hadAlternatives = !alternatives.isEmpty() || !alternativeOps.isEmpty() || !alternativesOwnerId.isEmpty();
+    const bool hadAlternatives = !alternativeOps.isEmpty() || !alternativesOwnerId.isEmpty();
     if (!hadAlternatives) return;
-    alternatives.clear();
     alternativeOps.clear();
     const bool ownerChanged = !alternativesOwnerId.isEmpty();
     alternativesOwnerId.clear();
@@ -749,13 +821,13 @@ void ComponentManager::Private::clearAlternatives()
 }
 
 bool ComponentManager::Private::loadInstance(const QString &id, GameInstance *instance,
-                                             components::Plan *plan, QString *errorOut) const
+                                             components::Plan *plan, StateText *errorOut) const
 {
     InstanceStore *s = storePtr();
     s->load();
     const auto found = s->instance(id);
     if (!found.isValid()) {
-        if (errorOut) *errorOut = QStringLiteral("找不到游戏实例。");
+        if (errorOut) *errorOut = componentText("components.error.instance_not_found");
         return false;
     }
     components::Plan current = components::current(found);
@@ -776,34 +848,39 @@ bool ComponentManager::Private::guardAllows(const QString &id)
     if (!guard) return true;
     const auto text = guard(id).trimmed();
     if (text.isEmpty()) return true;
-    return fail(text);
+    return fail(StateText::raw(text));
 }
 
-bool ComponentManager::Private::fail(const QString &message)
+bool ComponentManager::Private::fail(const StateText &message)
 {
     setError(message);
     setStatus(message);
     return false;
 }
 
-bool ComponentManager::Private::succeed(const QString &message)
+bool ComponentManager::Private::succeed(const StateText &message)
 {
-    setError(QString());
+    setError(StateText());
     setStatus(message);
     return true;
 }
 
 bool ComponentManager::Private::applyPlan(const QString &id, const components::Plan &next,
-                                          const QString &successStatus, bool *written)
+                                          const StateText &successStatus, bool *written)
 {
     if (written) *written = false;
     QString storeError;
     if (!storePtr()->applyComponents(id, next, &storeError)) {
-        const auto detail = !storeError.isEmpty() ? storeError : QStringLiteral("保存实例索引失败");
-        return fail(QStringLiteral("无法保存组件变更：") + detail);
+        return fail(storeError.isEmpty()
+            ? StateText(i18n::message("components.error.save_components_failed",
+                                      {i18n::message("components.error.save_index_failed").render()}))
+            : StateText::dynamicText([storeError] {
+                  return i18n::message("components.error.save_components_failed",
+                                       {storeError}).render();
+              }));
     }
     if (written) *written = true;
-    setError(QString());
+    setError(StateText());
     setStatus(successStatus);
     q->changed(id);
     return true;
@@ -878,15 +955,15 @@ bool ComponentManager::action(const QString &id, const QString &op, const QStrin
     if (operation == QStringLiteral("reload")) return d->reload(id);
     if (operation == QStringLiteral("opengame")) return d->openDirectory(id, false);
     if (operation == QStringLiteral("openlibraries")) return d->openDirectory(id, true);
-    if (d->busy) return d->fail(QStringLiteral("正在安装或修复组件，完成前不能修改组件。"));
+    if (d->busy) return d->fail(componentText("components.error.busy_modify"));
     if (!d->guardAllows(id)) return false;
     if (d->session.active && !d->session.id.isEmpty() && d->session.id != id)
-        return d->fail(QStringLiteral("另一个实例的安装面板正在使用，请先关闭后再操作。"));
+        return d->fail(componentText("components.error.other_session_busy"));
     if (operation == QStringLiteral("toggle")) return d->toggle(id, key);
     if (operation == QStringLiteral("remove")) return d->remove(id, key);
     if (operation == QStringLiteral("up") || operation == QStringLiteral("down")) {
         int index = -1;
-        if (!parsePatchKey(key, &index)) return d->fail(QStringLiteral("只能上下移动补丁行。"));
+        if (!parsePatchKey(key, &index)) return d->fail(componentText("components.error.patch_move_only"));
         return d->movePatch(id, index, operation == QStringLiteral("up"));
     }
     if (operation == QStringLiteral("patch")) return d->addPatch(id, value);
@@ -898,21 +975,21 @@ bool ComponentManager::action(const QString &id, const QString &op, const QStrin
         return d->rollback(id);
     }
     if (operation == QStringLiteral("repair")) return d->repair(id);
-    return d->fail(QStringLiteral("不支持的操作：%1").arg(op));
+    return d->fail(componentText("components.error.unsupported_action").arg(op));
 }
 
 bool ComponentManager::Private::reload(const QString &id)
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     if (busy) {
         q->changed(id);
         return true;
     }
     clearConflictFor(id);
-    succeed(QStringLiteral("已刷新实例组件信息。"));
+    succeed(componentText("components.status.reloaded"));
     q->changed(id);
     return true;
 }
@@ -921,35 +998,35 @@ bool ComponentManager::Private::openDirectory(const QString &id, bool libraries)
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     const QString gameRoot = gameRootFor(instance, plan);
     const QString target = libraries
         ? (gameRoot.isEmpty() ? QString() : QDir(gameRoot).filePath(QStringLiteral("libraries")))
         : instance.directory;
     if (target.isEmpty() || !QFileInfo(target).isDir()) {
-        return fail(libraries ? QStringLiteral("找不到共享 libraries 目录：%1").arg(target)
-                               : QStringLiteral("找不到实例目录：%1").arg(target));
+        return fail(libraries ? componentText("components.error.libraries_dir_missing").arg(target)
+                               : componentText("components.error.instance_dir_missing").arg(target));
     }
     const QUrl url = QUrl::fromLocalFile(target);
     const bool opened = hasOpenUrl ? openUrl(url) : QDesktopServices::openUrl(url);
-    if (!opened) return fail(QStringLiteral("无法打开目录：%1").arg(QDir::toNativeSeparators(target)));
-    return succeed(libraries ? QStringLiteral("已打开共享 libraries 目录。") : QStringLiteral("已打开实例目录。"));
+    if (!opened) return fail(componentText("components.error.open_dir_failed").arg(QDir::toNativeSeparators(target)));
+    return succeed(libraries ? componentText("components.status.opened_libraries") : componentText("components.status.opened_instance_dir"));
 }
 
 bool ComponentManager::Private::rollback(const QString &id)
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
-    if (!instance.hasPreviousComponents) return fail(QStringLiteral("没有可撤销的上次变更。"));
+    if (!instance.hasPreviousComponents) return fail(componentText("components.error.no_rollback"));
     QString storeError;
     if (!storePtr()->rollbackComponents(id, &storeError)) {
-        const auto detail = !storeError.isEmpty() ? storeError : QStringLiteral("恢复上次组件失败");
-        return fail(QStringLiteral("无法撤销上次变更：") + detail);
+        const auto detail = !storeError.isEmpty() ? storeError : componentText("components.error.restore_previous_failed");
+        return fail(componentText("components.error.rollback_failed").arg(detail));
     }
-    succeed(QStringLiteral("已撤销上次变更，恢复为变更前的组件。"));
+    succeed(componentText("components.status.rollback_done"));
     q->changed(id);
     return true;
 }
@@ -973,7 +1050,7 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     const QString rowKey = key.trimmed();
     const QString gameRoot = gameRootFor(instance, plan);
@@ -981,9 +1058,9 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
     clearConflictFor(id);
 
     if (rowKey == QStringLiteral("minecraft"))
-        return fail(QStringLiteral("基础 Minecraft 不能禁用或删除。"));
+        return fail(componentText("components.error.minecraft_required"));
     if (rowKey == QStringLiteral("lwjgl"))
-        return fail(QStringLiteral("必要 LWJGL 不能禁用或删除；可切换同代兼容版本或跟随版本。"));
+        return fail(componentText("components.error.lwjgl_required_toggle"));
 
     const OptiFineCatalog *catalog = installer && installer->optiFineCatalog().loaded
         ? &installer->optiFineCatalog() : nullptr;
@@ -996,7 +1073,7 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
             // 禁用：切回原版（或已安装的独立 OptiFine 版本目录）。
             const QString baseDir = baseDirectoryFor(plan, profiles, gameRoot);
             if (baseDir.isEmpty() || !QFileInfo(baseDir).isDir()) {
-                return fail(QStringLiteral("找不到原版 Minecraft %1 的版本目录，无法禁用加载器；请先修复或通过安装面板重新安装原版。").arg(plan.minecraft));
+                return fail(componentText("components.error.vanilla_dir_missing_disable_loader").arg(plan.minecraft));
             }
             components::Plan next = plan;
             QString target = baseDir;
@@ -1028,25 +1105,34 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
             next.disabledLoaderVersion = plan.loaderVersion;
             next.loader = QStringLiteral("none");
             next.loaderVersion.clear();
-            const QString targetText = optiFineActive && next.optiFine.isEmpty()
-                ? QStringLiteral("已禁用 %1，并同时禁用依赖它的 OptiFine %2（保留以便恢复）；当前使用 Minecraft %3。")
-                      .arg(loaderDisplayName(activeLoader), plan.optiFine, plan.minecraft)
-                : QStringLiteral("已禁用 %1 %2；当前使用 %3。")
-                      .arg(loaderDisplayName(activeLoader), plan.loaderVersion,
-                           next.optiFine.isEmpty()
-                               ? QStringLiteral("独立 OptiFine %1").arg(next.optiFine)
-                               : QStringLiteral("Minecraft ") + plan.minecraft);
+            StateText targetText;
+            if (optiFineActive && next.optiFine.isEmpty()) {
+                targetText = componentText("components.status.loader_disabled_with_optifine")
+                                 .arg(loaderDisplayName(activeLoader), plan.optiFine, plan.minecraft);
+            } else {
+                const StateText target = next.optiFine.isEmpty()
+                    ? StateText::dynamicText([optiFine = next.optiFine] {
+                          return i18n::message("components.common.standalone_optifine", {optiFine}).render();
+                      })
+                    : StateText::raw(QStringLiteral("Minecraft ") + plan.minecraft);
+                const QString loaderName = loaderDisplayName(activeLoader);
+                const QString loaderVersion = plan.loaderVersion;
+                targetText = StateText::dynamicText([loaderName, loaderVersion, target] {
+                    return i18n::message("components.status.loader_disabled",
+                                         {loaderName, loaderVersion, target.render()}).render();
+                });
+            }
             return applyPlan(id, next, targetText);
         }
         // 启用：从禁用槽恢复；需要已安装的同版本加载器 profile，组合 OptiFine 还需要受管模组缓存。
         const QString disabledLoader = canonicalLoader(plan.disabledLoader);
         if (disabledLoader == QStringLiteral("none")) {
-            return fail(QStringLiteral("没有可恢复的模组加载器；请使用安装面板选择并安装。"));
+            return fail(componentText("components.error.no_loader_to_restore"));
         }
         const QString disabledVersion = normalizeLoaderVersion(disabledLoader, plan.minecraft, plan.disabledLoaderVersion);
         const Profile *loaderProfile = findLoaderProfile(profiles, plan.minecraft, disabledLoader, disabledVersion);
         if (!loaderProfile) {
-            return fail(QStringLiteral("未找到已安装的 %1 版本目录；请使用安装面板安装后再启用。")
+            return fail(componentText("components.error.loader_dir_not_installed")
                             .arg(loaderVersionText(disabledLoader, disabledVersion)));
         }
         if (loaderProfile->bootstrap && components::hasCoreChange(plan)) return fail(bootstrapCoreMessage());
@@ -1067,21 +1153,22 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
                 next.disabledLoaderVersion.clear();
                 next.versionDirectory = loaderProfile->directory;
                 return applyPlan(id, next,
-                                 QStringLiteral("已启用 %1，并恢复 OptiFine %2 组合模组。")
+                                 componentText("components.status.loader_enabled_with_optifine")
                                      .arg(loaderVersionText(disabledLoader, disabledVersion), plan.optiFine));
             }
             // 冲突或需要安装组合模组：说明原因，提供兼容候选，保留现状。
             Selection pending{plan.minecraft, disabledLoader, disabledVersion, plan.optiFine};
-            QString reason;
+            StateText reason;
             if (!comboLoader) {
-                reason = !compat.reason.isEmpty() ? compat.reason : compat.summary;
+                reason = StateText::raw(!compat.reason.isEmpty() ? compat.reason : compat.summary);
                 if (reason.isEmpty())
-                    reason = QStringLiteral("OptiFine %1 与 %2 没有发布方兼容依据。").arg(plan.optiFine, loaderDisplayName(disabledLoader));
+                    reason = componentText("components.error.optifine_loader_no_compat").arg(plan.optiFine, loaderDisplayName(disabledLoader));
             } else if (!compat.installable()) {
-                reason = (!compat.reason.isEmpty() ? compat.reason : compat.summary)
-                    + QStringLiteral(" 因此未启用 %1，实例保持原状。").arg(loaderDisplayName(disabledLoader));
+                reason = componentText("components.status.loader_not_enabled_reason")
+                    .arg(!compat.reason.isEmpty() ? compat.reason : compat.summary,
+                         loaderDisplayName(disabledLoader));
             } else {
-                reason = QStringLiteral("启用 %1 与 OptiFine %2 的组合需要受管的官方组合模组，当前实例缓存中没有可复用的受管模组；请通过安装面板安装并应用。")
+                reason = componentText("components.error.loader_optifine_combo_not_cached")
                              .arg(loaderVersionText(disabledLoader, disabledVersion), plan.optiFine);
             }
             const auto candidates = candidatesFor(plan, pending, catalog, false);
@@ -1093,7 +1180,7 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
         next.disabledLoader.clear();
         next.disabledLoaderVersion.clear();
         next.versionDirectory = loaderProfile->directory;
-        return applyPlan(id, next, QStringLiteral("已启用 %1。").arg(loaderVersionText(disabledLoader, disabledVersion)));
+        return applyPlan(id, next, componentText("components.status.loader_enabled").arg(loaderVersionText(disabledLoader, disabledVersion)));
     }
 
     // ---- OptiFine ----
@@ -1109,7 +1196,7 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
             if (!loaderActive) {
                 const QString baseDir = baseDirectoryFor(plan, profiles, gameRoot);
                 if (baseDir.isEmpty() || !QFileInfo(baseDir).isDir()) {
-                    return fail(QStringLiteral("找不到原版 Minecraft %1 的版本目录，无法禁用 OptiFine；请先修复或通过安装面板重新安装原版。").arg(plan.minecraft));
+                    return fail(componentText("components.error.vanilla_dir_missing_disable_optifine").arg(plan.minecraft));
                 }
                 next.versionDirectory = baseDir;
                 next.optiFineMod.clear();
@@ -1118,7 +1205,7 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
                 const Profile *loaderProfile = findLoaderProfile(profiles, plan.minecraft, loader, plan.loaderVersion);
                 if (loaderProfile) next.versionDirectory = loaderProfile->directory;
             }
-            return applyPlan(id, next, QStringLiteral("已禁用 OptiFine %1（保留以便恢复）；当前使用 %2。")
+            return applyPlan(id, next, componentText("components.status.optifine_disabled")
                                              .arg(plan.optiFine,
                                                   loaderActive ? loaderVersionText(loader, plan.loaderVersion)
                                                                : QStringLiteral("Minecraft ") + plan.minecraft));
@@ -1126,7 +1213,7 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
         // 启用：从禁用槽恢复。
         const QString build = plan.disabledOptiFine;
         if (build.isEmpty()) {
-            return fail(QStringLiteral("没有可恢复的 OptiFine；请使用安装面板选择并安装。"));
+            return fail(componentText("components.error.no_optifine_to_restore"));
         }
         const auto of = optiFineBuild(plan.minecraft, build, build.contains(QStringLiteral("_pre")));
         if (loaderActive) {
@@ -1139,20 +1226,20 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
                 components::Plan next = plan;
                 next.optiFine = build;
                 next.disabledOptiFine.clear();
-                return applyPlan(id, next, QStringLiteral("已启用 OptiFine %1（%2 组合模组）。")
+                return applyPlan(id, next, componentText("components.status.optifine_enabled_combo")
                                                  .arg(build, loaderDisplayName(loader)));
             }
             Selection pending{plan.minecraft, loader, plan.loaderVersion, build};
-            QString reason;
+            StateText reason;
             if (!comboLoader) {
-                reason = !compat.reason.isEmpty() ? compat.reason : compat.summary;
+                reason = StateText::raw(!compat.reason.isEmpty() ? compat.reason : compat.summary);
                 if (reason.isEmpty())
-                    reason = QStringLiteral("OptiFine %1 与 %2 没有发布方兼容依据。").arg(build, loaderDisplayName(loader));
+                    reason = componentText("components.error.optifine_loader_no_compat").arg(build, loaderDisplayName(loader));
             } else if (!compat.installable()) {
-                reason = (!compat.reason.isEmpty() ? compat.reason : compat.summary)
-                    + QStringLiteral(" 因此未启用 OptiFine %1，实例保持原状。").arg(build);
+                reason = componentText("components.status.optifine_not_enabled_reason")
+                    .arg(!compat.reason.isEmpty() ? compat.reason : compat.summary, build);
             } else {
-                reason = QStringLiteral("启用 OptiFine %1 的 %2 组合需要受管的官方组合模组，当前实例缓存中没有可复用的受管模组；请通过安装面板安装并应用。")
+                reason = componentText("components.error.optifine_combo_not_cached")
                              .arg(build, loaderDisplayName(loader));
             }
             const auto candidates = candidatesFor(plan, pending, catalog, false);
@@ -1163,7 +1250,7 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
         if (!standalone) {
             Selection pending{plan.minecraft, QStringLiteral("none"), QString(), build};
             const auto candidates = candidatesFor(plan, pending, catalog, false);
-            const QString reason = QStringLiteral("独立 OptiFine %1 的版本目录尚未安装；请通过安装面板安装后再启用。").arg(build);
+            const StateText reason = componentText("components.error.standalone_optifine_not_installed").arg(build);
             return reportConflict(id, pending, reason, candidates);
         }
         components::Plan next = plan;
@@ -1172,59 +1259,59 @@ bool ComponentManager::Private::toggle(const QString &id, const QString &key)
         next.versionDirectory = standalone->directory;
         next.optiFineMod.clear();
         next.optiFineHash.clear();
-        return applyPlan(id, next, QStringLiteral("已启用独立 OptiFine %1（版本目录 %2）。")
+        return applyPlan(id, next, componentText("components.status.standalone_optifine_enabled")
                                          .arg(build, standalone->id));
     }
 
     // ---- 替换客户端 JAR ----
     if (rowKey == QStringLiteral("replacement")) {
-        if (plan.replacement.isEmpty()) return fail(QStringLiteral("当前没有设置替换客户端 JAR；请选择一个本地 JAR。"));
+        if (plan.replacement.isEmpty()) return fail(componentText("components.error.no_replacement"));
         if (plan.replacementEnabled) {
             components::Plan next = plan;
             next.replacementEnabled = false;
-            return applyPlan(id, next, QStringLiteral("已禁用替换客户端 JAR；禁用项保留在实例组件中但不参与运行。"));
+            return applyPlan(id, next, componentText("components.status.replacement_disabled"));
         }
-        if (effectiveBootstrap(plan, profiles)) return fail(bootstrapCoreMessage() + QStringLiteral(" 未启用替换 JAR。"));
-        const QString replacementLabel = QStringLiteral("替换客户端 JAR %1")
+        if (effectiveBootstrap(plan, profiles)) return fail(componentText("components.replacement.bootstrap_blocked_toggle"));
+        const QString replacementLabel = componentText("components.replacement.label")
             .arg(plan.replacementName.size() > 0 ? plan.replacementName : shortHash(plan.replacement));
-        const QString replacementProblem =
+        const StateText replacementProblem =
             coreArtifactProblem(instance.directory, plan.replacement, replacementLabel);
-        if (replacementProblem.size() > 0) return fail(replacementProblem);
+        if (!replacementProblem.isEmpty()) return fail(replacementProblem);
         components::Plan next = plan;
         next.replacementEnabled = true;
-        return applyPlan(id, next, QStringLiteral("已启用替换客户端 JAR：%1。")
+        return applyPlan(id, next, componentText("components.status.replacement_enabled")
                                          .arg(!plan.replacementName.isEmpty() ? plan.replacementName : plan.replacement));
     }
 
     // ---- 补丁 ----
     int patchIndex = -1;
     if (parsePatchKey(rowKey, &patchIndex)) {
-        if (patchIndex < 0 || patchIndex >= plan.patches.size()) return fail(QStringLiteral("补丁不存在：%1").arg(rowKey));
+        if (patchIndex < 0 || patchIndex >= plan.patches.size()) return fail(componentText("components.error.patch_not_found").arg(rowKey));
         const auto &patch = plan.patches.at(patchIndex);
-        if (patch.hash.isEmpty()) return fail(QStringLiteral("补丁缺少有效内容，不能启用。"));
+        if (patch.hash.isEmpty()) return fail(componentText("components.error.patch_missing_content"));
         if (patch.enabled) {
             components::Plan next = plan;
             next.patches[patchIndex].enabled = false;
-            return applyPlan(id, next, QStringLiteral("已禁用补丁 %1；禁用项不参与客户端 JAR 合成。").arg(patch.name));
+            return applyPlan(id, next, componentText("components.status.patch_disabled").arg(patch.name));
         }
-        if (effectiveBootstrap(plan, profiles)) return fail(bootstrapCoreMessage() + QStringLiteral(" 未启用补丁。"));
-        const QString patchLabel = QStringLiteral("补丁 %1")
+        if (effectiveBootstrap(plan, profiles)) return fail(componentText("components.patch.bootstrap_blocked_toggle"));
+        const QString patchLabel = componentText("components.patch.label")
             .arg(patch.name.size() > 0 ? patch.name : shortHash(patch.hash));
-        const QString patchProblem = coreArtifactProblem(instance.directory, patch.hash, patchLabel);
-        if (patchProblem.size() > 0) return fail(patchProblem);
+        const StateText patchProblem = coreArtifactProblem(instance.directory, patch.hash, patchLabel);
+        if (!patchProblem.isEmpty()) return fail(patchProblem);
         components::Plan next = plan;
         next.patches[patchIndex].enabled = true;
-        return applyPlan(id, next, QStringLiteral("已启用补丁 %1（后列出的补丁优先）。").arg(patch.name));
+        return applyPlan(id, next, componentText("components.status.patch_enabled").arg(patch.name));
     }
 
-    return fail(QStringLiteral("未知的组件行：%1").arg(key));
+    return fail(componentText("components.error.unknown_row").arg(key));
 }
 
 bool ComponentManager::Private::remove(const QString &id, const QString &key)
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     const QString rowKey = key.trimmed();
     const QString gameRoot = gameRootFor(instance, plan);
@@ -1232,16 +1319,16 @@ bool ComponentManager::Private::remove(const QString &id, const QString &key)
     clearConflictFor(id);
 
     if (rowKey == QStringLiteral("minecraft"))
-        return fail(QStringLiteral("基础 Minecraft 不能禁用或删除。"));
+        return fail(componentText("components.error.minecraft_required"));
     if (rowKey == QStringLiteral("lwjgl"))
-        return fail(QStringLiteral("必要 LWJGL 不能禁用或删除。"));
+        return fail(componentText("components.error.lwjgl_required_remove"));
 
     if (rowKey == QStringLiteral("loader")) {
         const QString loader = canonicalLoader(plan.loader);
-        if (loader == QStringLiteral("none")) return fail(QStringLiteral("当前没有模组加载器可移除。"));
+        if (loader == QStringLiteral("none")) return fail(componentText("components.error.no_loader_to_remove"));
         const QString baseDir = baseDirectoryFor(plan, profiles, gameRoot);
         if (baseDir.isEmpty() || !QFileInfo(baseDir).isDir()) {
-            return fail(QStringLiteral("找不到原版 Minecraft %1 的版本目录，无法移除加载器；请先修复或通过安装面板重新安装原版。").arg(plan.minecraft));
+            return fail(componentText("components.error.vanilla_dir_missing_remove_loader").arg(plan.minecraft));
         }
         components::Plan next = plan;
         QString target = baseDir;
@@ -1279,19 +1366,19 @@ bool ComponentManager::Private::remove(const QString &id, const QString &key)
         next.versionDirectory = target;
         return applyPlan(id, next,
                          optiFineRemoved
-                             ? QStringLiteral("已移除 %1，并一并移除依赖它的 OptiFine 组合模组；当前使用 Minecraft %2。")
+                             ? componentText("components.status.loader_removed_with_optifine")
                                    .arg(loaderDisplayName(loader), plan.minecraft)
-                             : QStringLiteral("已移除 %1（共用版本目录保留给其他实例）；当前使用 %2。")
+                             : componentText("components.status.loader_removed")
                                    .arg(loaderDisplayName(loader),
                                         !next.optiFine.isEmpty()
-                                            ? QStringLiteral("独立 OptiFine %1").arg(next.optiFine)
+                                            ? componentText("components.common.standalone_optifine").arg(next.optiFine)
                                             : QStringLiteral("Minecraft ") + plan.minecraft));
     }
 
     if (rowKey == QStringLiteral("optifine")) {
         const bool anything = !plan.optiFine.isEmpty() || !plan.disabledOptiFine.isEmpty()
             || !plan.optiFineMod.isEmpty() || !plan.optiFineHash.isEmpty();
-        if (!anything) return fail(QStringLiteral("当前没有可移除的 OptiFine。"));
+        if (!anything) return fail(componentText("components.error.no_optifine_to_remove"));
         components::Plan next = plan;
         const bool wasActive = !plan.optiFine.isEmpty();
         const QString build = wasActive ? plan.optiFine : plan.disabledOptiFine;
@@ -1302,50 +1389,50 @@ bool ComponentManager::Private::remove(const QString &id, const QString &key)
         if (wasActive && canonicalLoader(plan.loader) == QStringLiteral("none")) {
             const QString baseDir = baseDirectoryFor(plan, profiles, gameRoot);
             if (baseDir.isEmpty() || !QFileInfo(baseDir).isDir()) {
-                return fail(QStringLiteral("找不到原版 Minecraft %1 的版本目录，无法移除 OptiFine；请先修复原版。").arg(plan.minecraft));
+                return fail(componentText("components.error.vanilla_dir_missing_remove_optifine").arg(plan.minecraft));
             }
             next.versionDirectory = baseDir;
         }
         return applyPlan(id, next,
-                         !build.isEmpty() ? QStringLiteral("已移除 OptiFine；缓存保留供以后使用。")
-                                                       : QStringLiteral("已移除 OptiFine 组件；当前没有 OptiFine。"));
+                         !build.isEmpty() ? componentText("components.status.optifine_removed_cached")
+                                                       : componentText("components.status.optifine_removed"));
     }
 
     if (rowKey == QStringLiteral("replacement")) {
-        if (plan.replacement.isEmpty()) return fail(QStringLiteral("当前没有替换客户端 JAR 可移除。"));
+        if (plan.replacement.isEmpty()) return fail(componentText("components.error.no_replacement_to_remove"));
         components::Plan next = plan;
         next.replacement.clear();
         next.replacementName.clear();
         next.replacementEnabled = true;
-        return applyPlan(id, next, QStringLiteral("已移除替换客户端 JAR；缓存保留供以后使用。"));
+        return applyPlan(id, next, componentText("components.status.replacement_removed"));
     }
 
     int patchIndex = -1;
     if (parsePatchKey(rowKey, &patchIndex)) {
-        if (patchIndex < 0 || patchIndex >= plan.patches.size()) return fail(QStringLiteral("补丁不存在：%1").arg(rowKey));
+        if (patchIndex < 0 || patchIndex >= plan.patches.size()) return fail(componentText("components.error.patch_not_found").arg(rowKey));
         components::Plan next = plan;
         const QString name = next.patches.at(patchIndex).name.isEmpty()
-            ? QStringLiteral("补丁 %1").arg(patchIndex + 1) : next.patches.at(patchIndex).name;
+            ? componentText("components.patch.label").arg(patchIndex + 1) : next.patches.at(patchIndex).name;
         next.patches.removeAt(patchIndex);
-        return applyPlan(id, next, QStringLiteral("已移除补丁 %1；缓存保留供以后使用。").arg(name));
+        return applyPlan(id, next, componentText("components.status.patch_removed").arg(name));
     }
 
-    return fail(QStringLiteral("未知的组件行：%1").arg(key));
+    return fail(componentText("components.error.unknown_row").arg(key));
 }
 
 bool ComponentManager::Private::movePatch(const QString &id, int index, bool up)
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     clearConflictFor(id);
-    if (index < 0 || index >= plan.patches.size()) return fail(QStringLiteral("补丁不存在：patch:%1").arg(index));
-    if (up && index == 0) return fail(QStringLiteral("补丁已在最前，无法上移。"));
-    if (!up && index + 1 >= plan.patches.size()) return fail(QStringLiteral("补丁已在最后，无法下移。"));
+    if (index < 0 || index >= plan.patches.size()) return fail(componentText("components.error.patch_not_found").arg(QStringLiteral("patch:%1").arg(index)));
+    if (up && index == 0) return fail(componentText("components.error.patch_already_first"));
+    if (!up && index + 1 >= plan.patches.size()) return fail(componentText("components.error.patch_already_last"));
     components::Plan next = plan;
     next.patches.swapItemsAt(index, up ? index - 1 : index + 1);
-    return applyPlan(id, next, QStringLiteral("已调整补丁顺序：补丁 %1 移到第 %2 位；后列出的补丁优先。")
+    return applyPlan(id, next, componentText("components.status.patch_moved")
                                      .arg(index + 1).arg(up ? index : index + 2));
 }
 
@@ -1353,7 +1440,7 @@ bool ComponentManager::Private::addPatch(const QString &id, const QString &value
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     clearConflictFor(id);
     const QString rawValue = value.trimmed();
@@ -1366,17 +1453,17 @@ bool ComponentManager::Private::addPatch(const QString &id, const QString &value
         const bool localHost = host.size() == 0
             || host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0;
         if (!selectedUrl.isLocalFile() || !localHost || selectedUrl.hasQuery() || selectedUrl.hasFragment())
-            return fail(QStringLiteral("只接受本机普通文件，不支持该地址：%1").arg(rawValue));
+            return fail(componentText("components.error.only_local_file_unsupported_url").arg(rawValue));
     }
     const QString path = pathFromValue(value);
-    if (path.size() == 0) return fail(QStringLiteral("请选择要添加的补丁 JAR。"));
+    if (path.size() == 0) return fail(componentText("components.error.choose_patch_jar"));
     const QFileInfo file(path);
     if (file.isSymLink())
-        return fail(QStringLiteral("只接受本机普通文件，不接受符号链接：%1").arg(path));
-    if (!file.isFile()) return fail(QStringLiteral("找不到补丁文件：%1").arg(path));
+        return fail(componentText("components.error.only_local_file_no_symlink").arg(path));
+    if (!file.isFile()) return fail(componentText("components.error.patch_file_missing").arg(path));
     const QString gameRoot = gameRootFor(instance, plan);
     const QList<Profile> profiles = scanProfiles(gameRoot);
-    if (effectiveBootstrap(plan, profiles)) return fail(bootstrapCoreMessage() + QStringLiteral(" 补丁未添加。"));
+    if (effectiveBootstrap(plan, profiles)) return fail(componentText("components.patch.bootstrap_blocked_add"));
     // 同哈希补丁若已在列表中且受管缓存缺失/损坏，重新选择同一 JAR 属于补缓存，
     // 不是重复添加；先记下恢复前的缓存状态，导入后再决定恢复或按原规则拒绝。
     const QString sourceHash = sha256HexOfFile(file.absoluteFilePath());
@@ -1388,36 +1475,37 @@ bool ComponentManager::Private::addPatch(const QString &id, const QString &value
         }
     }
     const QString existingLabel = existingIndex >= 0
-        ? QStringLiteral("补丁 %1").arg(plan.patches.at(existingIndex).name.size() > 0
+        ? componentText("components.patch.label").arg(plan.patches.at(existingIndex).name.size() > 0
                                             ? plan.patches.at(existingIndex).name
                                             : shortHash(sourceHash))
         : QString();
     const bool existingBroken = existingIndex >= 0
-        && coreArtifactProblem(instance.directory, sourceHash, existingLabel).size() > 0;
+        && !coreArtifactProblem(instance.directory, sourceHash, existingLabel).isEmpty();
     // 受管缓存的安全校验与恢复（含 blob 自身是符号链接时只移除链接入口再写回普通
     // 文件）集中在 importArtifact；这里不删除任何文件，也不跟随链接。
     QString hash;
     QString importError;
     if (!components::importArtifact(instance.directory, file.absoluteFilePath(), &hash, &importError)) {
-        return fail(!importError.isEmpty() ? QStringLiteral("无法导入补丁：") + importError
-                                                  : QStringLiteral("无法导入补丁：文件不是可用的 JAR/ZIP。"));
+        return fail(!importError.isEmpty()
+                        ? componentText("components.error.patch_import_failed").arg(importError)
+                        : componentText("components.error.patch_import_invalid_archive"));
     }
     if (existingIndex >= 0) {
         // 缓存原本正常：按原规则拒绝重复添加。
-        if (!existingBroken) return fail(QStringLiteral("该补丁已在列表中：%1").arg(file.fileName()));
+        if (!existingBroken) return fail(componentText("components.error.patch_duplicate").arg(file.fileName()));
         // 缓存原本缺失/损坏/是符号链接：导入已补回，核对后报告恢复，不改启用状态与历史。
-        const QString restoreProblem = coreArtifactProblem(instance.directory, hash, existingLabel);
-        if (restoreProblem.size() > 0) return fail(restoreProblem);
-        return succeed(QStringLiteral("已恢复补丁 %1 的缓存（SHA256 %2）；启用状态未改动，可重新启用。")
+        const StateText restoreProblem = coreArtifactProblem(instance.directory, hash, existingLabel);
+        if (!restoreProblem.isEmpty()) return fail(restoreProblem);
+        return succeed(componentText("components.status.patch_cache_restored")
                            .arg(existingLabel, shortHash(hash)));
     }
     components::Patch patch;
     patch.hash = hash;
-    patch.name = file.fileName().isEmpty() ? QStringLiteral("补丁.jar") : file.fileName();
+    patch.name = file.fileName().isEmpty() ? i18n::source("components.patch.default_file_name") : file.fileName();
     patch.enabled = true;
     components::Plan next = plan;
     next.patches.append(patch);
-    return applyPlan(id, next, QStringLiteral("已添加补丁 %1（SHA256 %2）；后列出的补丁优先。")
+    return applyPlan(id, next, componentText("components.status.patch_added")
                                      .arg(patch.name, shortHash(hash)));
 }
 
@@ -1425,7 +1513,7 @@ bool ComponentManager::Private::replaceClient(const QString &id, const QString &
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     clearConflictFor(id);
     const QString rawValue = value.trimmed();
@@ -1438,29 +1526,30 @@ bool ComponentManager::Private::replaceClient(const QString &id, const QString &
         const bool localHost = host.size() == 0
             || host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0;
         if (!selectedUrl.isLocalFile() || !localHost || selectedUrl.hasQuery() || selectedUrl.hasFragment())
-            return fail(QStringLiteral("只接受本机普通文件，不支持该地址：%1").arg(rawValue));
+            return fail(componentText("components.error.only_local_file_unsupported_url").arg(rawValue));
     }
     const QString path = pathFromValue(value);
-    if (path.size() == 0) return fail(QStringLiteral("请选择要替换客户端的本地 JAR。"));
+    if (path.size() == 0) return fail(componentText("components.error.choose_replacement_jar"));
     const QFileInfo file(path);
     if (file.isSymLink())
-        return fail(QStringLiteral("只接受本机普通文件，不接受符号链接：%1").arg(path));
-    if (!file.isFile()) return fail(QStringLiteral("找不到替换 JAR 文件：%1").arg(path));
+        return fail(componentText("components.error.only_local_file_no_symlink").arg(path));
+    if (!file.isFile()) return fail(componentText("components.error.replacement_file_missing").arg(path));
     const QString gameRoot = gameRootFor(instance, plan);
     const QList<Profile> profiles = scanProfiles(gameRoot);
-    if (effectiveBootstrap(plan, profiles)) return fail(bootstrapCoreMessage() + QStringLiteral(" 替换 JAR 未设置。"));
+    if (effectiveBootstrap(plan, profiles)) return fail(componentText("components.replacement.bootstrap_blocked_set"));
     QString hash;
     QString importError;
     if (!components::importArtifact(instance.directory, file.absoluteFilePath(), &hash, &importError)) {
-        return fail(!importError.isEmpty() ? QStringLiteral("无法导入替换 JAR：") + importError
-                                                  : QStringLiteral("无法导入替换 JAR：文件不是可用的 JAR/ZIP。"));
+        return fail(!importError.isEmpty()
+                        ? componentText("components.error.replacement_import_failed").arg(importError)
+                        : componentText("components.error.replacement_import_invalid_archive"));
     }
     components::Plan next = plan;
     next.replacement = hash;
-    next.replacementName = file.fileName().isEmpty() ? QStringLiteral("客户端替换.jar") : file.fileName();
+    next.replacementName = file.fileName().isEmpty() ? i18n::source("components.replacement.default_file_name") : file.fileName();
     next.replacementEnabled = true;
-    if (next == plan) return succeed(QStringLiteral("替换客户端 JAR 未变化。"));
-    return applyPlan(id, next, QStringLiteral("已设置替换客户端 JAR：%1（SHA256 %2）；替换在实例内生效，共享原版 JAR 不变。")
+    if (next == plan) return succeed(componentText("components.status.replacement_unchanged"));
+    return applyPlan(id, next, componentText("components.status.replacement_set")
                                      .arg(next.replacementName, shortHash(hash)));
 }
 
@@ -1468,7 +1557,7 @@ bool ComponentManager::Private::changeLwjgl(const QString &id, const QString &va
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     clearConflictFor(id);
     const QString gameRoot = gameRootFor(instance, plan);
@@ -1477,47 +1566,47 @@ bool ComponentManager::Private::changeLwjgl(const QString &id, const QString &va
         ? QStringList() : components::lwjglChoices(gameRoot, versionData);
     const QString wanted = value.trimmed();
     if (wanted.isEmpty()) {
-        if (plan.lwjgl.isEmpty()) return succeed(QStringLiteral("LWJGL 已跟随版本默认。"));
+        if (plan.lwjgl.isEmpty()) return succeed(componentText("components.status.lwjgl_already_default"));
         components::Plan next = plan;
         next.lwjgl.clear();
-        return applyPlan(id, next, QStringLiteral("已恢复 LWJGL 跟随版本默认。"));
+        return applyPlan(id, next, componentText("components.status.lwjgl_follow_default"));
     }
-    if (wanted == plan.lwjgl) return succeed(QStringLiteral("LWJGL 已是 %1。").arg(wanted));
+    if (wanted == plan.lwjgl) return succeed(componentText("components.status.lwjgl_already_version").arg(wanted));
     if (!choices.contains(wanted)) {
-        return fail(QStringLiteral("不能把 LWJGL 切到 %1：只可选择本机已核对可用的同代兼容版本（%2），或传空串跟随版本。")
-                        .arg(wanted, choices.isEmpty() ? QStringLiteral("当前没有可用候选")
-                                                              : choices.join(QStringLiteral("、"))));
+        return fail(componentText("components.error.lwjgl_invalid_choice")
+                        .arg(wanted, choices.isEmpty() ? componentText("components.common.no_lwjgl_candidates")
+                                                              : choices.join(componentText("components.common.list_separator"))));
     }
     components::Plan next = plan;
     next.lwjgl = wanted;
-    return applyPlan(id, next, QStringLiteral("已切换 LWJGL 到 %1（同代兼容、本机文件齐全；仅影响本实例）。").arg(wanted));
+    return applyPlan(id, next, componentText("components.status.lwjgl_switched").arg(wanted));
 }
 
 bool ComponentManager::Private::adoptLocalVersion(const QString &id, const QString &value)
 {
     GameInstance instance;
     components::Plan plan;
-    QString loadError;
+    StateText loadError;
     if (!loadInstance(id, &instance, &plan, &loadError)) return fail(loadError);
     clearConflictFor(id);
     const QString raw = pathFromValue(value);
-    if (raw.isEmpty()) return fail(QStringLiteral("请选择本机已安装的版本目录。"));
+    if (raw.isEmpty()) return fail(componentText("components.error.choose_local_version_dir"));
     const QString gameRoot = gameRootFor(instance, plan);
-    if (gameRoot.isEmpty()) return fail(QStringLiteral("无法确定游戏目录，不能采用本机版本。"));
+    if (gameRoot.isEmpty()) return fail(componentText("components.error.game_dir_unknown"));
     QFileInfo dirInfo(raw);
-    if (!dirInfo.isDir()) return fail(QStringLiteral("找不到本机版本目录：%1").arg(raw));
+    if (!dirInfo.isDir()) return fail(componentText("components.error.local_version_dir_missing").arg(raw));
     const QString dir = QDir::cleanPath(dirInfo.absoluteFilePath());
     const QString versionsRoot = QDir::cleanPath(QDir(gameRoot).filePath(QStringLiteral("versions")));
     if (!dir.startsWith(versionsRoot + QLatin1Char('/'))
         || dir.mid(versionsRoot.size() + 1).contains(QLatin1Char('/'))) {
-        return fail(QStringLiteral("只能采用当前游戏目录 versions 下已安装的版本目录：%1").arg(dir));
+        return fail(componentText("components.error.local_version_dir_outside").arg(dir));
     }
     const QList<Profile> profiles = scanProfiles(gameRoot);
     const Profile *profile = findProfileByDirectory(profiles, dir);
-    if (!profile) return fail(QStringLiteral("所选版本目录无法读取为可用的游戏版本：%1").arg(dir));
+    if (!profile) return fail(componentText("components.error.local_version_invalid").arg(dir));
     const bool sameGameVersion = profile->baseId == plan.minecraft;
     if (QDir::cleanPath(QFileInfo(plan.versionDirectory).absoluteFilePath()) == dir) {
-        return succeed(QStringLiteral("实例已在使用该版本：%1。").arg(profileTitle(*profile)));
+        return succeed(componentText("components.status.local_version_already").arg(profileTitle(*profile)));
     }
     if (profile->bootstrap && components::hasCoreChange(plan)) return fail(bootstrapCoreMessage());
     const OptiFineCatalog *catalog = installer && installer->optiFineCatalog().loaded
@@ -1582,9 +1671,9 @@ bool ComponentManager::Private::adoptLocalVersion(const QString &id, const QStri
             next.optiFineHash.clear();
         }
     }
-    QString done = QStringLiteral("已采用本机已安装版本：%1；不下载、不新建实例。").arg(profileTitle(*profile));
+    StateText done = componentText("components.status.local_version_adopted").arg(profileTitle(*profile));
     if (!sameGameVersion) {
-        done += QStringLiteral("（更换了游戏版本：旧版本的 LWJGL 覆盖与禁用槽不沿用；补丁与替换 JAR 保留，可回滚撤销。）");
+        done = componentText("components.status.local_version_adopted_with_version_change").arg(profileTitle(*profile));
     }
     return applyPlan(id, next, done);
 }

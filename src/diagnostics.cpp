@@ -1,4 +1,5 @@
 #include "diagnostics.h"
+#include "i18n.h"
 #include "launch.h"
 
 #include <QDir>
@@ -17,11 +18,11 @@ QString sanitize(const QString &text)
     // 先按项目统一脱敏，再剔除可能出现的查询参数、长十六进制/Base64 串与设备码样式。
     QString out = redactSecrets(text);
     out.replace(QRegularExpression(QStringLiteral(R"([?&](?:code|device_code|user_code|access_token|refresh_token|id_token|otc|state|code_verifier)=[^\s&"']*)")),
-                QStringLiteral("?[已隐藏]"));
+                i18n::text("app.diagnostics.redact.query"));
     out.replace(QRegularExpression(QStringLiteral(R"(\b[A-Z0-9]{4,6}-[A-Z0-9]{4,6}\b)")),
-                QStringLiteral("[设备码已隐藏]"));
+                i18n::text("app.diagnostics.redact.device_code"));
     out.replace(QRegularExpression(QStringLiteral(R"(\b[A-Za-z0-9._~+/=-]{40,}\b)")),
-                QStringLiteral("[凭据已隐藏]"));
+                i18n::text("app.diagnostics.redact.credential"));
     out.remove(QChar('\r'));
     out.replace(QChar('\n'), QStringLiteral(" "));
     if (out.size() > 400) out.truncate(400);

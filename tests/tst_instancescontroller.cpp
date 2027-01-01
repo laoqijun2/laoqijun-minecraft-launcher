@@ -1,5 +1,6 @@
 #include "instancescontroller.h"
 #include "catalog.h"
+#include "i18n.h"
 #include "checksettings.h"
 #include "diagnostics.h"
 #include "instances.h"
@@ -115,6 +116,12 @@ struct TempEnvHome {
         if (hadHome) qputenv("HOME", oldHome); else qunsetenv("HOME");
         if (hadXdg) qputenv("XDG_DATA_HOME", oldXdg); else qunsetenv("XDG_DATA_HOME");
     }
+};
+
+// 语言热切换用例结束后恢复简体中文，避免影响后续用例的中文断言。
+struct RestoreChineseLanguage {
+    RestoreChineseLanguage() { i18n::selectLanguage(QStringLiteral("zh_CN")); }
+    ~RestoreChineseLanguage() { i18n::selectLanguage(QStringLiteral("zh_CN")); }
 };
 
 InstancesControllerOptions optionsFor(const Sample &sample, const QString &instancesFile)
@@ -1578,6 +1585,216 @@ private slots:
                  qPrintable(controller.launchFailureReason()));
         QVERIFY(controller.runningInstanceId().isEmpty());
         QVERIFY(!QFileInfo::exists(capture + "/args.txt"));
+    }
+
+    // 语言热切换：默认 badge/status 与窗口偏好提示都是启动器自有文案，读取时按当前语言渲染；
+    // 切换只发只读通知，不重新读取/发布实例索引，也不改变检查与启动状态。
+    void defaultStateTextsRetranslateOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        const QString zhBadge = controller.badgeText();
+        const QString zhStatus = controller.statusText();
+        const QString zhWindowText = controller.windowPreferenceText();
+        const QString zhWindowHint = controller.windowPreferenceHint();
+        QCOMPARE(zhBadge, i18n::text("instance.badge.waiting"));
+        QCOMPARE(zhStatus, i18n::text("instance.status.check_no_change"));
+        QVERIFY(!zhWindowText.isEmpty());
+        QSignalSpy statusSpy(&controller, &InstancesController::statusChanged);
+        QSignalSpy instancesSpy(&controller, &InstancesController::instancesChanged);
+        QSignalSpy windowSpy(&controller, &InstancesController::windowPreferenceChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(statusSpy.count() >= 1, "语言切换应通知 badge/status 刷新");
+        QVERIFY2(windowSpy.count() >= 1, "语言切换应通知窗口偏好提示刷新");
+        QCOMPARE(controller.badgeText(), i18n::text("instance.badge.waiting"));
+        QCOMPARE(controller.statusText(), i18n::text("instance.status.check_no_change"));
+        QVERIFY2(controller.badgeText() != zhBadge, qPrintable(controller.badgeText()));
+        QVERIFY2(controller.statusText() != zhStatus, qPrintable(controller.statusText()));
+        QVERIFY2(controller.windowPreferenceText() != zhWindowText,
+                 qPrintable(controller.windowPreferenceText()));
+        QVERIFY2(controller.windowPreferenceHint() != zhWindowHint,
+                 qPrintable(controller.windowPreferenceHint()));
+        // 只读通知：不重新读取或发布实例索引，也不改变检查状态。
+        QCOMPARE(instancesSpy.count(), 0);
+        QVERIFY(!controller.checking());
+        QVERIFY(!controller.running());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(controller.badgeText(), zhBadge);
+        QCOMPARE(controller.statusText(), zhStatus);
+        QCOMPARE(controller.windowPreferenceText(), zhWindowText);
+    }
+
+    // 操作错误与状态栏是启动器自有文案：语言切换后重译，操作结果与实例索引保持原样。
+    void actionErrorRetranslatesOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        QVERIFY(!controller.selectInstance(QStringLiteral("missing-instance")));
+        const QString zhError = controller.actionError();
+        QCOMPARE(zhError, i18n::text("instance.error.select_valid_instance"));
+        QCOMPARE(controller.statusText(), zhError);
+        QSignalSpy actionSpy(&controller, &InstancesController::actionErrorChanged);
+        QSignalSpy statusSpy(&controller, &InstancesController::statusChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(actionSpy.count() >= 1, "语言切换应通知操作错误刷新");
+        QVERIFY2(statusSpy.count() >= 1, "语言切换应通知状态栏刷新");
+        QVERIFY2(controller.actionError() != zhError, qPrintable(controller.actionError()));
+        QCOMPARE(controller.actionError(), i18n::text("instance.error.select_valid_instance"));
+        QCOMPARE(controller.statusText(), controller.actionError());
+        // 操作没有重放：实例索引与选择仍是原来的空态。
+        QCOMPARE(controller.instanceCount(), 0);
+        QVERIFY(controller.currentInstanceId().isEmpty());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(controller.actionError(), zhError);
+    }
+
+    // 可从本控制器生成的启动阶段/原因/建议/检查报告在语言切换后重译；
+    // 启动状态、启动次数、检查进行中的状态与游戏目录都保持不变。
+    void launchPhaseTextsRetranslateOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        DeferredCheck deferred;
+        controller.setOptionsReadinessCheck([&deferred](const QString &, const QString &,
+                                                        const ReadinessOptions &) {
+            return deferred.future;
+        });
+        controller.setGamePath(sample.version);
+        controller.setJavaPath(sample.java);
+        controller.startCheck();
+        QVERIFY(controller.checking());
+        QVERIFY(!controller.launch());
+        QCOMPARE(controller.launchState(), QString("failed"));
+        QCOMPARE(controller.launchPhaseText(), i18n::text("instance.launch.title.cannot_start"));
+        QCOMPARE(controller.launchDetail(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchFailureReason(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchSuggestion(), i18n::text("instance.launch.suggestion.wait_check"));
+        QCOMPARE(controller.badgeText(), i18n::text("instance.badge.needs_action"));
+        const QString zhPhase = controller.launchPhaseText();
+        const QString zhReason = controller.launchFailureReason();
+        const QString zhSuggestion = controller.launchSuggestion();
+        const QStringList zhIssues = controller.issues();
+        QCOMPARE(zhIssues.size(), 2);
+        const QString zhDiagnostics = controller.diagnosticsText();
+        const int launchCount = controller.launchCount();
+        const QString gamePath = controller.gamePath();
+        QSignalSpy launchSpy(&controller, &InstancesController::launchChanged);
+        QSignalSpy reportSpy(&controller, &InstancesController::reportChanged);
+        QSignalSpy diagnosticsSpy(&controller, &InstancesController::diagnosticsChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(launchSpy.count() >= 1, "语言切换应通知启动阶段刷新");
+        QVERIFY2(reportSpy.count() >= 1, "语言切换应通知检查报告刷新");
+        QVERIFY2(diagnosticsSpy.count() >= 1, "语言切换应通知诊断文本刷新");
+        QCOMPARE(controller.launchPhaseText(), i18n::text("instance.launch.title.cannot_start"));
+        QCOMPARE(controller.launchDetail(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchFailureReason(), i18n::text("instance.launch.reason.checking"));
+        QCOMPARE(controller.launchSuggestion(), i18n::text("instance.launch.suggestion.wait_check"));
+        QCOMPARE(controller.badgeText(), i18n::text("instance.badge.needs_action"));
+        QCOMPARE(controller.statusText(), i18n::text("instance.launch.reason.checking"));
+        QVERIFY2(controller.launchPhaseText() != zhPhase, qPrintable(controller.launchPhaseText()));
+        QVERIFY2(controller.launchFailureReason() != zhReason,
+                 qPrintable(controller.launchFailureReason()));
+        QVERIFY2(controller.launchSuggestion() != zhSuggestion,
+                 qPrintable(controller.launchSuggestion()));
+        const QStringList enIssues = controller.issues();
+        QCOMPARE(enIssues.size(), 2);
+        QVERIFY2(enIssues.at(0) != zhIssues.at(0), qPrintable(enIssues.at(0)));
+        QVERIFY2(enIssues.at(0).startsWith(i18n::text("instance.report.reason_prefix")),
+                 qPrintable(enIssues.at(0)));
+        QVERIFY2(enIssues.at(0).endsWith(i18n::text("instance.launch.reason.checking")),
+                 qPrintable(enIssues.at(0)));
+        QVERIFY2(controller.diagnosticsText() != zhDiagnostics, "诊断文本应随语言重译");
+        // 启动/检查状态保持不变：语言切换不取消检查、不重新发起启动、不改变目标。
+        QCOMPARE(controller.launchState(), QString("failed"));
+        QCOMPARE(controller.launchCount(), launchCount);
+        QVERIFY(controller.checking());
+        QCOMPARE(controller.gamePath(), gamePath);
+        QVERIFY(!controller.running());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(controller.launchDetail(), zhReason);
+        QCOMPARE(controller.issues(), zhIssues);
+        deferred.finish(readyReport(sample));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.checking(), 5000);
+    }
+
+    // 列表行与实例详情中由启动器生成的说明（加载器、Java、就绪状态）随语言切换重译；
+    // 实例索引与当前选择不变，不重扫磁盘也不改变就绪状态。
+    void listAndDetailTextsRetranslateOnLanguageChange()
+    {
+        TempEnvHome home;
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        sample.complete();
+        InstancesController controller(optionsFor(sample, sample.temp.filePath("instances.json")));
+        controller.setJavaPath(sample.java);
+        controller.setGamePath(sample.version);
+        controller.startCheck();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.createInstance(QString()));
+        QCOMPARE(controller.instanceCount(), 1);
+        InstancesModel *model = controller.model();
+        QCOMPARE(model->rowCount(), 1);
+        const QString id = controller.currentInstanceId();
+        QVERIFY(!id.isEmpty());
+        const QModelIndex row = model->index(0, 0);
+        const QString zhLoader = model->data(row, InstancesModel::LoaderTextRole).toString();
+        const QString zhJava = model->data(row, InstancesModel::JavaTextRole).toString();
+        const QString zhTip = model->data(row, InstancesModel::JavaTipRole).toString();
+        const QString zhReady = model->data(row, InstancesModel::ReadyTextRole).toString();
+        QCOMPARE(zhLoader, i18n::text("instance.loader.vanilla"));
+        QCOMPARE(zhReady, i18n::text("instance.state.ready"));
+        QVERIFY(!zhJava.isEmpty());
+        QVERIFY(!zhTip.isEmpty());
+        QCOMPARE(controller.currentInstanceLoaderText(), zhLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("loaderText")).toString(), zhLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("javaText")).toString(), zhJava);
+        QSignalSpy modelSpy(model, &QAbstractItemModel::dataChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY2(modelSpy.count() >= 1, "语言切换应通知列表行文本刷新");
+        const QString enLoader = model->data(row, InstancesModel::LoaderTextRole).toString();
+        const QString enReady = model->data(row, InstancesModel::ReadyTextRole).toString();
+        QCOMPARE(enLoader, i18n::text("instance.loader.vanilla"));
+        QCOMPARE(enReady, i18n::text("instance.state.ready"));
+        QVERIFY2(enLoader != zhLoader, qPrintable(enLoader));
+        QVERIFY2(enReady != zhReady, qPrintable(enReady));
+        QVERIFY2(model->data(row, InstancesModel::JavaTextRole).toString() != zhJava,
+                 qPrintable(model->data(row, InstancesModel::JavaTextRole).toString()));
+        QVERIFY2(model->data(row, InstancesModel::JavaTipRole).toString() != zhTip,
+                 qPrintable(model->data(row, InstancesModel::JavaTipRole).toString()));
+        QCOMPARE(controller.currentInstanceLoaderText(), enLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("loaderText")).toString(), enLoader);
+        QCOMPARE(controller.instanceDetails(id).value(QStringLiteral("javaText")).toString(),
+                 model->data(row, InstancesModel::JavaTextRole).toString());
+        // 实例索引、选择与就绪状态都不因语言切换改变。
+        QCOMPARE(controller.instanceCount(), 1);
+        QCOMPARE(controller.currentInstanceId(), id);
+        QCOMPARE(controller.gamePath(), sample.version);
+        QVERIFY(controller.ready());
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(model->data(row, InstancesModel::LoaderTextRole).toString(), zhLoader);
+        QCOMPARE(model->data(row, InstancesModel::ReadyTextRole).toString(), zhReady);
     }
 };
 

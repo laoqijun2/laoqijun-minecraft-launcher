@@ -1,12 +1,17 @@
 #include "auth.h"
 
 #include "diagnostics.h"
+#include "i18n.h"
 #include "launch.h"
 
-#if defined(__has_include)
-#  if __has_include("auth_local.h")
-#    include "auth_local.h"
-#    define LAUNCHER_HAS_LOCAL_CLIENT_ID 1
+// 本地接入配置开关：qmake 传 DEFINES+=LAUNCHER_NO_LOCAL_AUTH 时整块跳过，连 auth_local.h
+// 是否存在的探测都不进行，彻底不读取本机配置；未定义时行为与原先完全一致。
+#if !defined(LAUNCHER_NO_LOCAL_AUTH)
+#  if defined(__has_include)
+#    if __has_include("auth_local.h")
+#      include "auth_local.h"
+#      define LAUNCHER_HAS_LOCAL_CLIENT_ID 1
+#    endif
 #  endif
 #endif
 
@@ -219,8 +224,8 @@ bool MicrosoftAuth::cancelIfRequested()
 {
     if (!cancelRequested.load()) return false;
     fail(MicrosoftAuthFailure::Cancelled,
-         QStringLiteral("已取消微软登录，本次没有切换身份。"),
-         QStringLiteral("可以重新登录微软账号，或手动改选已保存的离线账号。"));
+         i18n::text("accounts.common.cancel.reason"),
+         i18n::text("accounts.common.cancel.suggestion"));
     return true;
 }
 
@@ -275,24 +280,24 @@ bool MicrosoftAuth::send(const AuthRequest &request, AuthResponse *response)
     // 身份验证信息只发往官方服务：地址不符合时在本地拒绝，请求不会离开本机。
     if (!isOfficialAddress(request.url)) {
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("登录请求的目标不是官方服务，已中止本次登录。"),
-                    QStringLiteral("请检查网络设置后重试；启动器不会把登录凭据发往其他地址。"));
+                    i18n::text("accounts.auth.error.target_not_official"),
+                    i18n::text("accounts.auth.suggestion.target_not_official"));
     }
     if (!transport) {
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("没有可用的网络取数实现，无法完成微软登录。"),
-                    QStringLiteral("请重新启动启动器后重试。"));
+                    i18n::text("accounts.auth.error.no_transport"),
+                    i18n::text("accounts.auth.suggestion.no_transport"));
     }
     // 在调用取数实现期间暴露本轮登录的取消标志：真实取数据此 abort 在途请求。
     AuthCancelScope cancelScope(&cancelRequested);
     if (!transport(request, response)) {
         // 取消导致的中止按取消处理，不显示为网络失败。
         if (cancelIfRequested()) return false;
-        const auto detail = response->error.isEmpty() ? QStringLiteral("网络请求失败")
+        const auto detail = response->error.isEmpty() ? i18n::text("accounts.auth.error.network_request_failed")
                                                       : response->error;
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("无法连接 %1：%2").arg(request.url.host(), detail),
-                    QStringLiteral("检查网络连接后重试；也可以手动改选已保存的离线账号。"));
+                    i18n::text("accounts.auth.error.connect_failed").arg(request.url.host(), detail),
+                    i18n::text("accounts.auth.suggestion.connect_failed"));
     }
     return true;
 }
@@ -350,11 +355,8 @@ MicrosoftAuthResult MicrosoftAuth::signIn(MicrosoftAuthMode requested)
     if (!appConfig.configured()) {
         MicrosoftAuthResult result;
         result.failure = MicrosoftAuthFailure::MissingRegistration;
-        result.reason = redactSecrets(QStringLiteral(
-            "缺少项目自己的微软应用接入配置（Client ID），无法开始微软登录。"));
-        result.suggestion = QStringLiteral(
-            "配置项目应用的 Client ID 与 Minecraft 应用白名单后重试；"
-            "也可以手动改选已保存的离线账号。");
+        result.reason = redactSecrets(i18n::text("accounts.auth.error.missing_registration"));
+        result.suggestion = i18n::text("accounts.auth.suggestion.missing_registration");
         return result;
     }
     // 后台线程可能比「取消登录」点击更晚开始：先确认没有待处理的取消请求。
@@ -374,7 +376,7 @@ MicrosoftAuthResult MicrosoftAuth::signIn(MicrosoftAuthMode requested)
             // 不是身份的变化，失败原因会在设备码流程里重新说明。
             if (callbackUnavailable) {
                 clearFailure();
-                reportStatus(QStringLiteral("无法建立本地登录回调，改用设备码登录…"));
+                reportStatus(i18n::text("accounts.auth.status.callback_unavailable_fallback"));
                 if (!acquireByDeviceCode(&microsoftToken)) return failedResult();
             } else {
                 return failedResult();
@@ -404,18 +406,18 @@ MicrosoftAuthResult MicrosoftAuth::refresh(const QString &refreshToken)
     if (!appConfig.configured()) {
         MicrosoftAuthResult result;
         result.failure = MicrosoftAuthFailure::MissingRegistration;
-        result.reason = QStringLiteral("缺少项目自己的微软应用接入配置，无法刷新登录状态。");
-        result.suggestion = QStringLiteral("配置接入配置后重新登录微软账号，或手动改选离线账号。");
+        result.reason = i18n::text("accounts.auth.error.refresh_missing_registration");
+        result.suggestion = i18n::text("accounts.auth.suggestion.refresh_missing_registration");
         return result;
     }
     if (refreshToken.isEmpty()) {
         MicrosoftAuthResult result;
         result.failure = MicrosoftAuthFailure::Cancelled;
-        result.reason = QStringLiteral("没有保存的刷新令牌，需要重新登录微软账号。");
-        result.suggestion = QStringLiteral("重新登录微软账号；本次不会自动改用离线身份。");
+        result.reason = i18n::text("accounts.auth.error.refresh_no_token");
+        result.suggestion = i18n::text("accounts.auth.suggestion.refresh_no_token");
         return result;
     }
-    reportStatus(QStringLiteral("正在静默刷新微软登录状态…"));
+    reportStatus(i18n::text("accounts.auth.status.refreshing_silently"));
     AuthResponse response;
     QJsonObject json;
     if (!postForm(msauth::tokenEndpoint(appConfig.tenant),
@@ -425,21 +427,21 @@ MicrosoftAuthResult MicrosoftAuth::refresh(const QString &refreshToken)
                    {QStringLiteral("scope"), appConfig.scopes.join(' ')}},
                   &response, &json)) {
         fail(MicrosoftAuthFailure::RequestFailed,
-             QStringLiteral("刷新微软登录状态失败，无法连接官方服务。"),
-             QStringLiteral("请重新登录微软账号；本次不会自动改用离线身份。"));
+             i18n::text("accounts.auth.error.refresh_connect_failed"),
+             i18n::text("accounts.auth.suggestion.refresh_relogin"));
         return failedResult();
     }
     if (!response.success()) {
         fail(MicrosoftAuthFailure::RequestFailed,
-             QStringLiteral("刷新微软登录状态失败（HTTP %1）。").arg(response.status),
-             QStringLiteral("请重新登录微软账号；本次不会自动改用离线身份。"));
+             i18n::text("accounts.auth.error.refresh_http").arg(response.status),
+             i18n::text("accounts.auth.suggestion.refresh_relogin"));
         return failedResult();
     }
     const auto accessToken = json.value("access_token").toString();
     if (accessToken.isEmpty()) {
         fail(MicrosoftAuthFailure::InvalidResponse,
-             QStringLiteral("微软刷新令牌没有返回访问令牌。"),
-             QStringLiteral("请重新登录微软账号。"));
+             i18n::text("accounts.auth.error.refresh_no_access_token"),
+             i18n::text("accounts.auth.suggestion.relogin"));
         return failedResult();
     }
     MicrosoftIdentity identity;
@@ -455,18 +457,18 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
 {
     if (!callbacks) {
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("没有可用的本地回调实现，无法使用授权码登录。"),
-                    QStringLiteral("改用设备码登录方式，或检查本机网络设置后重试。"));
+                    i18n::text("accounts.auth.error.no_callback_impl"),
+                    i18n::text("accounts.auth.suggestion.no_callback_impl"));
     }
     QString callbackError;
     auto callback = callbacks(&callbackError);
     if (!callback) {
         callbackUnavailable = true;
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("无法在本地建立登录回调：%1")
-                        .arg(callbackError.isEmpty() ? QStringLiteral("监听端口不可用")
+                    i18n::text("accounts.auth.error.callback_setup_failed")
+                        .arg(callbackError.isEmpty() ? i18n::text("accounts.auth.error.callback_port_unavailable")
                                                      : callbackError),
-                    QStringLiteral("确认本机允许监听环回地址后重试，或改用设备码登录。"));
+                    i18n::text("accounts.auth.suggestion.callback_setup_failed"));
     }
     {
         std::lock_guard<std::mutex> lock(callbackMutex);
@@ -500,7 +502,7 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
     auto authorize = msauth::authorizeEndpoint(appConfig.tenant);
     authorize.setQuery(query);
 
-    reportStatus(QStringLiteral("正在等待系统浏览器完成微软登录…"));
+    reportStatus(i18n::text("accounts.auth.status.waiting_for_browser"));
     if (cancelIfRequested()) {
         callback->cancel();
         releaseCallback();
@@ -510,25 +512,25 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
         callback->cancel();
         releaseCallback();
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("无法打开系统浏览器，微软登录没有开始。"),
-                    QStringLiteral("确认系统默认浏览器可用后重试，或改用设备码登录。"));
+                    i18n::text("accounts.auth.error.browser_open_failed"),
+                    i18n::text("accounts.auth.suggestion.browser_open_failed"));
     }
 
     const auto answer = callback->wait();
     releaseCallback();
     if (cancelRequested.load() || answer.cancelled)
         return fail(MicrosoftAuthFailure::Cancelled,
-                    QStringLiteral("已取消微软登录，本次没有切换身份。"),
-                    QStringLiteral("可以重新登录微软账号，或手动改选已保存的离线账号。"));
+                    i18n::text("accounts.common.cancel.reason"),
+                    i18n::text("accounts.common.cancel.suggestion"));
     if (!answer.error.isEmpty())
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("等待系统浏览器授权失败：%1").arg(answer.error),
-                    QStringLiteral("重试登录；如果反复失败，检查本机是否允许监听环回地址。"));
-    diagnostics::append(QStringLiteral("auth"), QStringLiteral("本机回调已收到授权结果"));
+                    i18n::text("accounts.auth.error.browser_wait_failed").arg(answer.error),
+                    i18n::text("accounts.auth.suggestion.browser_wait_failed"));
+    diagnostics::append(QStringLiteral("auth"), i18n::text("accounts.auth.diagnostic.callback_received"));
     if (!answer.redirect.isValid())
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("没有收到有效的登录回调。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.invalid_callback"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
 
     const QUrlQuery redirected(answer.redirect);
     const auto error = redirected.queryItemValue(QStringLiteral("error"), QUrl::FullyDecoded);
@@ -536,25 +538,25 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
         if (error == QStringLiteral("access_denied")
             || error == QStringLiteral("consent_required")) {
             return fail(MicrosoftAuthFailure::Cancelled,
-                        QStringLiteral("你在浏览器中取消了微软登录授权。"),
-                        QStringLiteral("可以重新登录微软账号，或手动改选已保存的离线账号。"));
+                        i18n::text("accounts.auth.error.user_cancelled"),
+                        i18n::text("accounts.common.cancel.suggestion"));
         }
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("微软登录返回了错误，已中止本次登录。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.provider_error"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
     }
     if (redirected.queryItemValue(QStringLiteral("state"), QUrl::FullyDecoded) != state) {
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("登录回调的状态码不匹配，已中止本次登录。"),
-                    QStringLiteral("请重新登录；如果反复出现，先关闭其他登录窗口。"));
+                    i18n::text("accounts.auth.error.state_mismatch"),
+                    i18n::text("accounts.auth.suggestion.state_mismatch"));
     }
     const auto code = redirected.queryItemValue(QStringLiteral("code"), QUrl::FullyDecoded);
     if (code.isEmpty())
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("登录回调没有包含授权码。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.callback_missing_code"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
 
-    reportStatus(QStringLiteral("正在用授权码换取微软访问令牌…"));
+    reportStatus(i18n::text("accounts.auth.status.exchanging_code"));
     AuthResponse response;
     QJsonObject json;
     if (!postForm(msauth::tokenEndpoint(appConfig.tenant),
@@ -569,37 +571,34 @@ bool MicrosoftAuth::acquireByAuthorizationCode(QString *microsoftToken)
     }
     if (!response.success()) {
         diagnostics::append(QStringLiteral("auth"),
-                            QStringLiteral("授权码换取令牌失败：HTTP %1").arg(response.status));
+                            i18n::text("accounts.auth.diagnostic.code_exchange_failed").arg(response.status));
         // 不复述官方错误文本：其中可能含有这次登录的地址或参数；
         // 但 redirect_uri 不匹配需要给出可操作的注册指引。
         if (response.body.contains("redirect_uri")
             && response.body.contains("invalid_request")) {
             return fail(MicrosoftAuthFailure::RequestFailed,
-                        QStringLiteral("微软登录的重定向 URI 与应用注册不匹配（redirect_uri）。"),
-                        QStringLiteral(
-                            "请在 Microsoft Entra 应用的「公共客户端/本机」平台登记 http://localhost"
-                            "（无端口、无路径），启动器使用 http://localhost:<随机端口>/ 回调；"
-                            "保存后等待数分钟再重试，或改用设备码登录。"));
+                        i18n::text("accounts.auth.error.redirect_uri_mismatch"),
+                        i18n::text("accounts.auth.suggestion.redirect_uri_mismatch"));
         }
         // 不复述官方错误文本：其中可能含有这次登录的地址或参数。
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("微软登录请求失败（HTTP %1）。").arg(response.status),
-                    QStringLiteral("请重新登录微软账号；如果反复失败，检查网络后重试。"));
+                    i18n::text("accounts.auth.error.signin_http").arg(response.status),
+                    i18n::text("accounts.auth.suggestion.relogin_on_network_error"));
     }
     const auto token = json.value("access_token").toString();
     if (token.isEmpty())
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("微软登录没有返回访问令牌。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.signin_no_access_token"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
     *microsoftToken = token;
     pendingRefreshToken = json.value("refresh_token").toString();
-    diagnostics::append(QStringLiteral("auth"), QStringLiteral("授权码换取令牌成功"));
+    diagnostics::append(QStringLiteral("auth"), i18n::text("accounts.auth.diagnostic.code_exchange_success"));
     return true;
 }
 
 bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
 {
-    reportStatus(QStringLiteral("正在向微软登录服务申请设备码…"));
+    reportStatus(i18n::text("accounts.auth.status.requesting_device_code"));
     AuthResponse response;
     QJsonObject json;
     if (!postForm(msauth::deviceCodeEndpoint(appConfig.tenant),
@@ -611,8 +610,8 @@ bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
     if (!response.success()) {
         // 不复述官方错误文本：其中可能含有这次登录的地址或参数。
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("无法申请设备码（HTTP %1）。").arg(response.status),
-                    QStringLiteral("检查网络后重试；也可以改选已保存的离线账号。"));
+                    i18n::text("accounts.auth.error.device_code_request_failed").arg(response.status),
+                    i18n::text("accounts.auth.suggestion.device_code_request_failed"));
     }
     const auto deviceCode = json.value("device_code").toString();
     const auto userCode = json.value("user_code").toString();
@@ -623,28 +622,28 @@ bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
     int interval = json.value("interval").toInt(defaultPollIntervalSeconds);
     if (deviceCode.isEmpty() || userCode.isEmpty()) {
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("微软登录服务返回的设备码信息不完整。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.device_code_incomplete"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
     }
     // 显示或打开验证地址之前先确认它是微软的 HTTPS 官方入口：
     // 官方响应里的其他地址一律不展示、不打开。
     if (!msauth::isOfficialVerificationUri(verificationUri)) {
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("微软登录服务返回的验证地址不是官方入口，已中止本次登录。"),
-                    QStringLiteral("请重新登录微软账号；如果反复出现，检查网络设置。"));
+                    i18n::text("accounts.auth.error.verification_uri_not_official"),
+                    i18n::text("accounts.auth.suggestion.verification_uri_not_official"));
     }
     if (cancelIfRequested()) return false;
     if (interval < 0) interval = 0;
     if (deviceCodeHandler) deviceCodeHandler(userCode, verificationUri, expiresIn);
     diagnostics::append(QStringLiteral("auth"),
-                        QStringLiteral("设备码已签发，有效期 %1 秒").arg(expiresIn));
+                        i18n::text("accounts.auth.diagnostic.device_code_issued").arg(expiresIn));
 
-    reportStatus(QStringLiteral("正在等待系统浏览器完成微软登录…"));
+    reportStatus(i18n::text("accounts.auth.status.waiting_for_browser"));
     if (cancelIfRequested()) return false;
     if (!openBrowser || !openBrowser(verificationUri))
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("无法打开系统浏览器，微软登录没有开始。"),
-                    QStringLiteral("确认系统默认浏览器可用后重试。"));
+                    i18n::text("accounts.auth.error.browser_open_failed"),
+                    i18n::text("accounts.auth.suggestion.browser_open_failed_device_code"));
 
     QElapsedTimer elapsed;
     elapsed.start();
@@ -657,8 +656,8 @@ bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
         }
         if (elapsed.elapsed() >= budget) {
             return fail(MicrosoftAuthFailure::RequestFailed,
-                        QStringLiteral("等待微软登录授权超时。"),
-                        QStringLiteral("请重新登录微软账号；也可以改选已保存的离线账号。"));
+                        i18n::text("accounts.auth.error.device_code_wait_timeout"),
+                        i18n::text("accounts.auth.suggestion.device_code_wait_timeout"));
         }
         AuthResponse tokenResponse;
         QJsonObject tokenJson;
@@ -675,11 +674,11 @@ bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
             const auto token = tokenJson.value("access_token").toString();
             if (token.isEmpty())
                 return fail(MicrosoftAuthFailure::InvalidResponse,
-                            QStringLiteral("微软登录没有返回访问令牌。"),
-                            QStringLiteral("请重新登录微软账号。"));
+                            i18n::text("accounts.auth.error.signin_no_access_token"),
+                            i18n::text("accounts.auth.suggestion.relogin"));
             *microsoftToken = token;
             pendingRefreshToken = tokenJson.value("refresh_token").toString();
-            diagnostics::append(QStringLiteral("auth"), QStringLiteral("设备码换取令牌成功"));
+            diagnostics::append(QStringLiteral("auth"), i18n::text("accounts.auth.diagnostic.device_code_exchange_success"));
             return true;
         }
         const auto error = tokenJson.value("error").toString();
@@ -690,18 +689,18 @@ bool MicrosoftAuth::acquireByDeviceCode(QString *microsoftToken)
         }
         if (error == QStringLiteral("authorization_declined")) {
             return fail(MicrosoftAuthFailure::Cancelled,
-                        QStringLiteral("你在浏览器中取消了微软登录授权。"),
-                        QStringLiteral("可以重新登录微软账号，或手动改选已保存的离线账号。"));
+                        i18n::text("accounts.auth.error.user_cancelled"),
+                        i18n::text("accounts.common.cancel.suggestion"));
         }
         if (error == QStringLiteral("expired_token")) {
             return fail(MicrosoftAuthFailure::RequestFailed,
-                        QStringLiteral("微软登录代码已过期，本次没有完成登录。"),
-                        QStringLiteral("请重新登录微软账号获取新的代码。"));
+                        i18n::text("accounts.auth.error.device_code_expired"),
+                        i18n::text("accounts.auth.suggestion.device_code_expired"));
         }
         // 不复述官方错误文本：其中可能含有这次登录的地址或参数。
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("微软登录请求失败（HTTP %1）。").arg(tokenResponse.status),
-                    QStringLiteral("请重新登录微软账号；如果反复失败，检查网络后重试。"));
+                    i18n::text("accounts.auth.error.signin_http").arg(tokenResponse.status),
+                    i18n::text("accounts.auth.suggestion.relogin_on_network_error"));
     }
 }
 
@@ -709,7 +708,7 @@ bool MicrosoftAuth::exchangeForMinecraft(const QString &microsoftToken,
                                          MicrosoftIdentity *identity)
 {
     if (cancelIfRequested()) return false;
-    reportStatus(QStringLiteral("正在向 Xbox Live 验证微软账号…"));
+    reportStatus(i18n::text("accounts.auth.status.verifying_xbox_live"));
     AuthResponse response;
     QJsonObject json;
     const QJsonObject xboxLiveBody{
@@ -722,19 +721,19 @@ bool MicrosoftAuth::exchangeForMinecraft(const QString &microsoftToken,
     if (!postJson(msauth::xboxLiveEndpoint(), xboxLiveBody, &response, &json)) return false;
     if (!response.success()) {
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("Xbox Live 登录失败（HTTP %1）。").arg(response.status),
-                    QStringLiteral("重试微软登录；如果反复失败，检查网络后重试。"));
+                    i18n::text("accounts.auth.error.xbox_live_http").arg(response.status),
+                    i18n::text("accounts.auth.suggestion.retry_network"));
     }
     const auto xboxLiveToken = json.value("Token").toString();
     const auto userHash = xuiField(json, QStringLiteral("uhs"));
     auto xuid = xuiField(json, QStringLiteral("xid"));
     if (xboxLiveToken.isEmpty() || userHash.isEmpty())
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("Xbox Live 返回的身份信息不完整。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.xbox_live_incomplete"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
     if (cancelIfRequested()) return false;
 
-    reportStatus(QStringLiteral("正在确认 Xbox 身份…"));
+    reportStatus(i18n::text("accounts.auth.status.confirming_xbox_identity"));
     const QJsonObject xstsBody{
         {QStringLiteral("Properties"),
          QJsonObject{{QStringLiteral("SandboxId"), QStringLiteral("RETAIL")},
@@ -747,37 +746,35 @@ bool MicrosoftAuth::exchangeForMinecraft(const QString &microsoftToken,
         const auto xerr = json.value("XErr").toVariant().toLongLong();
         if (xerr == 2148916233) {
             return fail(MicrosoftAuthFailure::EntitlementUnconfirmed,
-                        QStringLiteral("无法确认游戏资格：这个微软账号还没有 Xbox 档案。"),
-                        QStringLiteral("先在微软网站创建 Xbox 账户后重试；"
-                                       "登录失败不会自动改用离线身份。"));
+                        i18n::text("accounts.auth.error.no_xbox_profile"),
+                        i18n::text("accounts.auth.suggestion.no_xbox_profile"));
         }
         if (xerr == 2148916235) {
             return fail(MicrosoftAuthFailure::RequestFailed,
-                        QStringLiteral("Xbox Live 在你所在的地区不可用。"),
-                        QStringLiteral("换用其他网络或账号后重试；"
-                                       "本次不会自动改用离线身份。"));
+                        i18n::text("accounts.auth.error.region_unavailable"),
+                        i18n::text("accounts.auth.suggestion.region_unavailable"));
         }
         if (xerr == 2148916238) {
             return fail(MicrosoftAuthFailure::RequestFailed,
-                        QStringLiteral("这个未成年账号需要先由家庭组允许 Xbox Live 登录。"),
-                        QStringLiteral("请家庭组管理员允许后重试；"
-                                       "本次不会自动改用离线身份。"));
+                        i18n::text("accounts.auth.error.child_account"),
+                        i18n::text("accounts.auth.suggestion.child_account"));
         }
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("Xbox 身份验证失败（HTTP %1%2）")
-                        .arg(response.status)
-                        .arg(xerr != 0 ? QStringLiteral("，XErr %1").arg(xerr) : QString()),
-                    QStringLiteral("重试微软登录；如果反复失败，检查网络后重试。"));
+                    xerr != 0
+                        ? i18n::text("accounts.auth.error.xbox_auth_http_xerr")
+                              .arg(response.status).arg(xerr)
+                        : i18n::text("accounts.auth.error.xbox_auth_http").arg(response.status),
+                    i18n::text("accounts.auth.suggestion.retry_network"));
     }
     const auto xstsToken = json.value("Token").toString();
     if (xstsToken.isEmpty())
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("Xbox 身份验证没有返回令牌。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.xbox_auth_no_token"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
     if (xuid.isEmpty()) xuid = xuiField(json, QStringLiteral("xid"));
     if (cancelIfRequested()) return false;
 
-    reportStatus(QStringLiteral("正在登录 Minecraft 官方服务…"));
+    reportStatus(i18n::text("accounts.auth.status.signing_in_minecraft"));
     const QJsonObject loginBody{
         {QStringLiteral("identityToken"),
          QStringLiteral("XBL3.0 x=%1;%2").arg(userHash, xstsToken)}};
@@ -785,54 +782,50 @@ bool MicrosoftAuth::exchangeForMinecraft(const QString &microsoftToken,
     if (!response.success()) {
         if (response.status == 401 || response.status == 403) {
             return fail(MicrosoftAuthFailure::EntitlementUnconfirmed,
-                        QStringLiteral("无法确认游戏资格：Minecraft 官方服务没有接受这次登录，"
-                                       "这个账号可能没有 Minecraft Java 版。"),
-                        QStringLiteral("确认使用的微软账号已购买游戏后重试；"
-                                       "本次不会自动改用离线身份。"));
+                        i18n::text("accounts.auth.error.minecraft_login_rejected"),
+                        i18n::text("accounts.auth.suggestion.minecraft_login_rejected"));
         }
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("Minecraft 登录失败（HTTP %1）。").arg(response.status),
-                    QStringLiteral("重试微软登录；如果反复失败，检查网络后重试。"));
+                    i18n::text("accounts.auth.error.minecraft_login_http").arg(response.status),
+                    i18n::text("accounts.auth.suggestion.retry_network"));
     }
     const auto minecraftToken = json.value("access_token").toString();
     if (minecraftToken.isEmpty())
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("Minecraft 登录没有返回访问令牌。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.minecraft_login_no_token"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
     if (cancelIfRequested()) return false;
 
-    reportStatus(QStringLiteral("正在确认 Minecraft 游戏资格…"));
+    reportStatus(i18n::text("accounts.auth.status.confirming_minecraft_entitlement"));
     if (!getJson(msauth::entitlementsEndpoint(), minecraftToken, &response, &json)) return false;
     if (!response.success()) {
         if (response.status == 401) {
             return fail(MicrosoftAuthFailure::RequestFailed,
-                        QStringLiteral("Minecraft 服务拒绝了登录令牌（HTTP 401）。"),
-                        QStringLiteral("请重新登录微软账号。"));
+                        i18n::text("accounts.auth.error.minecraft_token_rejected"),
+                        i18n::text("accounts.auth.suggestion.relogin"));
         }
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("无法确认 Minecraft 游戏资格（HTTP %1）。")
+                    i18n::text("accounts.auth.error.minecraft_entitlement_http")
                         .arg(response.status),
-                    QStringLiteral("重试微软登录；如果反复失败，检查网络后重试。"));
+                    i18n::text("accounts.auth.suggestion.retry_network"));
     }
     if (json.value("items").toArray().isEmpty()) {
         return fail(MicrosoftAuthFailure::EntitlementUnconfirmed,
-                    QStringLiteral("无法确认游戏资格：这个微软账号没有 Minecraft Java 版。"),
-                    QStringLiteral("确认账号已购买游戏后重试；"
-                                   "本次不会自动改用离线身份。"));
+                    i18n::text("accounts.auth.error.no_minecraft_java"),
+                    i18n::text("accounts.auth.suggestion.no_minecraft_java"));
     }
 
-    reportStatus(QStringLiteral("正在读取 Minecraft 档案…"));
+    reportStatus(i18n::text("accounts.auth.status.reading_minecraft_profile"));
     if (!getJson(msauth::profileEndpoint(), minecraftToken, &response, &json)) return false;
     if (response.status == 404) {
         return fail(MicrosoftAuthFailure::EntitlementUnconfirmed,
-                    QStringLiteral("无法确认游戏资格：这个账号没有 Minecraft 档案。"),
-                    QStringLiteral("确认账号已创建 Minecraft 档案后重试；"
-                                   "本次不会自动改用离线身份。"));
+                    i18n::text("accounts.auth.error.no_minecraft_profile"),
+                    i18n::text("accounts.auth.suggestion.no_minecraft_profile"));
     }
     if (!response.success())
         return fail(MicrosoftAuthFailure::RequestFailed,
-                    QStringLiteral("读取 Minecraft 档案失败（HTTP %1）。").arg(response.status),
-                    QStringLiteral("重试微软登录；如果反复失败，检查网络后重试。"));
+                    i18n::text("accounts.auth.error.minecraft_profile_http").arg(response.status),
+                    i18n::text("accounts.auth.suggestion.retry_network"));
 
     MicrosoftIdentity found;
     found.name = json.value("name").toString();
@@ -841,8 +834,8 @@ bool MicrosoftAuth::exchangeForMinecraft(const QString &microsoftToken,
     found.xuid = xuid;
     if (!found.isValid())
         return fail(MicrosoftAuthFailure::InvalidResponse,
-                    QStringLiteral("Minecraft 档案信息不完整。"),
-                    QStringLiteral("请重新登录微软账号。"));
+                    i18n::text("accounts.auth.error.minecraft_profile_incomplete"),
+                    i18n::text("accounts.auth.suggestion.relogin"));
     if (cancelIfRequested()) return false;
     *identity = found;
     return true;

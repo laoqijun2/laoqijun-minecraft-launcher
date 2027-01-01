@@ -1,5 +1,6 @@
 #include "downloadcontroller.h"
 
+#include "i18n.h"
 #include "java.h"
 #include "optifineinstall.h"
 #include "versiontypes.h"
@@ -23,19 +24,18 @@ namespace {
 QString loaderPrerequisiteNote(const QString &family)
 {
     if (family == QStringLiteral("Fabric Loader"))
-        return QStringLiteral("Fabric API：前置库，不随加载器安装；需要时在模组依赖中补齐");
+        return i18n::text("fetch.loader_note.fabric_api");
     if (family == QStringLiteral("Quilt Loader"))
-        return QStringLiteral("Quilt 标准库（QSL）：前置库，不随 Quilt Loader 安装；需要时在模组依赖中补齐");
+        return i18n::text("fetch.loader_note.quilt_qsl");
     if (family == QStringLiteral("Forge"))
-        return QStringLiteral("Forge 安装器：由启动器在隔离暂存目录自动运行，无需另行操作安装器；"
-                                 "安装器需要自带经典 zlib 的 Java 运行时（如 Temurin 17）");
+        return i18n::text("fetch.loader_note.forge");
     if (family == QStringLiteral("LiteLoader"))
-        return QStringLiteral("LiteLoader 模组（.litemod）：不随加载器安装；需要时放入实例的 mods 目录");
+        return i18n::text("fetch.loader_note.liteloader");
     if (family == QStringLiteral("Legacy Fabric"))
-        return QStringLiteral("Legacy Fabric API：前置库，不随 Legacy Fabric 安装；需要时在模组依赖中补齐");
+        return i18n::text("fetch.loader_note.legacy_fabric_api");
     if (family == QStringLiteral("NeoForge"))
-        return QStringLiteral("模组前置库：不随 NeoForge 安装；需要时在模组依赖中补齐");
-    return QStringLiteral("模组前置库：不随加载器安装；需要时在模组依赖中补齐");
+        return i18n::text("fetch.loader_note.neoforge_prereq");
+    return i18n::text("fetch.loader_note.generic_prereq");
 }
 
 QString compatibilityKeyFor(OptiFineCompatibilityStatus status)
@@ -57,6 +57,31 @@ QString optiFineDisplayName(const OptiFineBuild &build)
     return name.isEmpty() ? build.build : name;
 }
 
+// 稳定键消息列表按当前语言渲染；消息列表为空（外部/子模块只给了已渲染文本）时原样返回。
+QStringList renderMessages(const QVector<i18n::Message> &messages, const QStringList &fallback)
+{
+    if (messages.isEmpty()) return fallback;
+    QStringList out;
+    out.reserve(qMax(messages.size(), fallback.size()));
+    for (const auto &message : messages) out << message.render();
+    for (int i = messages.size(); i < fallback.size(); ++i) out << fallback.at(i);
+    return out;
+}
+
+QString sourceNameFor(const QString &sourceKey, const QString &fallback)
+{
+    DownloadSource source = DownloadSource::Official;
+    if (parseDownloadSource(sourceKey, &source)) return downloadSourceName(source);
+    return fallback;
+}
+
+QString sourceModeNameFor(const QString &modeKey, const QString &fallback)
+{
+    DownloadSourceMode mode = DownloadSourceMode::Auto;
+    if (parseDownloadSourceMode(modeKey, &mode)) return downloadSourceModeName(mode);
+    return fallback;
+}
+
 } // namespace
 
 DownloadController::DownloadController(QObject *parent)
@@ -71,9 +96,12 @@ DownloadController::DownloadController(const CatalogSetup &catalog, const Instal
     , m_installSetup(install)
 {
     m_model = new VersionListModel(this);
-    m_catalogSourceText = QStringLiteral("尚未读取版本清单");
-    m_optiFineStatus = QStringLiteral("请先选择一个版本");
-    m_installBlockedReason = QStringLiteral("请先选择版本并等待预览读取完成");
+    m_catalogSourceText = i18n::message("fetch.catalog.status.not_loaded");
+    m_optiFineStatus = i18n::text("fetch.optifine.status.select_version");
+    m_installBlockedReason = i18n::text("fetch.install.blocked.select_version_preview");
+    // 语言热切换：只重译已保存状态并发出只读通知，不重新取数、不重新安装。
+    if (I18n *context = I18n::instance())
+        connect(context, &I18n::languageChanged, this, &DownloadController::retranslate);
 }
 
 DownloadController::~DownloadController()
@@ -104,14 +132,9 @@ void DownloadController::setInstallSetup(const InstallSetup &setup)
         m_lastRequest = InstallRequest{};
         m_recoveries.clear();
         m_installState = QStringLiteral("idle");
-        m_installError.clear();
-        m_installRecoveryActions.clear();
-        m_installNotes.clear();
-        m_pausedFiles.clear();
+        m_failMessage.clear();
         m_installGated = false;
-        m_installResultMap.clear();
-        m_installSummaryText.clear();
-        m_installStatusText.clear();
+        m_resultAvailable = false;
         m_lastResult = InstallResult{};
         m_lastProgress = DownloadProgress{};
         m_progressPhase.clear();
@@ -144,6 +167,26 @@ void DownloadController::setDownloadOptions(const DownloadOptions &options)
     m_downloadOptions = options;
     m_downloadOptions.cancel.reset();
     m_downloadOptions.recoveries.clear();
+}
+
+void DownloadController::retranslate()
+{
+    // 语言热切换：全部由稳定状态/稳定键消息重算；不重新取数、不重新安装，
+    // 保留当前版本/加载器/OptiFine 选择、版本列表的搜索/过滤/折叠与编辑中的状态。
+    // 单一状态消息（catalog/preview/package/进度/失败原因）在 getter 读取时渲染；
+    // 复合文本（加载器状态、加载器族、OptiFine 列表与状态、安装分组、确认数据、
+    // 安装可用性、安装结果摘要/错误/恢复动作/暂停文件）在此按当前语言重算。
+    m_loaderStatus = buildLoaderStatus();
+    // updateOptiFineState() 同时按当前语言重算 OptiFine 列表/状态、加载器族、安装分组、
+    // 确认数据与安装可用性，并发出对应的只读通知（不取数、不安装、不改选择）。
+    updateOptiFineState();
+    // 只发只读 UI 通知：不触发加载、预览、安装或清空编辑；未变化的状态不重复广播。
+    emit catalogChanged();
+    emit selectionChanged();
+    emit previewChanged();
+    emit loaderSelectionChanged();
+    emit installStateChanged();
+    emit progressChanged();
 }
 
 // ============================================================================
@@ -181,7 +224,7 @@ void DownloadController::loadCatalog()
     const DownloadSourcePolicy source = m_catalogSetup.source;
     if (!fetch) {
         m_catalogLoading = false;
-        m_catalogError = QStringLiteral("未配置版本清单取数，无法读取官方版本清单");
+        m_catalogError = i18n::message("fetch.catalog.error.not_configured");
         emit catalogChanged();
         return;
     }
@@ -217,13 +260,15 @@ void DownloadController::applyCatalog(const Catalog &catalog)
     m_catalog = catalog;
     m_catalogLoading = false;
     m_catalogLoaded = catalog.ok();
-    m_catalogError = catalog.error;
+    m_catalogError = catalog.errorMessage.isEmpty() ? i18n::Message::raw(catalog.error)
+                                                    : catalog.errorMessage;
     m_catalogEmpty = catalog.ok() && catalog.versions.isEmpty();
     m_catalogNotes = catalog.notes;
+    m_catalogNoteMessages = catalog.noteMessages;
     if (catalog.ok()) {
         m_catalogSourceText = catalog.fromCache
-            ? QStringLiteral("Mojang 官方版本清单（本地缓存）")
-            : QStringLiteral("Mojang 官方版本清单（在线）");
+            ? i18n::message("fetch.catalog.source.local_cache")
+            : i18n::message("fetch.catalog.source.online");
         m_model->setVersions(catalog.versions, catalog.latestRelease, catalog.latestSnapshot);
         m_versionLookup.clear();
         for (const auto &version : catalog.versions) {
@@ -233,7 +278,7 @@ void DownloadController::applyCatalog(const Catalog &catalog)
             m_versionLookup.insert(version.id, entry);
         }
     } else if (m_model->versionCount() == 0) {
-        m_catalogSourceText = QStringLiteral("版本清单读取失败");
+        m_catalogSourceText = i18n::message("fetch.catalog.status.failed");
     }
     emit catalogChanged();
     if (!catalog.ok()) return;
@@ -382,8 +427,10 @@ void DownloadController::clearSelection()
     m_previewGated = false;
     m_previewGateError.clear();
     m_previewRecovery.clear();
+    m_previewRecoveryMessages.clear();
     m_loaderCatalogs.clear();
     m_loadersLoading = false;
+    m_loaderStatusOverride.clear();
     m_loaderStatus.clear();
     m_loaderFamilies.clear();
     m_loaderKind = LoaderKind::None;
@@ -398,7 +445,7 @@ void DownloadController::clearSelection()
     m_optiFinePackageCached = false;
     m_optiFinePackageMessage.clear();
     m_optiFinePackageProblem.clear();
-    m_optiFineStatus = QStringLiteral("请先选择一个版本");
+    m_optiFineStatus = i18n::text("fetch.optifine.status.select_version");
     m_optiFineBuilds.clear();
     m_optiFineCompat = OptiFineCompatibility{};
     m_allowMetadataSwitch = m_catalogSetup.allowMetadataSourceSwitch;
@@ -421,7 +468,54 @@ void DownloadController::resetPreviewState()
     m_previewGated = false;
     m_previewGateError.clear();
     m_previewRecovery.clear();
+    m_previewRecoveryMessages.clear();
     emit previewChanged();
+}
+
+QString DownloadController::catalogError() const
+{
+    return m_catalogError.render();
+}
+
+QString DownloadController::catalogSourceText() const
+{
+    return m_catalogSourceText.render();
+}
+
+QStringList DownloadController::catalogNotes() const
+{
+    return renderMessages(m_catalogNoteMessages, m_catalogNotes);
+}
+
+QString DownloadController::previewError() const
+{
+    return m_previewError.render();
+}
+
+QString DownloadController::previewGateError() const
+{
+    return m_previewGateError.render();
+}
+
+QStringList DownloadController::previewRecovery() const
+{
+    return renderMessages(m_previewRecoveryMessages, m_previewRecovery);
+}
+
+QString DownloadController::loaderError() const
+{
+    if (!m_preview.loaderErrorMessage.isEmpty()) return m_preview.loaderErrorMessage.render();
+    return m_preview.loaderError;
+}
+
+QString DownloadController::optiFinePackageMessage() const
+{
+    return m_optiFinePackageMessage.render();
+}
+
+QString DownloadController::optiFinePackageProblem() const
+{
+    return m_optiFinePackageProblem.render();
 }
 
 bool DownloadController::previewBlocked() const
@@ -441,18 +535,19 @@ QVariantMap DownloadController::preview() const
     map.insert(QStringLiteral("tag"), cls.tagLabel);
     map.insert(QStringLiteral("loaded"), p.loaded);
     map.insert(QStringLiteral("fromCache"), p.fromCache);
-    map.insert(QStringLiteral("error"), p.error);
+    map.insert(QStringLiteral("error"), previewError());
     map.insert(QStringLiteral("gated"), p.gated);
-    map.insert(QStringLiteral("gateCategory"), p.gateCategory);
-    map.insert(QStringLiteral("gateError"), p.gateError);
-    map.insert(QStringLiteral("recovery"), p.recovery);
+    // gateCategory 保存机器值；展示时按当前语言映射，原始值不进入文案表。
+    map.insert(QStringLiteral("gateCategory"), installCategoryDisplayName(p.gateCategory));
+    map.insert(QStringLiteral("gateError"), previewGateError());
+    map.insert(QStringLiteral("recovery"), previewRecovery());
     map.insert(QStringLiteral("javaDeclared"), p.javaDeclared);
     map.insert(QStringLiteral("javaMajor"), p.javaMajor);
     map.insert(QStringLiteral("javaComponent"), p.javaComponent);
     QVariantList categories;
     for (const auto &category : p.categories) {
         QVariantMap entry;
-        entry.insert(QStringLiteral("name"), category.name);
+        entry.insert(QStringLiteral("name"), installCategoryDisplayName(category.name));
         entry.insert(QStringLiteral("count"), category.count);
         entry.insert(QStringLiteral("bytes"), category.bytes);
         entry.insert(QStringLiteral("reusable"), category.reusable);
@@ -460,8 +555,12 @@ QVariantMap DownloadController::preview() const
         entry.insert(QStringLiteral("unknown"), category.unknown);
         entry.insert(QStringLiteral("bytesText"), formatInstallSize(category.bytes));
         entry.insert(QStringLiteral("summaryText"),
-                     category.bytes < 0 ? QStringLiteral("%1 项 · 大小未知").arg(category.count)
-                                        : QStringLiteral("%1 项 · %2").arg(category.count).arg(formatInstallSize(category.bytes)));
+                     category.bytes < 0
+                         ? i18n::text("fetch.preview.category_summary_unknown_size")
+                               .arg(QString::number(category.count))
+                         : i18n::text("fetch.preview.category_summary")
+                               .arg(QString::number(category.count),
+                                    formatInstallSize(category.bytes)));
         categories << entry;
     }
     map.insert(QStringLiteral("categories"), categories);
@@ -472,8 +571,8 @@ QVariantMap DownloadController::preview() const
     map.insert(QStringLiteral("reusableText"), formatInstallSize(p.reusableBytes));
     map.insert(QStringLiteral("downloadText"), formatInstallSize(p.downloadBytes));
     map.insert(QStringLiteral("unknownItems"), p.unknownItems);
-    map.insert(QStringLiteral("unknown"), p.unknown);
-    map.insert(QStringLiteral("notes"), p.notes);
+    map.insert(QStringLiteral("unknown"), renderMessages(p.unknownMessages, p.unknown));
+    map.insert(QStringLiteral("notes"), renderMessages(p.noteMessages, p.notes));
     map.insert(QStringLiteral("clientPath"), p.clientPath);
     map.insert(QStringLiteral("assetIndexId"), p.assetIndexId);
     map.insert(QStringLiteral("loggingPath"), p.loggingPath);
@@ -481,7 +580,7 @@ QVariantMap DownloadController::preview() const
     map.insert(QStringLiteral("loaderBuild"), p.loaderBuild);
     map.insert(QStringLiteral("loaderFullId"), p.loaderFullId);
     map.insert(QStringLiteral("loaderVersionDirectory"), p.loaderVersionDirectory);
-    map.insert(QStringLiteral("loaderError"), p.loaderError);
+    map.insert(QStringLiteral("loaderError"), loaderError());
     map.insert(QStringLiteral("previewLoading"), m_previewLoading);
     map.insert(QStringLiteral("previewReady"), previewReady());
     return map;
@@ -514,7 +613,7 @@ void DownloadController::requestPreview()
     if (!fetch) {
         m_previewLoading = false;
         m_preview = VersionPreview{};
-        m_previewError = QStringLiteral("未配置版本描述取数，无法读取版本 %1").arg(version.id);
+        m_previewError = i18n::message("fetch.preview.error.not_configured", {version.id});
         emit previewChanged();
         updateOptiFineState();
         return;
@@ -536,20 +635,25 @@ void DownloadController::applyPreview(const VersionPreview &preview)
 {
     m_previewLoading = false;
     m_preview = preview;
+    const auto errorMessage = preview.errorMessage.isEmpty()
+        ? i18n::Message::raw(preview.error) : preview.errorMessage;
+    const auto gateMessage = preview.gateErrorMessage.isEmpty()
+        ? i18n::Message::raw(preview.gateError) : preview.gateErrorMessage;
+    m_previewRecovery = preview.recovery;
+    m_previewRecoveryMessages = preview.recoveryMessages;
     if (preview.loaded) {
         m_previewError.clear();
         m_previewGated = preview.gated;
         m_previewGateError = preview.gated
-            ? (preview.gateError.isEmpty() ? preview.error : preview.gateError)
-            : QString();
-        m_previewRecovery = preview.recovery;
+            ? (preview.gateError.isEmpty() ? errorMessage : gateMessage)
+            : i18n::Message();
     } else {
-        m_previewError = preview.error.isEmpty() ? QStringLiteral("版本描述读取失败") : preview.error;
+        m_previewError = preview.error.isEmpty()
+            ? i18n::message("fetch.preview.error.failed") : errorMessage;
         m_previewGated = preview.gated;
         m_previewGateError = preview.gated
-            ? (preview.gateError.isEmpty() ? m_previewError : preview.gateError)
-            : QString();
-        m_previewRecovery = preview.recovery;
+            ? (preview.gateError.isEmpty() ? m_previewError : gateMessage)
+            : i18n::Message();
     }
     emit previewChanged();
     // 加载器可用性/组合可能改变 OptiFine 兼容结论、分组与安装可用性，统一在此刷新。
@@ -622,7 +726,7 @@ QString DownloadController::loaderFamilyName() const
         return loaderKindName(m_loaderKind);
     }
     if (!m_optiFineBuild.isEmpty()) return QStringLiteral("OptiFine");
-    return QStringLiteral("原版");
+    return i18n::text("fetch.loader.family.vanilla");
 }
 
 LoaderSelection DownloadController::loaderSelection() const
@@ -640,7 +744,8 @@ void DownloadController::reloadLoaders()
     const quint64 epoch = m_loaderEpoch;
     m_loaderCatalogs.clear();
     m_loadersLoading = true;
-    m_loaderStatus = QStringLiteral("正在读取 Fabric、Quilt、Forge、NeoForge、LiteLoader 与 Legacy Fabric 发行版…");
+    m_loaderStatusOverride = i18n::message("fetch.loader.status.loading");
+    m_loaderStatus = m_loaderStatusOverride.render();
     rebuildLoaderFamilies();
     emit loadersChanged();
     const QString gameVersion = m_selectedVersionId;
@@ -651,7 +756,8 @@ void DownloadController::reloadLoaders()
     const CatalogFetch fetch = m_catalogSetup.fetch;
     if (!fetch) {
         m_loadersLoading = false;
-        m_loaderStatus = QStringLiteral("未配置取数，无法读取加载器构建列表");
+        m_loaderStatusOverride = i18n::message("fetch.loader.error.not_configured");
+        m_loaderStatus = m_loaderStatusOverride.render();
         rebuildLoaderFamilies();
         emit loadersChanged();
         return;
@@ -687,46 +793,8 @@ void DownloadController::applyLoaderCatalogs(const QVector<LoaderCatalog> &catal
 {
     m_loaderCatalogs = catalogs;
     m_loadersLoading = false;
-    QStringList statusParts;
-    for (const auto &catalog : catalogs) {
-        const auto family = catalog.familyName.isEmpty() ? loaderKindName(catalog.kind)
-                                                                      : catalog.familyName;
-        if (!catalog.loaded || catalog.entries.isEmpty()) {
-            auto reason = catalog.error.isEmpty()
-                ? QStringLiteral("没有可用的 %1 发行版").arg(family)
-                : catalog.error;
-            if (!reason.contains(family)) reason = QStringLiteral("%1：%2").arg(family, reason);
-            statusParts << reason;
-            continue;
-        }
-        // Forge 与 NeoForge 的兼容 OptiFine 构建比最新构建旧，需要完整列出；
-        // Fabric/Quilt 等保持简短的最近列表（沿用对话窗的上限 200 / 25）。
-        const bool forgeFamily = catalog.kind == LoaderKind::Forge
-            || catalog.kind == LoaderKind::NeoForge;
-        const int limit = forgeFamily ? 200 : 25;
-        auto text = QStringLiteral("%1：%2 个可用构建").arg(family).arg(catalog.entries.size());
-        if (const auto *stable = catalog.latestStable())
-            text += QStringLiteral("，%1 %2")
-                        .arg(catalog.kind == LoaderKind::Forge ? QStringLiteral("官方推荐")
-                                                               : QStringLiteral("最新稳定版"),
-                             stable->build);
-        if (catalog.kind == LoaderKind::Forge) {
-            int required = 0;
-            for (const auto &entry : catalog.entries) {
-                if (entry.requiredJavaMajor > 0) {
-                    required = entry.requiredJavaMajor;
-                    break;
-                }
-            }
-            if (required > 0) text += QStringLiteral("，需要 Java %1").arg(required);
-            text += QStringLiteral("（安装器需自带经典 zlib 的 Java 运行时）");
-        }
-        if (catalog.fromCache) text += QStringLiteral("（使用本地缓存）");
-        if (catalog.entries.size() > limit)
-            text += QStringLiteral("（列表显示前 %1 个）").arg(limit);
-        statusParts << text;
-    }
-    m_loaderStatus = statusParts.join(QStringLiteral("；"));
+    m_loaderStatusOverride.clear();
+    m_loaderStatus = buildLoaderStatus();
     // 玩家先选了加载器族、构建列表还没到时：补上推荐/最新稳定/首个构建并重取预览。
     bool buildChanged = false;
     if (m_loaderKind != LoaderKind::None && m_loaderBuild.isEmpty()) {
@@ -745,6 +813,56 @@ void DownloadController::applyLoaderCatalogs(const QVector<LoaderCatalog> &catal
     }
 }
 
+QString DownloadController::buildLoaderStatus() const
+{
+    // 由已保存的加载器目录按当前语言重算状态；不重新取数。加载器模块返回的错误文本
+    // 原样直通，其余文案按稳定键重译。
+    if (!m_loaderStatusOverride.isEmpty()) return m_loaderStatusOverride.render();
+    QStringList statusParts;
+    for (const auto &catalog : m_loaderCatalogs) {
+        const auto family = catalog.familyName.isEmpty() ? loaderKindName(catalog.kind)
+                                                         : catalog.familyName;
+        if (!catalog.loaded || catalog.entries.isEmpty()) {
+            auto reason = catalog.error.isEmpty()
+                ? i18n::text("fetch.loader.error.no_builds").arg(family)
+                : catalog.error;
+            if (!reason.contains(family))
+                reason = i18n::text("fetch.loader.status.family_reason").arg(family, reason);
+            statusParts << reason;
+            continue;
+        }
+        // Forge 与 NeoForge 的兼容 OptiFine 构建比最新构建旧，需要完整列出；
+        // Fabric/Quilt 等保持简短的最近列表（沿用对话窗的上限 200 / 25）。
+        const bool forgeFamily = catalog.kind == LoaderKind::Forge
+            || catalog.kind == LoaderKind::NeoForge;
+        const int limit = forgeFamily ? 200 : 25;
+        auto text = i18n::text("fetch.loader.status.builds")
+                        .arg(family, QString::number(catalog.entries.size()));
+        if (const auto *stable = catalog.latestStable())
+            text += i18n::text("fetch.loader.status.builds_with_stable")
+                        .arg(catalog.kind == LoaderKind::Forge
+                                 ? i18n::text("fetch.loader.label.official_recommended")
+                                 : i18n::text("fetch.loader.label.latest_stable"),
+                             stable->build);
+        if (catalog.kind == LoaderKind::Forge) {
+            int required = 0;
+            for (const auto &entry : catalog.entries) {
+                if (entry.requiredJavaMajor > 0) {
+                    required = entry.requiredJavaMajor;
+                    break;
+                }
+            }
+            if (required > 0) text += i18n::text("fetch.loader.status.requires_java").arg(required);
+            text += i18n::text("fetch.loader.status.installer_zlib");
+        }
+        if (catalog.fromCache) text += i18n::text("fetch.common.local_cache_suffix");
+        if (catalog.entries.size() > limit)
+            text += i18n::text("fetch.loader.status.shown_prefix").arg(limit);
+        statusParts << text;
+    }
+    return statusParts.join(i18n::text("fetch.list.semicolon"));
+}
+
 void DownloadController::rebuildLoaderFamilies()
 {
     // 族顺序：原版、Forge、NeoForge、Fabric、Quilt、OptiFine、LiteLoader、Legacy Fabric。
@@ -752,11 +870,11 @@ void DownloadController::rebuildLoaderFamilies()
     {
         QVariantMap map;
         map.insert(QStringLiteral("key"), QStringLiteral("none"));
-        map.insert(QStringLiteral("name"), QStringLiteral("原版"));
+        map.insert(QStringLiteral("name"), i18n::text("fetch.loader.family.vanilla"));
         map.insert(QStringLiteral("kind"), QStringLiteral("none"));
         map.insert(QStringLiteral("available"), true);
         map.insert(QStringLiteral("selected"), loaderFamilyKey() == QStringLiteral("none"));
-        map.insert(QStringLiteral("status"), QStringLiteral("只安装原版游戏"));
+        map.insert(QStringLiteral("status"), i18n::text("fetch.loader.vanilla.status"));
         map.insert(QStringLiteral("error"), QString());
         map.insert(QStringLiteral("entries"), QVariantList());
         map.insert(QStringLiteral("total"), 0);
@@ -784,22 +902,22 @@ void DownloadController::rebuildLoaderFamilies()
         const bool forgeFamily = kind == LoaderKind::Forge || kind == LoaderKind::NeoForge;
         const int limit = forgeFamily ? 200 : 25;
         if (!catalog) {
-            error = m_loadersLoading ? QStringLiteral("正在读取发行版…")
-                                     : QStringLiteral("尚未读取发行版");
+            error = m_loadersLoading ? i18n::text("fetch.loader.status.loading_short")
+                                     : i18n::text("fetch.loader.status.not_loaded");
             status = error;
         } else if (!catalog->loaded || catalog->entries.isEmpty()) {
             error = catalog->error.isEmpty()
-                ? QStringLiteral("没有可用的 %1 发行版").arg(family)
+                ? i18n::text("fetch.loader.error.no_builds").arg(family)
                 : catalog->error;
-            if (!error.contains(family)) error = QStringLiteral("%1：%2").arg(family, error);
+            if (!error.contains(family)) error = i18n::text("fetch.loader.status.family_reason").arg(family, error);
             status = error;
         } else {
             int added = 0;
             for (const auto &entry : catalog->entries) {
                 if (added >= limit) break;
                 auto label = QStringLiteral("%1 %2").arg(family, entry.build);
-                if (entry.recommended) label += QStringLiteral("（推荐）");
-                else if (!entry.stable && !forgeFamily) label += QStringLiteral("（测试版）");
+                if (entry.recommended) label += i18n::text("fetch.loader.label.recommended");
+                else if (!entry.stable && !forgeFamily) label += i18n::text("fetch.loader.label.beta");
                 QVariantMap item;
                 item.insert(QStringLiteral("build"), entry.build);
                 item.insert(QStringLiteral("label"), label);
@@ -811,15 +929,16 @@ void DownloadController::rebuildLoaderFamilies()
                 entries << item;
                 ++added;
             }
-            status = QStringLiteral("%1：%2 个可用构建").arg(family).arg(catalog->entries.size());
+            status = i18n::text("fetch.loader.status.builds")
+                         .arg(family, QString::number(catalog->entries.size()));
             if (const auto *stable = catalog->latestStable())
-                status += QStringLiteral("，%1 %2")
-                              .arg(kind == LoaderKind::Forge ? QStringLiteral("官方推荐")
-                                                             : QStringLiteral("最新稳定版"),
+                status += i18n::text("fetch.loader.status.builds_with_stable")
+                              .arg(kind == LoaderKind::Forge ? i18n::text("fetch.loader.label.official_recommended")
+                                                             : i18n::text("fetch.loader.label.latest_stable"),
                                    stable->build);
-            if (catalog->fromCache) status += QStringLiteral("（使用本地缓存）");
+            if (catalog->fromCache) status += i18n::text("fetch.common.local_cache_suffix");
             if (catalog->entries.size() > limit)
-                status += QStringLiteral("（列表显示前 %1 个）").arg(limit);
+                status += i18n::text("fetch.loader.status.shown_prefix").arg(limit);
         }
         map.insert(QStringLiteral("entries"), entries);
         map.insert(QStringLiteral("error"), error);
@@ -848,24 +967,24 @@ void DownloadController::rebuildLoaderFamilies()
         QString error;
         QString status;
         if (m_selectedVersionId.isEmpty()) {
-            error = QStringLiteral("请先选择一个版本");
+            error = i18n::text("fetch.optifine.status.select_version");
             status = error;
         } else if (m_optiFineLoading) {
-            error = QStringLiteral("正在读取 OptiFine 官方下载列表…");
+            error = i18n::text("fetch.optifine.status.loading");
             status = error;
         } else if (!m_optiFineCatalog.loaded) {
-            error = QStringLiteral("无法读取 OptiFine 官方下载列表：%1")
+            error = i18n::text("fetch.optifine.error.list_failed")
                         .arg(m_optiFineCatalogError.isEmpty()
-                                 ? QStringLiteral("未知错误")
+                                 ? i18n::text("fetch.common.unknown_error")
                                  : m_optiFineCatalogError);
             status = error;
         } else if (m_optiFineCatalog.builds.isEmpty()) {
-            error = QStringLiteral("OptiFine 官方下载页没有为 Minecraft %1 列出兼容的发行版")
+            error = i18n::text("fetch.optifine.error.no_compatible")
                         .arg(m_selectedVersionId);
             status = error;
         } else {
-            status = QStringLiteral("OptiFine：%1 个可用发行版").arg(m_optiFineCatalog.builds.size());
-            if (m_optiFineCatalog.fromCache) status += QStringLiteral("（使用本地缓存）");
+            status = i18n::text("fetch.optifine.status.count").arg(m_optiFineCatalog.builds.size());
+            if (m_optiFineCatalog.fromCache) status += i18n::text("fetch.common.local_cache_suffix");
         }
         map.insert(QStringLiteral("entries"), m_optiFineBuilds);
         map.insert(QStringLiteral("error"), error);
@@ -988,9 +1107,10 @@ QString DownloadController::optiFineBlockText(const OptiFineCompatibility &compa
 {
     auto text = compat.summary.isEmpty() ? optiFineCompatibilityLabel(compat.status)
                                                  : compat.summary;
-    if (!compat.reason.isEmpty()) text += QStringLiteral("：") + compat.reason;
+    if (!compat.reason.isEmpty()) text += i18n::text("fetch.optifine.block.reason_separator") + compat.reason;
     if (!compat.alternatives.isEmpty())
-        text += QStringLiteral(" 可选替代：") + compat.alternatives.join(QStringLiteral("；"));
+        text += i18n::text("fetch.optifine.block.alternatives_prefix")
+            + compat.alternatives.join(i18n::text("fetch.list.semicolon"));
     return text;
 }
 
@@ -1002,10 +1122,8 @@ QString DownloadController::compatibilityKey(OptiFineCompatibilityStatus status)
 QString DownloadController::optiFineGuidance() const
 {
     const auto *build = currentOptiFineBuild();
-    if (!build) return QStringLiteral("请先选择一个 OptiFine 发行版");
-    return QStringLiteral(
-               "未登记允许自动获取 OptiFine 安装包的发布来源。请前往官方下载页 %1 下载与 Minecraft %2 "
-               "匹配的 %3，然后选择本地安装包继续；已确认的游戏、加载器、OptiFine 版本与目标目录会保留。")
+    if (!build) return i18n::text("fetch.optifine.error.select_build");
+    return i18n::text("fetch.optifine.guidance.no_auto_source")
         .arg(optiFineDownloadsUrl().toString(), build->gameVersion, build->fileName);
 }
 
@@ -1059,20 +1177,20 @@ void DownloadController::reloadOptiFine(bool resetSelection)
     m_optiFineCatalogError.clear();
     m_optiFineBuilds.clear();
     m_optiFineLoading = true;
-    m_optiFineStatus = QStringLiteral("正在读取 OptiFine 官方下载列表…");
+    m_optiFineStatus = i18n::text("fetch.optifine.status.loading");
     rebuildLoaderFamilies();
     emit optiFineChanged();
     emit loadersChanged();
     const QString gameVersion = m_selectedVersionId;
     if (gameVersion.isEmpty()) {
         m_optiFineLoading = false;
-        m_optiFineStatus = QStringLiteral("请先选择一个版本");
+        m_optiFineStatus = i18n::text("fetch.optifine.status.select_version");
         return;
     }
     const CatalogFetch fetch = m_catalogSetup.fetch;
     if (!fetch) {
         m_optiFineLoading = false;
-        m_optiFineCatalogError = QStringLiteral("未配置取数");
+        m_optiFineCatalogError = i18n::text("fetch.optifine.error.not_configured");
         updateOptiFineState();
         return;
     }
@@ -1102,7 +1220,7 @@ void DownloadController::applyOptiFineCatalog(const OptiFineCatalog &catalog, co
     m_optiFineCatalog = catalog;
     m_optiFineCatalogError = catalog.error.isEmpty() ? error : catalog.error;
     if (!catalog.loaded && m_optiFineCatalogError.isEmpty())
-        m_optiFineCatalogError = QStringLiteral("未知错误");
+        m_optiFineCatalogError = i18n::text("fetch.common.unknown_error");
     m_optiFineLoading = false;
     updateOptiFineState();
 }
@@ -1131,9 +1249,9 @@ void DownloadController::updateOptiFineState()
                                                         candidate, &m_optiFineCatalog);
         auto label = QStringLiteral("OptiFine %1").arg(optiFineDisplayName(candidate));
         switch (compat.status) {
-        case OptiFineCompatibilityStatus::Compatible: label += QStringLiteral("（兼容）"); break;
-        case OptiFineCompatibilityStatus::Conflict: label += QStringLiteral("（已知冲突）"); break;
-        case OptiFineCompatibilityStatus::Insufficient: label += QStringLiteral("（依据不足）"); break;
+        case OptiFineCompatibilityStatus::Compatible: label += i18n::text("fetch.optifine.compat.suffix.compatible"); break;
+        case OptiFineCompatibilityStatus::Conflict: label += i18n::text("fetch.optifine.compat.suffix.conflict"); break;
+        case OptiFineCompatibilityStatus::Insufficient: label += i18n::text("fetch.optifine.compat.suffix.insufficient"); break;
         case OptiFineCompatibilityStatus::NotSelected: break;
         }
         item.insert(QStringLiteral("label"), label);
@@ -1152,7 +1270,7 @@ void DownloadController::updateOptiFineState()
     m_optiFinePackageProblem.clear();
     m_optiFinePackageMessage.clear();
     if (m_selectedVersionId.isEmpty()) {
-        m_optiFineStatus = QStringLiteral("请先选择一个版本");
+        m_optiFineStatus = i18n::text("fetch.optifine.status.select_version");
         rebuildLoaderFamilies();
         emit optiFineChanged();
         emit loadersChanged();
@@ -1162,7 +1280,7 @@ void DownloadController::updateOptiFineState()
         return;
     }
     if (!m_optiFineBuild.isEmpty() && !selectedBuild) {
-        m_optiFineStatus = QStringLiteral("无法确定所选的 OptiFine 发行版，请重新选择");
+        m_optiFineStatus = i18n::text("fetch.optifine.error.build_unresolved");
         rebuildLoaderFamilies();
         emit optiFineChanged();
         emit loadersChanged();
@@ -1174,20 +1292,16 @@ void DownloadController::updateOptiFineState()
     if (!selectedBuild) {
         // 未选择 OptiFine：说明下载列表可用性与数量（沿用现有指导文案）。
         if (m_optiFineLoading) {
-            m_optiFineStatus = QStringLiteral("正在读取 OptiFine 官方下载列表…");
+            m_optiFineStatus = i18n::text("fetch.optifine.status.loading");
         } else if (!m_optiFineCatalog.loaded) {
-            m_optiFineStatus = QStringLiteral(
-                "无法读取 OptiFine 官方下载列表：%1；仍可只安装原版或加载器。")
-                .arg(m_optiFineCatalogError.isEmpty() ? QStringLiteral("未知错误")
+            m_optiFineStatus = i18n::text("fetch.optifine.error.list_failed_still_vanilla")
+                .arg(m_optiFineCatalogError.isEmpty() ? i18n::text("fetch.common.unknown_error")
                                                              : m_optiFineCatalogError);
         } else if (m_optiFineCatalog.builds.isEmpty()) {
-            m_optiFineStatus = QStringLiteral(
-                "OptiFine 官方下载页没有为 Minecraft %1 列出兼容的发行版；仍可只安装原版或加载器。")
+            m_optiFineStatus = i18n::text("fetch.optifine.error.no_compatible_still_vanilla")
                 .arg(m_selectedVersionId);
         } else {
-            m_optiFineStatus = QStringLiteral(
-                "未选择 OptiFine。官方下载页为 Minecraft %1 收录 %2 个发行版；"
-                "选定加载器后再选 OptiFine，会按发布方依据核对组合。")
+            m_optiFineStatus = i18n::text("fetch.optifine.status.not_selected_counts")
                 .arg(m_selectedVersionId)
                 .arg(m_optiFineCatalog.builds.size());
         }
@@ -1204,9 +1318,11 @@ void DownloadController::updateOptiFineState()
     if (!m_optiFineCompat.summary.isEmpty()) statusLines << m_optiFineCompat.summary;
     if (!m_optiFineCompat.reason.isEmpty()) statusLines << m_optiFineCompat.reason;
     if (!m_optiFineCompat.alternatives.isEmpty())
-        statusLines << QStringLiteral("可选替代：") + m_optiFineCompat.alternatives.join(QStringLiteral("；"));
+        statusLines << i18n::text("fetch.optifine.status.alternatives_prefix")
+                           + m_optiFineCompat.alternatives.join(i18n::text("fetch.list.semicolon"));
     if (!m_optiFineCompat.evidence.isEmpty())
-        statusLines << QStringLiteral("依据：") + m_optiFineCompat.evidence.join(QStringLiteral("；"));
+        statusLines << i18n::text("fetch.optifine.status.evidence_prefix")
+                           + m_optiFineCompat.evidence.join(i18n::text("fetch.list.semicolon"));
 
     // Forge/NeoForge 组合安装要求官方安装包带 Forge 兼容模组入口。
     const bool forgeMod = m_loaderKind == LoaderKind::Forge || m_loaderKind == LoaderKind::NeoForge;
@@ -1217,24 +1333,22 @@ void DownloadController::updateOptiFineState()
         QString inspectError;
         if (!info.isFile()) {
             m_optiFinePackageProblem =
-                QStringLiteral("找不到所选 OptiFine 安装包：%1").arg(packagePath);
+                i18n::message("fetch.optifine.package.error.missing", {packagePath});
         } else if (!inspectOptiFinePackage(info.absoluteFilePath(), &package, &inspectError)) {
-            m_optiFinePackageProblem = QStringLiteral("无法使用所选安装包：%1").arg(inspectError);
+            m_optiFinePackageProblem =
+                i18n::message("fetch.optifine.package.error.unusable", {inspectError});
         } else if (!optiFinePackageMatches(package, *selectedBuild, &inspectError)) {
-            m_optiFinePackageProblem = inspectError;
+            // 安装包核对模块返回的原始错误文本：原样直通。
+            m_optiFinePackageProblem = i18n::Message::raw(inspectError);
         } else if (forgeMod && !package.forgeMod) {
-            m_optiFinePackageProblem = QStringLiteral(
-                "所选安装包没有 Forge 兼容模组入口（META-INF/mods.toml、ITransformationService 与 "
-                "OptiFineForgeTweaker），不能作为 Forge/NeoForge 兼容模组加载；"
-                "请使用官方安装包或改选独立安装");
+            m_optiFinePackageProblem =
+                i18n::message("fetch.optifine.package.error.not_forge_mod");
         } else {
             m_optiFinePackageReady = true;
             m_optiFinePackageBytes = package.size;
-            m_optiFinePackageMessage = QStringLiteral(
-                "已核对本地安装包：%1（%2 字节，SHA1 %3）；开始安装时会再次核对。")
-                .arg(info.fileName())
-                .arg(package.size)
-                .arg(package.sha1);
+            m_optiFinePackageMessage = i18n::message(
+                "fetch.optifine.package.verified_local",
+                {info.fileName(), QString::number(package.size), package.sha1});
         }
     } else {
         // 没有新选的本地文件时，只有任务管理缓存里已核对过的官方安装包可以直接复用。
@@ -1262,15 +1376,16 @@ void DownloadController::updateOptiFineState()
             m_optiFinePackageCached = true;
             m_optiFinePackageBytes = cachedBytes;
             m_optiFinePackageMessage =
-                QStringLiteral("将复用任务管理缓存中已核对的官方安装包：%1").arg(cachedName);
+                i18n::message("fetch.optifine.package.reuse_cached", {cachedName});
         } else {
-            m_optiFinePackageMessage = optiFineGuidance();
+            // 指导文案由稳定状态生成，语言切换时 updateOptiFineState() 会重算。
+            m_optiFinePackageMessage = i18n::Message::raw(optiFineGuidance());
         }
     }
     if (!m_optiFinePackageProblem.isEmpty())
-        statusLines << m_optiFinePackageProblem;
+        statusLines << m_optiFinePackageProblem.render();
     else if (!m_optiFinePackageMessage.isEmpty())
-        statusLines << m_optiFinePackageMessage;
+        statusLines << m_optiFinePackageMessage.render();
     m_optiFineStatus = statusLines.join(QLatin1Char('\n'));
     rebuildLoaderFamilies();
     emit optiFineChanged();
@@ -1382,17 +1497,16 @@ QVariantMap DownloadController::buildConfirmationMap() const
     map.insert(QStringLiteral("versionTag"), cls.tagLabel);
     map.insert(QStringLiteral("versionPartition"), cls.partitionLabel);
     map.insert(QStringLiteral("versionText"),
-               QStringLiteral("%1（%2）").arg(m_selectedVersionId, cls.tagLabel));
+               i18n::text("fetch.preview.version_text").arg(m_selectedVersionId, cls.tagLabel));
     map.insert(QStringLiteral("sourceModeKey"), downloadSourceModeKey(policy.mode));
     map.insert(QStringLiteral("sourceModeName"), policy.name());
     map.insert(QStringLiteral("sourceName"), downloadSourceName(policy.preferred));
     map.insert(QStringLiteral("sourceLocked"), policy.locked());
     map.insert(QStringLiteral("sourcePolicyText"),
                policy.locked()
-                   ? QStringLiteral("锁定来源：只从%1取得文件；缺失文件会暂停，由你选择重试、"
-                                            "本地补件或仅为该文件临时换源")
+                   ? i18n::text("fetch.install.source.locked")
                          .arg(downloadSourceName(policy.preferred))
-                   : QStringLiteral("自动换源：某个文件超时、缺失或校验失败时，只为该文件改用另一来源"));
+                   : i18n::text("fetch.install.source.auto"));
     map.insert(QStringLiteral("gameRoot"), m_installSetup.gameRoot);
     map.insert(QStringLiteral("javaRoot"), m_installSetup.javaRoot);
     map.insert(QStringLiteral("reuseRoot"), m_catalogSetup.reuseRoot);
@@ -1405,10 +1519,10 @@ QVariantMap DownloadController::buildConfirmationMap() const
     map.insert(QStringLiteral("loaderFullId"), m_preview.loaderFullId);
     map.insert(QStringLiteral("loaderText"),
                m_loaderKind == LoaderKind::None
-                   ? QStringLiteral("无（只安装原版）")
-                   : QStringLiteral("%1 %2（%3）")
+                   ? i18n::text("fetch.install.loader.none")
+                   : i18n::text("fetch.install.loader.with_build")
                          .arg(loaderFamilyName(), m_loaderBuild,
-                              m_preview.loaderFullId.isEmpty() ? QStringLiteral("未解析")
+                              m_preview.loaderFullId.isEmpty() ? i18n::text("fetch.install.loader.unresolved")
                                                                          : m_preview.loaderFullId));
     map.insert(QStringLiteral("loaderNote"),
                m_loaderKind == LoaderKind::None ? QString() : loaderPrerequisiteNote(loaderFamilyName()));
@@ -1431,10 +1545,10 @@ QVariantMap DownloadController::buildConfirmationMap() const
         if (!m_optiFinePackagePath.trimmed().isEmpty())
             packageText = m_optiFinePackagePath.trimmed();
         else if (m_optiFinePackageReady)
-            packageText = QStringLiteral("复用任务管理的缓存副本（%1）")
+            packageText = i18n::text("fetch.install.package.cached")
                               .arg(optiFine ? optiFine->fileName : QString());
         else
-            packageText = QStringLiteral("待选择本地文件（%1，以所选文件为准）")
+            packageText = i18n::text("fetch.install.package.local_pending")
                               .arg(optiFine ? optiFine->fileName : QString());
     }
     map.insert(QStringLiteral("optiFinePackageText"), packageText);
@@ -1462,19 +1576,19 @@ QVariantMap DownloadController::buildConfirmationMap() const
     QString javaText;
     if (m_preview.javaDeclared) {
         if (javaReusable) {
-            javaText = QStringLiteral("复用本机 Java %1").arg(system.version);
+            javaText = i18n::text("fetch.install.java.reuse_local").arg(system.version);
         } else {
-            javaText = QStringLiteral("需要 Java %1（%2），缺少时下载到启动器管理的目录")
-                           .arg(m_preview.javaMajor)
-                           .arg(m_preview.javaComponent.isEmpty()
-                                    ? QStringLiteral("未声明组件")
+            javaText = i18n::text("fetch.install.java.need")
+                           .arg(QString::number(m_preview.javaMajor),
+                                m_preview.javaComponent.isEmpty()
+                                    ? i18n::text("fetch.install.java.undeclared_component")
                                     : m_preview.javaComponent);
         }
     } else {
-        javaText = QStringLiteral("版本描述未声明要求，安装后需要手动指定运行时");
+        javaText = i18n::text("fetch.install.java.no_requirement");
     }
     map.insert(QStringLiteral("javaText"), javaText);
-    map.insert(QStringLiteral("notes"), m_preview.notes);
+    map.insert(QStringLiteral("notes"), renderMessages(m_preview.noteMessages, m_preview.notes));
     return map;
 }
 
@@ -1483,115 +1597,114 @@ QString DownloadController::buildConfirmationText() const
     QStringList lines;
     const auto cls = VersionClassifier::classify(m_selectedVersion);
     const auto &groups = m_installGroupsData;
-    lines << QStringLiteral("版本：%1（%2）").arg(m_selectedVersionId, cls.tagLabel);
-    lines << QStringLiteral("下载源：%1").arg(m_installSetup.source.name());
-    lines << QStringLiteral("安装位置：%1").arg(QDir::toNativeSeparators(m_installSetup.gameRoot));
+    lines << i18n::text("fetch.confirm.version").arg(m_selectedVersionId, cls.tagLabel);
+    lines << i18n::text("fetch.confirm.source").arg(m_installSetup.source.name());
+    lines << i18n::text("fetch.confirm.install_location").arg(QDir::toNativeSeparators(m_installSetup.gameRoot));
     if (!m_installSetup.javaRoot.isEmpty())
-        lines << QStringLiteral("Java 目录：%1").arg(QDir::toNativeSeparators(m_installSetup.javaRoot));
+        lines << i18n::text("fetch.confirm.java_dir").arg(QDir::toNativeSeparators(m_installSetup.javaRoot));
     const bool optiFineOn = optiFineEnabled();
     const auto *optiFine = currentOptiFineBuild();
     const bool forgeCombo = m_loaderKind == LoaderKind::Forge || m_loaderKind == LoaderKind::NeoForge;
     if (m_loaderKind != LoaderKind::None) {
-        lines << QStringLiteral("模组加载器：%1 %2（%3）")
+        lines << i18n::text("fetch.confirm.loader")
                      .arg(loaderFamilyName(), m_loaderBuild,
-                          m_preview.loaderFullId.isEmpty() ? QStringLiteral("未解析")
+                          m_preview.loaderFullId.isEmpty() ? i18n::text("fetch.install.loader.unresolved")
                                                                      : m_preview.loaderFullId);
         lines << loaderPrerequisiteNote(loaderFamilyName());
     } else {
-        lines << QStringLiteral("模组加载器：无（只安装原版）");
+        lines << i18n::text("fetch.confirm.loader_none");
     }
     if (optiFineOn && optiFine) {
         const auto display = optiFineShortName(*optiFine);
         if (forgeCombo) {
-            lines << QStringLiteral("OptiFine：%1 %2 + OptiFine %3（%4；作为 %5 兼容模组"
-                                            "放入实例 mods/）")
+            lines << i18n::text("fetch.confirm.optifine.forge_combo")
                          .arg(loaderKindName(m_loaderKind), m_loaderBuild, display,
                               optiFineCompatibilityLabel(m_optiFineCompat.status),
                               loaderKindName(m_loaderKind));
         } else {
-            lines << QStringLiteral("OptiFine：OptiFine %1（独立安装；%2）")
+            lines << i18n::text("fetch.confirm.optifine.standalone")
                          .arg(display, optiFineCompatibilityLabel(m_optiFineCompat.status));
         }
         if (!m_optiFineCompat.reason.isEmpty())
-            lines << QStringLiteral("OptiFine 核对依据：%1").arg(m_optiFineCompat.reason);
+            lines << i18n::text("fetch.confirm.optifine.evidence").arg(m_optiFineCompat.reason);
         QString packageText;
         if (!m_optiFinePackagePath.trimmed().isEmpty()) {
             packageText = m_optiFinePackagePath.trimmed();
         } else if (m_optiFinePackageReady) {
-            packageText = QStringLiteral("复用任务管理的缓存副本（%1）").arg(optiFine->fileName);
+            packageText = i18n::text("fetch.install.package.cached").arg(optiFine->fileName);
         } else {
-            packageText = QStringLiteral("待选择本地文件（%1，以所选文件为准）").arg(optiFine->fileName);
+            packageText = i18n::text("fetch.install.package.local_pending").arg(optiFine->fileName);
         }
-        lines << QStringLiteral("OptiFine 安装包：%1").arg(packageText);
+        lines << i18n::text("fetch.confirm.optifine.package").arg(packageText);
         if (!m_optiFinePackageProblem.isEmpty())
-            lines << QStringLiteral("安装包问题：%1").arg(m_optiFinePackageProblem);
+            lines << i18n::text("fetch.confirm.optifine.package_problem")
+                         .arg(m_optiFinePackageProblem.render());
         if (m_optiFinePackagePath.trimmed().isEmpty() && !m_optiFinePackageReady)
-            lines << QStringLiteral("取得方式：%1").arg(optiFineGuidance());
+            lines << i18n::text("fetch.confirm.optifine.acquisition").arg(optiFineGuidance());
     }
-    lines << QStringLiteral("预计下载：%1 · 已可复用 %2")
+    lines << i18n::text("fetch.confirm.estimated_download")
                  .arg(formatInstallSize(groups.expectedDownloadBytes),
                       formatInstallSize(groups.reusableBytes));
     if (groups.unknownItems > 0)
-        lines << QStringLiteral("大小未知：%1 项（不计入预计下载）").arg(groups.unknownItems);
+        lines << i18n::text("fetch.confirm.unknown_size").arg(groups.unknownItems);
     for (const auto &group : groups.groups) lines << group.summaryText();
     if (m_installSetup.source.locked()) {
-        lines << QStringLiteral("锁定来源：只从%1取得文件；缺失文件会暂停，由你选择重试、"
-                                        "本地补件或仅为该文件临时换源")
+        lines << i18n::text("fetch.install.source.locked")
                      .arg(downloadSourceName(m_installSetup.source.preferred));
     } else {
-        lines << QStringLiteral("自动换源：某个文件超时、缺失或校验失败时，只为该文件改用另一来源");
+        lines << i18n::text("fetch.install.source.auto");
     }
     const auto system = inspectJava(m_installSetup.systemJava);
     if (m_preview.javaDeclared) {
         if (system.isValid() && javaSatisfies(system, m_preview.javaMajor)) {
-            lines << QStringLiteral("Java：复用本机 Java %1").arg(system.version);
+            lines << i18n::text("fetch.confirm.java.reuse").arg(system.version);
         } else {
-            lines << QStringLiteral("Java：需要 Java %1（%2），缺少时下载到启动器管理的目录")
-                         .arg(m_preview.javaMajor)
-                         .arg(m_preview.javaComponent.isEmpty()
-                                  ? QStringLiteral("未声明组件")
+            lines << i18n::text("fetch.confirm.java.need")
+                         .arg(QString::number(m_preview.javaMajor),
+                              m_preview.javaComponent.isEmpty()
+                                  ? i18n::text("fetch.install.java.undeclared_component")
                                   : m_preview.javaComponent);
         }
     } else {
-        lines << QStringLiteral("Java：版本描述未声明要求，安装后需要手动指定运行时");
+        lines << i18n::text("fetch.confirm.java.no_requirement");
     }
     lines << QString();
-    lines << QStringLiteral("确认后开始下载、校验与安装；已校验通过的文件会被复用，"
-                            "现有实例与存档不受影响。");
+    lines << i18n::text("fetch.confirm.footer");
     return lines.join(QLatin1Char('\n'));
 }
 
 void DownloadController::updateInstallAvailability()
 {
     QStringList reasons;
-    if (m_installing) reasons << QStringLiteral("正在安装…");
+    if (m_installing) reasons << i18n::text("fetch.install.blocked.installing");
     if (m_selectedVersionId.isEmpty()) {
-        reasons << QStringLiteral("请先选择一个版本");
+        reasons << i18n::text("fetch.optifine.status.select_version");
     } else if (m_previewLoading) {
-        reasons << QStringLiteral("正在读取版本描述…");
+        reasons << i18n::text("fetch.install.blocked.preview_loading");
     } else if (!m_preview.loaded) {
-        auto reason = m_previewError.isEmpty() ? m_previewError
-                                                           : QStringLiteral("版本描述尚未读取");
-        if (m_previewGated) reason += QStringLiteral("；可重试，或仅为元数据改用其他来源");
+        auto reason = m_previewError.isEmpty()
+            ? previewError()
+            : i18n::text("fetch.install.blocked.preview_not_loaded");
+        if (m_previewGated) reason += i18n::text("fetch.install.blocked.gated_suffix");
         reasons << reason;
-    } else if (!m_preview.loaderError.isEmpty()) {
-        reasons << QStringLiteral("加载器不可用：%1").arg(m_preview.loaderError);
+    } else if (!loaderError().isEmpty()) {
+        reasons << i18n::text("fetch.install.blocked.loader_unavailable").arg(loaderError());
     }
     if (optiFineEnabled()) {
         if (!currentOptiFineBuild()) {
-            reasons << QStringLiteral("无法确定所选的 OptiFine 发行版，请重新选择");
+            reasons << i18n::text("fetch.optifine.error.build_unresolved");
         } else if (!m_optiFineCompat.installable()) {
             reasons << optiFineBlockText(m_optiFineCompat);
         } else if (!m_optiFinePackageProblem.isEmpty()) {
-            reasons << m_optiFinePackageProblem;
+            reasons << m_optiFinePackageProblem.render();
         } else if (!m_optiFinePackageReady) {
             reasons << optiFineGuidance();
         }
     }
-    if (!m_installSetup.download) reasons << QStringLiteral("未配置下载取数，无法安装");
-    if (m_installSetup.gameRoot.isEmpty()) reasons << QStringLiteral("未设置安装位置");
+    if (!m_installSetup.download) reasons << i18n::text("fetch.install.blocked.no_download_fetch");
+    if (m_installSetup.gameRoot.isEmpty()) reasons << i18n::text("fetch.install.blocked.no_game_root");
     const bool ready = !m_installing && reasons.isEmpty();
-    const auto blocked = reasons.join(QStringLiteral("；"));
+    const auto blocked = reasons.join(i18n::text("fetch.list.semicolon"));
     if (ready != m_installReady || blocked != m_installBlockedReason) {
         m_installReady = ready;
         m_installBlockedReason = blocked;
@@ -1635,8 +1748,8 @@ bool DownloadController::install()
     updateInstallAvailability();
     if (!m_installReady) {
         failInstall(!m_installBlockedReason.isEmpty()
-                        ? m_installBlockedReason
-                        : QStringLiteral("当前无法安装：请先选择版本并等待预览读取完成"));
+                        ? i18n::Message::raw(m_installBlockedReason)
+                        : i18n::message("fetch.install.error.generic_blocked"));
         return false;
     }
     // 新的一次安装：沿用玩家已选择的逐文件恢复方式与元数据换源授权；成功后清空。
@@ -1658,7 +1771,6 @@ void DownloadController::cancel()
     if (m_cancel) m_cancel->cancel();
     if (!m_cancelRequested) {
         m_cancelRequested = true;
-        m_installStatusText = QStringLiteral("正在取消…（已完成的内容与断点会保留）");
         emit installStateChanged();
     }
 }
@@ -1701,18 +1813,14 @@ void DownloadController::clearRecoveries()
     m_lastRequest.downloadOptions.recoveries.clear();
 }
 
-void DownloadController::failInstall(const QString &reason)
+void DownloadController::failInstall(const i18n::Message &reason)
 {
     if (m_installing) return;
     m_installState = QStringLiteral("failed");
-    m_installError = reason;
-    m_installStatusText = reason;
-    m_installRecoveryActions.clear();
-    m_installNotes.clear();
-    m_pausedFiles.clear();
+    m_failMessage = reason;
+    m_resultAvailable = false;
+    m_lastResult = InstallResult{};
     m_installGated = false;
-    m_installResultMap.clear();
-    m_installSummaryText.clear();
     emit installStateChanged();
     updateInstallAvailability();
 }
@@ -1722,7 +1830,7 @@ bool DownloadController::startInstall(const InstallRequest &request)
     if (m_directoryCheck) {
         const auto error = m_directoryCheck();
         if (!error.isEmpty()) {
-            failInstall(error);
+            failInstall(i18n::Message::raw(error));
             return false;
         }
     }
@@ -1746,21 +1854,16 @@ bool DownloadController::startInstall(const InstallRequest &request)
     m_installing = true;
     m_cancelRequested = false;
     m_installState = QStringLiteral("running");
-    m_installError.clear();
-    m_installRecoveryActions.clear();
-    m_installNotes.clear();
-    m_pausedFiles.clear();
+    m_failMessage.clear();
     m_installGated = false;
-    m_installResultMap.clear();
-    m_installSummaryText.clear();
+    m_resultAvailable = false;
     m_lastResult = InstallResult{};
     m_lastProgress = DownloadProgress{};
     m_progressPhase = m_installSetup.source.locked()
-        ? QStringLiteral("正在准备安装…（锁定来源：%1；缺项会暂停）")
-              .arg(m_installSetup.source.name())
-        : QStringLiteral("正在准备安装…（首选来源：%1，失败时按文件换源）")
-              .arg(downloadSourceName(m_installSetup.source.preferred));
-    m_installStatusText = m_progressPhase;
+        ? i18n::message("fetch.install.phase.preparing_locked",
+                        {m_installSetup.source.name()})
+        : i18n::message("fetch.install.phase.preparing_auto",
+                        {downloadSourceName(m_installSetup.source.preferred)});
     emit installStateChanged();
     emit progressChanged();
     emit installAvailabilityChanged();
@@ -1794,8 +1897,11 @@ void DownloadController::startProgressPump(const std::shared_ptr<InstallProgress
         bool haveLast = false;
         while (!m_progressStop.load()) {
             DownloadProgress snapshot = state->progress();
-            const QString phase = state->phase();
-            const bool changed = !haveLast || phase != lastPhase
+            // 阶段是稳定键消息（或子模块原始文本）：比较当前渲染结果决定是否回传，
+            // 回传保存消息本身，界面读取时再按当前语言渲染。
+            const i18n::Message phase = state->phaseMessage();
+            const QString phaseText = phase.render();
+            const bool changed = !haveLast || phaseText != lastPhase
                 || snapshot.completed != last.completed || snapshot.failed != last.failed
                 || snapshot.downloaded != last.downloaded || snapshot.reused != last.reused
                 || snapshot.completedBytes != last.completedBytes
@@ -1804,7 +1910,7 @@ void DownloadController::startProgressPump(const std::shared_ptr<InstallProgress
                 || snapshot.currentFile != last.currentFile || snapshot.cancelled != last.cancelled;
             if (changed) {
                 last = snapshot;
-                lastPhase = phase;
+                lastPhase = phaseText;
                 haveLast = true;
                 QMetaObject::invokeMethod(
                     this,
@@ -1828,7 +1934,8 @@ void DownloadController::stopProgressPump()
     if (m_progressThread.joinable()) m_progressThread.join();
 }
 
-void DownloadController::applyProgressSnapshot(const DownloadProgress &snapshot, const QString &phase)
+void DownloadController::applyProgressSnapshot(const DownloadProgress &snapshot,
+                                               const i18n::Message &phase)
 {
     m_lastProgress = snapshot;
     m_progressPhase = phase;
@@ -1841,7 +1948,7 @@ void DownloadController::updateFinalProgress(const InstallResult &result)
     m_lastProgress.finished = true;
     if (result.cancelled) {
         m_lastProgress.cancelled = true;
-        m_progressPhase = QStringLiteral("已取消");
+        m_progressPhase = i18n::message("fetch.cancelled");
         return;
     }
     m_lastProgress.cancelled = false;
@@ -1854,7 +1961,7 @@ void DownloadController::updateFinalProgress(const InstallResult &result)
         m_lastProgress.downloaded = result.downloaded;
         m_lastProgress.currentFile.clear();
         m_lastProgress.currentSource = result.sourceName;
-        m_progressPhase = QStringLiteral("安装完成");
+        m_progressPhase = i18n::message("fetch.install.phase.done");
         return;
     }
     // 失败/暂停：保留最后的进度计数；若从未收到进度快照，用结果里的文件数与完成项补齐。
@@ -1864,7 +1971,7 @@ void DownloadController::updateFinalProgress(const InstallResult &result)
                                        result.reused + result.downloaded + result.recovered + result.local);
         m_lastProgress.totalBytes = result.bytes;
     }
-    m_progressPhase = QStringLiteral("安装未完成");
+    m_progressPhase = i18n::message("fetch.install.phase.incomplete");
 }
 
 void DownloadController::onInstallFinished(const InstallResult &result)
@@ -1874,23 +1981,13 @@ void DownloadController::onInstallFinished(const InstallResult &result)
     m_cancel.reset();
     stopProgressPump();
     m_lastResult = result;
-    m_installResultMap = resultToVariantMap(result);
+    m_resultAvailable = true;
+    m_failMessage.clear();
     m_installGated = result.gated;
-    m_installNotes = result.notes;
-    m_pausedFiles = pausedFilesFor(result);
-    m_installRecoveryActions = result.recoveryActions;
     updateFinalProgress(result);
     if (result.cancelled) {
         // 取消：保留 .part 断点与已完成内容，不视为失败；再次安装会从断点续传。
         m_installState = QStringLiteral("cancelled");
-        m_installError.clear();
-        m_installSummaryText = QStringLiteral("已取消，可续传");
-        const int done = qMin(result.files, result.reused + result.downloaded + result.recovered + result.local);
-        m_installStatusText = result.files > 0
-            ? QStringLiteral("已取消，可续传：已完成 %1/%2 个文件；再次安装会从断点继续，已校验内容会复用。")
-                  .arg(done)
-                  .arg(result.files)
-            : QStringLiteral("已取消，可续传：再次安装会从断点继续，已校验内容会复用。");
         emit installStateChanged();
         emit progressChanged();
         updateInstallAvailability();
@@ -1900,13 +1997,8 @@ void DownloadController::onInstallFinished(const InstallResult &result)
     }
     if (result.ok) {
         m_installState = QStringLiteral("succeeded");
-        m_installError.clear();
-        m_installRecoveryActions.clear();
-        m_pausedFiles.clear();
         m_installGated = false;
         m_recoveries.clear();
-        m_installSummaryText = successSummary(result);
-        m_installStatusText = m_installSummaryText;
         // 预留的「已安装」标记：把成功安装的版本标到版本列表模型上。
         if (!result.versionId.isEmpty()) m_model->setInstalledVersion(result.versionId, true);
         emit installStateChanged();
@@ -1918,26 +2010,6 @@ void DownloadController::onInstallFinished(const InstallResult &result)
     }
     // 失败 / 锁定来源缺项暂停：给出原因与可执行恢复入口（重试、本地补件、仅该文件换源、元数据换源）。
     m_installState = QStringLiteral("failed");
-    QString detail = result.error.isEmpty() ? QStringLiteral("安装未完成") : result.error;
-    if (result.gated) {
-        detail += QStringLiteral(" · 可重试，或仅为元数据改用其他来源（文件仍遵守锁定）");
-    }
-    if (result.paused > 0) {
-        const auto names = result.pausedFiles.isEmpty()
-            ? QStringLiteral("未命名文件")
-            : result.pausedFiles.join(QStringLiteral("，"));
-        detail += QStringLiteral(
-                      " · 暂停的文件：%1。可为选中文件提供经 SHA1 校验的本地补件，或仅为它临时换源；"
-                      "其他文件仍遵守锁定。")
-                      .arg(names);
-    }
-    if ((result.local > 0 || result.switched > 0 || result.paused > 0)
-        && !result.sourceSummary.isEmpty())
-        detail += QStringLiteral(" · 实际来源：%1").arg(result.sourceSummary);
-    QStringList lines{detail};
-    lines << result.recoveryActions;
-    m_installError = detail;
-    m_installStatusText = lines.join(QLatin1Char('\n'));
     emit installStateChanged();
     emit progressChanged();
     updateInstallAvailability();
@@ -1954,10 +2026,13 @@ QVariantList DownloadController::pausedFilesFor(const InstallResult &result) con
         QVariantMap item;
         item.insert(QStringLiteral("relativePath"), file.relativePath);
         item.insert(QStringLiteral("label"),
-                    file.label.isEmpty() ? file.label : file.relativePath);
-        item.insert(QStringLiteral("failure"), file.failure);
+                    file.label.isEmpty() ? file.relativePath : file.label);
+        item.insert(QStringLiteral("failure"),
+                    file.failureMessage.isEmpty() ? file.failure : file.failureMessage.render());
         item.insert(QStringLiteral("failureKind"), downloadFailureKindKey(file.failureKind));
-        item.insert(QStringLiteral("recoveryHint"), file.recoveryHint);
+        item.insert(QStringLiteral("recoveryHint"),
+                    file.recoveryHintMessage.isEmpty() ? file.recoveryHint
+                                                       : file.recoveryHintMessage.render());
         QStringList options;
         for (const auto option : file.recoveryOptions) options << downloadRecoveryKey(option);
         item.insert(QStringLiteral("recoveryOptions"), options);
@@ -1969,46 +2044,165 @@ QVariantList DownloadController::pausedFilesFor(const InstallResult &result) con
     return list;
 }
 
+QString DownloadController::resultSourceSummary(const InstallResult &result) const
+{
+    // 来源统计由稳定计数重算；没有计数（外部构造的结果）时回落到原始摘要。
+    if (result.reused > 0 || result.downloadedOfficial > 0 || result.downloadedBmclapi > 0
+        || result.switched > 0 || result.local > 0 || result.paused > 0) {
+        return downloadSourceSummary(result.reused, result.downloadedOfficial,
+                                     result.downloadedBmclapi, result.switched, result.local,
+                                     result.paused);
+    }
+    return result.sourceSummary;
+}
+
+QString DownloadController::resultSourceModeName(const InstallResult &result) const
+{
+    return sourceModeNameFor(result.sourceModeKey, result.sourceModeName);
+}
+
+QStringList DownloadController::resultPausedFileNames(const InstallResult &result) const
+{
+    QStringList names;
+    for (const auto &file : result.fileOutcomes) {
+        if (!file.paused) continue;
+        names << i18n::text("install.pausedFile.format").arg(file.label, file.relativePath);
+    }
+    if (names.isEmpty()) names = renderMessages(result.pausedFileMessages, result.pausedFiles);
+    return names;
+}
+
+QString DownloadController::installFailureDetail(const InstallResult &result) const
+{
+    QString detail = result.errorMessage.isEmpty() ? result.error : result.errorMessage.render();
+    if (detail.isEmpty()) detail = i18n::text("fetch.install.phase.incomplete");
+    if (result.gated) detail += i18n::text("fetch.install.failure.gated_suffix");
+    if (result.paused > 0) {
+        const auto names = resultPausedFileNames(result);
+        const auto joined = names.isEmpty() ? i18n::text("fetch.install.failure.unnamed_file")
+                                            : names.join(i18n::text("fetch.list.comma"));
+        detail += i18n::text("fetch.install.failure.paused_files").arg(joined);
+    }
+    const auto summary = resultSourceSummary(result);
+    if ((result.local > 0 || result.switched > 0 || result.paused > 0) && !summary.isEmpty())
+        detail += i18n::text("fetch.install.failure.actual_source").arg(summary);
+    return detail;
+}
+
+QString DownloadController::installError() const
+{
+    if (m_installing) return QString();
+    if (m_resultAvailable) {
+        if (m_lastResult.ok || m_lastResult.cancelled) return QString();
+        return installFailureDetail(m_lastResult);
+    }
+    return m_failMessage.render();
+}
+
+QStringList DownloadController::installRecoveryActions() const
+{
+    if (m_resultAvailable && !m_lastResult.ok && !m_lastResult.cancelled)
+        return renderMessages(m_lastResult.recoveryActionMessages, m_lastResult.recoveryActions);
+    return {};
+}
+
+QStringList DownloadController::installNotes() const
+{
+    if (!m_resultAvailable) return {};
+    return renderMessages(m_lastResult.noteMessages, m_lastResult.notes);
+}
+
+QVariantList DownloadController::pausedFiles() const
+{
+    if (!m_resultAvailable) return {};
+    return pausedFilesFor(m_lastResult);
+}
+
+QVariantMap DownloadController::installResult() const
+{
+    if (!m_resultAvailable) return {};
+    return resultToVariantMap(m_lastResult);
+}
+
+QString DownloadController::installSummaryText() const
+{
+    if (!m_resultAvailable) return QString();
+    if (m_lastResult.cancelled) return i18n::text("fetch.install.summary.cancelled");
+    if (m_lastResult.ok) return successSummary(m_lastResult);
+    return QString();
+}
+
+QString DownloadController::installStatusText() const
+{
+    if (m_installing) {
+        if (m_cancelRequested) return i18n::text("fetch.install.cancel.cancelling");
+        return progressPhase();
+    }
+    if (m_resultAvailable) {
+        const auto &result = m_lastResult;
+        if (result.cancelled) {
+            const int done = qMin(result.files, result.reused + result.downloaded
+                                                     + result.recovered + result.local);
+            return result.files > 0
+                ? i18n::text("fetch.install.status.cancelled_with_progress")
+                      .arg(QString::number(done), QString::number(result.files))
+                : i18n::text("fetch.install.status.cancelled");
+        }
+        if (result.ok) return successSummary(result);
+        QStringList lines{installFailureDetail(result)};
+        lines << installRecoveryActions();
+        return lines.join(QLatin1Char('\n'));
+    }
+    return m_failMessage.render();
+}
+
 QString DownloadController::successSummary(const InstallResult &result) const
 {
+    const auto preferredName = sourceNameFor(result.sourceKey, result.sourceName);
+    const auto modeName = resultSourceModeName(result);
+    const auto summary = resultSourceSummary(result);
     const auto origin = result.sourceModeKey == QStringLiteral("auto")
-        ? QStringLiteral("首选 %1").arg(result.sourceName)
-        : QStringLiteral("锁定 %1").arg(result.sourceModeName);
-    QString text = QStringLiteral("已安装 %1：%2 个文件，%3 · 来源：%4，实际 %5")
-                       .arg(result.versionId)
-                       .arg(result.files)
-                       .arg(formatInstallSize(result.bytes))
-                       .arg(origin)
-                       .arg(result.sourceSummary.isEmpty() ? result.sourceName
-                                                                    : result.sourceSummary);
-    if (result.local > 0) text += QStringLiteral(" · 本地补件 %1 个").arg(result.local);
+        ? i18n::text("fetch.install.success.origin_preferred").arg(preferredName)
+        : i18n::text("fetch.install.success.origin_locked").arg(modeName);
+    QString text = i18n::text("fetch.install.success.summary")
+                       .arg(result.versionId, QString::number(result.files),
+                            formatInstallSize(result.bytes), origin,
+                            summary.isEmpty() ? preferredName : summary);
+    if (result.local > 0)
+        text += i18n::text("fetch.install.success.local_files").arg(result.local);
     if (result.switched > 0) {
-        const auto shown = result.switchedFiles.mid(0, 3);
-        text += QStringLiteral(" · 换源：%1%2")
-                    .arg(shown.join(QStringLiteral("，")),
-                         result.switchedFiles.size() > 3 ? QStringLiteral("…") : QString());
+        QStringList switched;
+        for (const auto &file : result.fileOutcomes) {
+            if (!file.switched || file.reused) continue;
+            switched << QStringLiteral("%1→%2").arg(file.label, downloadSourceName(file.source));
+        }
+        if (switched.isEmpty()) switched = result.switchedFiles;
+        const auto shown = switched.mid(0, 3);
+        text += i18n::text("fetch.install.success.switched")
+                    .arg(shown.join(i18n::text("fetch.list.comma")),
+                         switched.size() > 3 ? i18n::text("fetch.ellipsis") : QString());
     }
     if (result.loaderInstalled) {
-        text += QStringLiteral(" · %1 %2")
+        text += i18n::text("fetch.install.success.loader")
                     .arg(loaderKindName(result.loader.kind), result.loaderBuild.build);
     }
     if (result.optiFineInstalled) {
-        text += QStringLiteral(" · OptiFine %1（%2）")
+        text += i18n::text("fetch.install.success.optifine")
                     .arg(result.optiFineBuild,
                          result.optiFineStandalone
-                             ? QStringLiteral("独立安装")
+                             ? i18n::text("fetch.install.success.optifine_standalone")
                              : result.loader.valid()
-                                   ? QStringLiteral("%1 模组").arg(loaderKindName(result.loader.kind))
-                                   : QStringLiteral("模组"));
+                                   ? i18n::text("fetch.install.success.optifine_mod")
+                                         .arg(loaderKindName(result.loader.kind))
+                                   : i18n::text("fetch.install.success.mod"));
     }
-    if (result.recovered > 0) {
-        text += QStringLiteral(" · %1").arg(result.recoverySummary());
-    }
+    if (result.recovered > 0)
+        text += i18n::text("fetch.install.success.recovered").arg(result.recoverySummary());
     if (result.java.isValid()) {
-        text += QStringLiteral(" · Java %1（%2）")
+        text += i18n::text("fetch.install.success.java")
                     .arg(result.java.version,
-                         result.javaDownloaded ? QStringLiteral("已下载")
-                                               : QStringLiteral("复用"));
+                         result.javaDownloaded ? i18n::text("fetch.install.success.java_downloaded")
+                                               : i18n::text("fetch.install.success.java_reused"));
     }
     return text;
 }
@@ -2018,12 +2212,20 @@ QVariantMap DownloadController::resultToVariantMap(const InstallResult &result) 
     QVariantMap map;
     map.insert(QStringLiteral("ok"), result.ok);
     map.insert(QStringLiteral("cancelled"), result.cancelled);
-    map.insert(QStringLiteral("error"), result.error);
-    map.insert(QStringLiteral("failures"), result.failures);
+    const auto renderedError = result.errorMessage.isEmpty() ? result.error
+                                                              : result.errorMessage.render();
+    QStringList failures;
+    for (const auto &file : result.fileOutcomes) {
+        if (file.failure.isEmpty() && file.failureMessage.isEmpty()) continue;
+        failures << (file.failureMessage.isEmpty() ? file.failure : file.failureMessage.render());
+    }
+    if (failures.isEmpty()) failures = result.failures;
+    map.insert(QStringLiteral("error"), renderedError);
+    map.insert(QStringLiteral("failures"), failures);
     map.insert(QStringLiteral("gated"), result.gated);
     QVariantMap gate;
     gate.insert(QStringLiteral("active"), result.gate.active);
-    gate.insert(QStringLiteral("category"), result.gate.category);
+    gate.insert(QStringLiteral("category"), installCategoryDisplayName(result.gate.category));
     gate.insert(QStringLiteral("locked"), downloadSourceName(result.gate.locked));
     gate.insert(QStringLiteral("alternative"), downloadSourceName(result.gate.alternative));
     gate.insert(QStringLiteral("attemptedUrl"), result.gate.attemptedUrl);
@@ -2031,10 +2233,16 @@ QVariantMap DownloadController::resultToVariantMap(const InstallResult &result) 
     gate.insert(QStringLiteral("recovery"), result.gate.recovery);
     map.insert(QStringLiteral("gate"), gate);
     map.insert(QStringLiteral("paused"), result.paused);
-    map.insert(QStringLiteral("pausedFiles"), result.pausedFiles);
+    map.insert(QStringLiteral("pausedFiles"), resultPausedFileNames(result));
     map.insert(QStringLiteral("local"), result.local);
     map.insert(QStringLiteral("switched"), result.switched);
-    map.insert(QStringLiteral("switchedFiles"), result.switchedFiles);
+    QStringList switchedFiles;
+    for (const auto &file : result.fileOutcomes) {
+        if (!file.switched || file.reused) continue;
+        switchedFiles << QStringLiteral("%1→%2").arg(file.label, downloadSourceName(file.source));
+    }
+    if (switchedFiles.isEmpty()) switchedFiles = result.switchedFiles;
+    map.insert(QStringLiteral("switchedFiles"), switchedFiles);
     map.insert(QStringLiteral("reused"), result.reused);
     map.insert(QStringLiteral("downloaded"), result.downloaded);
     map.insert(QStringLiteral("recovered"), result.recovered);
@@ -2042,10 +2250,10 @@ QVariantMap DownloadController::resultToVariantMap(const InstallResult &result) 
     map.insert(QStringLiteral("bytes"), result.bytes);
     map.insert(QStringLiteral("downloadedBytes"), result.downloadedBytes);
     map.insert(QStringLiteral("sourceKey"), result.sourceKey);
-    map.insert(QStringLiteral("sourceName"), result.sourceName);
+    map.insert(QStringLiteral("sourceName"), sourceNameFor(result.sourceKey, result.sourceName));
     map.insert(QStringLiteral("sourceModeKey"), result.sourceModeKey);
-    map.insert(QStringLiteral("sourceModeName"), result.sourceModeName);
-    map.insert(QStringLiteral("sourceSummary"), result.sourceSummary);
+    map.insert(QStringLiteral("sourceModeName"), resultSourceModeName(result));
+    map.insert(QStringLiteral("sourceSummary"), resultSourceSummary(result));
     // installed 信息：安装目录、加载器、OptiFine 与 Java 的实际结果。
     map.insert(QStringLiteral("installed"), result.ok && !result.versionDirectory.isEmpty());
     map.insert(QStringLiteral("versionId"), result.versionId);
@@ -2077,8 +2285,9 @@ QVariantMap DownloadController::resultToVariantMap(const InstallResult &result) 
     map.insert(QStringLiteral("javaReused"), result.javaReused);
     map.insert(QStringLiteral("javaComponent"), result.javaComponent);
     map.insert(QStringLiteral("recoverySummary"), result.recoverySummary());
-    map.insert(QStringLiteral("recoveryActions"), result.recoveryActions);
-    map.insert(QStringLiteral("notes"), result.notes);
+    map.insert(QStringLiteral("recoveryActions"),
+               renderMessages(result.recoveryActionMessages, result.recoveryActions));
+    map.insert(QStringLiteral("notes"), renderMessages(result.noteMessages, result.notes));
     // Forge+OptiFine 组合的待放置模组：调用方建立实例后可据此放入 mods/。
     QVariantList placements;
     for (const auto &placement : result.modPlacements) {
@@ -2099,8 +2308,9 @@ QVariantMap DownloadController::resultToVariantMap(const InstallResult &result) 
 
 QString DownloadController::progressPhase() const
 {
-    if (!m_progressPhase.isEmpty()) return m_progressPhase;
-    if (m_installing) return QStringLiteral("正在准备安装…");
+    const auto phase = m_progressPhase.render();
+    if (!phase.isEmpty()) return phase;
+    if (m_installing) return i18n::text("fetch.install.phase.preparing");
     return QString();
 }
 
@@ -2129,20 +2339,22 @@ double DownloadController::progressValue() const
 QString DownloadController::progressText() const
 {
     auto text = progressPhase();
-    if (text.isEmpty()) text = QStringLiteral("尚未开始安装");
+    if (text.isEmpty()) text = i18n::text("fetch.install.progress.not_started");
     if (m_lastProgress.total > 0)
-        text += QStringLiteral(" · %1/%2 个文件").arg(m_lastProgress.completed).arg(m_lastProgress.total);
+        text += i18n::text("fetch.install.progress.files")
+                    .arg(QString::number(m_lastProgress.completed),
+                         QString::number(m_lastProgress.total));
     const qint64 received = m_lastProgress.completedBytes + qMax<qint64>(0, m_lastProgress.inFlightBytes);
     if (m_lastProgress.totalBytes > 0) {
-        text += QStringLiteral(" · %1 / %2")
+        text += i18n::text("fetch.install.progress.bytes")
                     .arg(formatInstallSize(received), formatInstallSize(m_lastProgress.totalBytes));
         if (m_lastProgress.inFlightBytes > 0)
-            text += QStringLiteral("（在途 %1）").arg(formatInstallSize(m_lastProgress.inFlightBytes));
+            text += i18n::text("fetch.install.progress.in_flight").arg(formatInstallSize(m_lastProgress.inFlightBytes));
     } else if (m_lastProgress.completedBytes > 0) {
-        text += QStringLiteral(" · 已处理 %1").arg(formatInstallSize(m_lastProgress.completedBytes));
+        text += i18n::text("fetch.install.progress.processed").arg(formatInstallSize(m_lastProgress.completedBytes));
     }
     if (m_installing && !m_lastProgress.currentFile.isEmpty())
-        text += QStringLiteral(" · 当前：%1").arg(m_lastProgress.currentFile);
+        text += i18n::text("fetch.install.progress.current").arg(m_lastProgress.currentFile);
     return text;
 }
 

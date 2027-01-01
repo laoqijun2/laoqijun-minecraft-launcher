@@ -1,5 +1,6 @@
 #include "auth.h"
 #include "downloadsupport.h"
+#include "i18n.h"
 
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -21,6 +22,20 @@ constexpr int cancelPollMs = 100;
 constexpr int maxRedirects = 3;
 constexpr qint64 maxBodyBytes = 1024LL * 1024;
 
+// 回调页正文只把语言表条目当纯文字：先按 HTML 文本转义，再套入程序固定的外壳，
+// 外部语言包里的标签或脚本不会成为可执行网页内容。
+QByteArray callbackPage(const QString &message)
+{
+    QString escaped = message.toHtmlEscaped();
+    escaped.replace(QLatin1Char('\''), QLatin1String("&#39;"));
+    const QByteArray text = escaped.toUtf8();
+    return QByteArrayLiteral("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+                             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+                             "<title>")
+        + text + QByteArrayLiteral("</title>\n</head>\n<body>\n<p>") + text
+        + QByteArrayLiteral("</p>\n</body>\n</html>\n");
+}
+
 // 本机环回回调：监听 127.0.0.1 的随机端口（并尽量同时监听 ::1），
 // 使用 http://localhost:<端口>/ 与 Microsoft Entra 注册的 http://localhost 回调匹配
 // （localhost 规则忽略端口，但主机名与路径必须匹配）。
@@ -31,7 +46,7 @@ public:
     {
         server.listen(QHostAddress::LocalHost, 0);
         if (!server.isListening()) {
-            if (error) *error = QStringLiteral("无法监听本机环回地址");
+            if (error) *error = i18n::text("accounts.authfetch.error.listen_failed");
             return;
         }
         // 浏览器可能把 localhost 解析到 ::1，尽力同时监听，避免连接失败。
@@ -45,7 +60,7 @@ public:
     {
         AuthCallbackResult result;
         if (!server.isListening()) {
-            result.error = QStringLiteral("本地登录回调没有开始监听");
+            result.error = i18n::text("accounts.authfetch.error.callback_not_started");
             return result;
         }
         QEventLoop loop;
@@ -80,12 +95,16 @@ public:
                 const auto path = question >= 0 ? target.left(question) : target;
                 const auto accepted = path == QStringLiteral("/")
                     || path.startsWith(QStringLiteral("/callback"));
-                const QByteArray body = accepted
-                    ? QByteArrayLiteral("<html><body>登录结果已送回启动器，可以关闭此页面。</body></html>")
-                    : QByteArrayLiteral("<html><body>无效的回调地址。</body></html>");
+                const auto message = accepted
+                    ? i18n::text("accounts.authfetch.browser.success")
+                    : i18n::text("accounts.authfetch.browser.invalid_callback");
+                const QByteArray body = callbackPage(message);
                 const auto head = QByteArray("HTTP/1.1 ")
                     + (accepted ? "200 OK" : "404 Not Found")
-                    + "\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n"
+                    + "\r\nContent-Type: text/html; charset=utf-8\r\n"
+                      "X-Content-Type-Options: nosniff\r\n"
+                      "Content-Security-Policy: default-src 'none'\r\n"
+                      "Connection: close\r\n"
                       "Content-Length: "
                     + QByteArray::number(body.size()) + "\r\n\r\n";
                 socket->write(head + body);
@@ -110,7 +129,7 @@ public:
 
         if (!result.redirect.isValid()) loop.exec();
         if (!result.redirect.isValid() && !result.cancelled)
-            result.error = QStringLiteral("等待浏览器授权超时");
+            result.error = i18n::text("accounts.authfetch.error.browser_timeout");
         return result;
     }
 
@@ -136,13 +155,13 @@ AuthHttp authHttpFetch()
         if (!request.url.isValid()
             || (request.url.scheme() != QStringLiteral("https")
                 && request.url.scheme() != QStringLiteral("http"))) {
-            response->error = QStringLiteral("登录地址无效");
+            response->error = i18n::text("accounts.authfetch.error.invalid_url");
             return false;
         }
         // 登录已被取消/启动器正在退出时不再发出新请求。
         const std::atomic_bool *cancelFlag = currentAuthCancelFlag();
         if (cancelFlag && cancelFlag->load()) {
-            response->error = QStringLiteral("已取消登录");
+            response->error = i18n::text("accounts.authfetch.error.cancelled");
             return false;
         }
         QNetworkAccessManager network;
@@ -199,14 +218,14 @@ AuthHttp authHttpFetch()
                 continue;
             }
             if (bytes.size() > maxBodyBytes) {
-                response->error = QStringLiteral("官方响应过大，已中止");
+                response->error = i18n::text("accounts.authfetch.error.response_too_large");
                 return false;
             }
             response->status = status;
             response->body = bytes;
             return true;
         }
-        response->error = QStringLiteral("登录请求重定向次数过多，已中止");
+        response->error = i18n::text("accounts.authfetch.error.too_many_redirects");
         return false;
     };
 }

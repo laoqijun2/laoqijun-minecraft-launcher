@@ -21,6 +21,7 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 InstancePane {
     id: root
@@ -29,8 +30,80 @@ InstancePane {
     // 由 InstanceWindow 注入：按需创建 PackExportWindow 的回调。
     property var exportHandler: null
     property var details: ({})
-    property string errorText: ""
-    property string notice: ""
+    // 当前界面语言：让读取控制器文案/消息快照的绑定在热切换后重算（不依赖业务信号）。
+    readonly property string i18nLanguage: (typeof i18n !== "undefined" && i18n !== null) ? String(i18n.language || "") : ""
+    // 语言切换后只重取 info() 中已渲染的行/标题；不重跑安装、不重置选择、不改变会话归属。
+    onI18nLanguageChanged: root.sync()
+    // 局部错误/提示保存“文案工厂 + 原始动态文本 + 所属操作的消息快照”，展示为只读绑定；
+    // 切换界面语言后随重译自动刷新：稳定键消息按当前语言重渲染，原始外部文本原样直通。
+    property var errorSpec: null
+    property string errorRaw: ""
+    property var errorSnapshot: null
+    readonly property string errorText: {
+        var lang = root.i18nLanguage
+        if (root.errorSnapshot) return root.renderMessageSnapshot(root.errorSnapshot)
+        return root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
+    }
+    property var noticeSpec: null
+    property string noticeRaw: ""
+    property var noticeSnapshot: null
+    readonly property string notice: {
+        var lang = root.i18nLanguage
+        if (root.noticeSnapshot) return root.renderMessageSnapshot(root.noticeSnapshot)
+        return root.noticeRaw.length > 0 ? root.noticeRaw : (root.noticeSpec ? root.noticeSpec() : "")
+    }
+
+    function setError(spec, raw, snapshot) {
+        root.errorSpec = spec || null
+        root.errorRaw = raw || ""
+        root.errorSnapshot = snapshot || null
+    }
+    function setNotice(spec, raw, snapshot) {
+        root.noticeSpec = spec || null
+        root.noticeRaw = raw || ""
+        root.noticeSnapshot = snapshot || null
+    }
+    // 控制器状态快照：保留所属操作的稳定消息（token 或稳定键+参数），读取时才按当前语言渲染。
+    function renderMessageSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== "object") return ""
+        if (snapshot.token !== undefined && snapshot.token !== null && root.hasManager
+                && typeof root.manager.messageText === "function") {
+            var tokenText = root.manager.messageText(snapshot.token)
+            if (tokenText !== undefined && tokenText !== null && String(tokenText).length > 0)
+                return String(tokenText)
+        }
+        var key = snapshot.key !== undefined && snapshot.key !== null ? String(snapshot.key) : ""
+        if (key.length > 0) {
+            if (typeof i18n !== "undefined" && i18n !== null && typeof i18n.text === "function")
+                return String(i18n.text(key, snapshot.args || []))
+            return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : key)
+        }
+        if (snapshot.raw !== undefined && snapshot.raw !== null)
+            return String(snapshot.raw)
+        return String(snapshot.text !== undefined && snapshot.text !== null ? snapshot.text : "")
+    }
+    // 取当前控制器对应消息的快照；旧控制器没有 *Message 属性时返回 null，调用方退回一次性文本。
+    function controllerMessageSnapshot(kind) {
+        if (!root.hasManager) return null
+        var value = kind === "error" ? root.manager.errorMessage
+                  : (kind === "status" ? root.manager.statusMessage
+                  : (kind === "conflict" ? root.manager.conflictReasonMessage : undefined))
+        if (!value || typeof value !== "object") return null
+        // 复制为普通 JS 快照；不复用可能随后被控制器清空的属性对象引用。
+        if (value.token !== undefined && value.token !== null)
+            return { token: value.token, text: value.text !== undefined && value.text !== null ? String(value.text) : "" }
+        return null
+    }
+    // 只捕获属于本实例的控制器消息：其他实例的错误/状态/冲突绝不存成本实例的局部消息。
+    function ownedMessageSnapshot(kind) {
+        if (!root.hasManager) return null
+        var owner = kind === "error" ? String(root.manager.errorOwnerId || "")
+                  : (kind === "status" ? String(root.manager.statusOwnerId || "")
+                  : String(root.manager.conflictOwnerId || ""))
+        if (owner.length > 0) return owner === root.instanceId ? root.controllerMessageSnapshot(kind) : null
+        if (root.managerActiveId !== "" && root.managerActiveId !== root.instanceId) return null
+        return root.controllerMessageSnapshot(kind)
+    }
 
     // ---- 视图本地状态（不持久化；业务状态全部来自 manager / controller） ----
     property string selectedKey: ""
@@ -66,27 +139,45 @@ InstancePane {
     readonly property bool launchBlocked: root.gameRunning || root.targetStarting
     readonly property string launchBlockedReason: {
         if (!root.launchBlocked) return ""
-        if (root.launchPreparing) return "该实例正在启动准备中，暂不能修改版本组件；目录查看、搜索与刷新仍可用。"
-        return "该实例正在运行中，暂不能修改版本组件；目录查看、搜索与刷新仍可用。"
+        if (root.launchPreparing) return qsTrId("version.blocked.preparing")
+        return qsTrId("version.blocked.running")
     }
     // 跨窗口消息按稳定实例 id 隔离：owner 匹配本实例才显示；旧控制器没有 owner 时退回 activeId 判断。
+    // 文案优先按消息快照 token 重渲染；语言切换由 i18nLanguage 触发重算，不依赖业务信号。
     readonly property string managerError: {
         if (!root.hasManager) return ""
+        var lang = root.i18nLanguage
         var owner = String(root.manager.errorOwnerId || "")
-        if (owner.length > 0) return owner === root.instanceId ? String(root.manager.error || "") : ""
-        if (root.managerActiveId !== "" && root.managerActiveId !== root.instanceId) return ""
+        if (owner.length > 0 && owner !== root.instanceId) return ""
+        if (owner.length === 0 && root.managerActiveId !== "" && root.managerActiveId !== root.instanceId) return ""
+        var snapshot = root.controllerMessageSnapshot("error")
+        if (snapshot) return root.renderMessageSnapshot(snapshot)
         return String(root.manager.error || "")
     }
     readonly property string managerStatus: {
         if (!root.hasManager) return ""
+        var lang = root.i18nLanguage
         var owner = String(root.manager.statusOwnerId || "")
-        if (owner.length > 0) return owner === root.instanceId ? String(root.manager.status || "") : ""
-        if (root.managerActiveId !== "" && root.managerActiveId !== root.instanceId) return ""
+        if (owner.length > 0 && owner !== root.instanceId) return ""
+        if (owner.length === 0 && root.managerActiveId !== "" && root.managerActiveId !== root.instanceId) return ""
+        var snapshot = root.controllerMessageSnapshot("status")
+        if (snapshot) return root.renderMessageSnapshot(snapshot)
         return String(root.manager.status || "")
+    }
+    // 本实例的冲突原因（已按归属过滤并优先用快照重渲染）。
+    readonly property string managerConflictReason: {
+        if (!root.hasManager) return ""
+        var lang = root.i18nLanguage
+        var owner = String(root.manager.conflictOwnerId || "")
+        if (owner.length > 0 && owner !== root.instanceId) return ""
+        var snapshot = root.controllerMessageSnapshot("conflict")
+        if (snapshot) return root.renderMessageSnapshot(snapshot)
+        return String(root.manager.conflictReason || "")
     }
     // 兼容候选只属于发起冲突的实例：别的实例的候选既不展示也不可采用（候选过期或归属不符时同样隐藏）。
     readonly property var alternatives: {
         if (!root.hasManager || !root.manager.alternatives) return []
+        var lang = root.i18nLanguage
         var list = root.manager.alternatives
         var owner = String(root.manager.alternativesOwnerId || "")
         if (owner.length > 0) return owner === root.instanceId ? list : []
@@ -96,25 +187,53 @@ InstancePane {
     // 冲突说明只取本实例的冲突原因；B 的错误消息不得挤进 A 的候选说明。
     readonly property string conflictReasonText: {
         if (!root.hasManager) return ""
+        var lang = root.i18nLanguage
         var owner = String(root.manager.conflictOwnerId || "")
-        if (owner.length > 0) return owner === root.instanceId ? String(root.manager.conflictReason || "") : ""
+        if (owner.length > 0) return owner === root.instanceId ? root.managerConflictReason : ""
         return root.displayError
     }
     readonly property string displayError: root.errorText.length > 0 ? root.errorText : root.managerError
     readonly property string displayStatus: root.notice.length > 0 ? root.notice : root.managerStatus
+    // 无候选的冲突保留现状：只有归属本实例的明确冲突原因与控制器当前错误一致、
+    // 且没有兼容候选时，控制器状态才优先于普通操作错误；其余情况始终先展示错误/限制说明。
+    readonly property bool conflictRetained: {
+        var lang = root.i18nLanguage
+        if (!root.hasManager || root.alternatives.length > 0 || root.managerStatus.length === 0) return false
+        var owner = String(root.manager.conflictOwnerId || "")
+        if (owner.length === 0 || owner !== root.instanceId) return false
+        var reason = root.managerConflictReason
+        if (reason.length === 0) return false
+        // 本分区的局部错误（如运行中/忙碌/文件无效）必须先于冲突状态展示；
+        // action 失败时 errorText 只是控制器错误的镜像，此时仍可展示保留现状的冲突说明。
+        if (root.errorText.length > 0 && root.errorText !== root.managerError) return false
+        return root.managerError.length > 0 && root.managerError === reason
+    }
     // 候选说明已被另一个实例的状态覆盖时，仍按本实例的冲突原因与候选还原可读的冲突说明。
     readonly property string conflictStatusText: root.displayStatus.length > 0 ? root.displayStatus
         : (root.conflictReasonText.length > 0
-           ? ("存在冲突：" + root.conflictReasonText + " 可选择兼容候选（换成兼容版本），或保留当前组件。")
+           ? qsTrId("version.conflict.status").arg(root.conflictReasonText)
            : "")
     // 行操作冲突且控制器给出有依据备选时，在主视图内展示冲突说明与「换成兼容版本」。
     readonly property bool conflictVisible: root.hasManager && !root.installOpen && root.alternatives.length > 0
                                              && root.conflictReasonText.length > 0
+    // 语言切换只重渲染既有文本：错误/候选值本身仍存在时，不把玩家已展开的候选选择重置。
+    property string lastShownManagerError: ""
+    property bool lastHadAlternatives: false
     onManagerErrorChanged: {
-        if (root.managerError.length === 0) { root.paneAlternativesOpen = false; root.paneSelectedAlt = 0 }
+        var current = root.managerError
+        if (current.length === 0 && root.lastShownManagerError.length > 0) {
+            root.paneAlternativesOpen = false
+            root.paneSelectedAlt = 0
+        }
+        root.lastShownManagerError = current
     }
     onAlternativesChanged: {
-        if (root.alternatives.length === 0) { root.paneAlternativesOpen = false; root.paneSelectedAlt = 0 }
+        var has = root.alternatives.length > 0
+        if (!has && root.lastHadAlternatives) {
+            root.paneAlternativesOpen = false
+            root.paneSelectedAlt = 0
+        }
+        root.lastHadAlternatives = has
     }
 
     // ---- manager.info(id) 派生数据 ----
@@ -155,15 +274,17 @@ InstancePane {
     readonly property string loaderText: {
         if (root.hasInfo) {
             // 行里的加载器版本已是展示文本（如「Fabric Loader 0.15.11」「未安装（已禁用）」）。
-            var rowVersion = ""
+            var loaderRow = null
             for (var i = 0; i < root.rows.length; ++i) {
-                if (String(root.rows[i].key) === "loader") rowVersion = String(root.rows[i].version || "")
+                if (String(root.rows[i].key) === "loader") loaderRow = root.rows[i]
             }
-            if (rowVersion.length > 0 && rowVersion !== "未安装")
+            var rowVersion = loaderRow ? String(loaderRow.version || "") : ""
+            // 是否已安装看行状态（enabled/canRemove），不比对展示文本「未安装」。
+            if (loaderRow && (loaderRow.enabled === true || loaderRow.canRemove === true) && rowVersion.length > 0)
                 return rowVersion
             var l = String(root.infoData.loader || "")
             var lv = String(root.infoData.loaderVersion || "")
-            if (l === "" || l === "none") return "原版（无加载器）"
+            if (l === "" || l === "none") return qsTrId("version.loader.vanilla")
             return lv.length > 0 ? l + " " + lv : l
         }
         return root.details && root.details.loaderText ? String(root.details.loaderText) : ""
@@ -177,9 +298,9 @@ InstancePane {
 
     // ---- 操作可用性（禁用时给出原因；基础 Minecraft 与必要 LWJGL 的删除被禁用） ----
     readonly property string baseDisabledReason: {
-        if (!root.hasManager) return "版本管理不可用：当前未提供 versionManager 上下文。"
-        if (root.instanceId.length === 0) return "实例标识为空，无法操作。"
-        if (root.managerBusy) return "正在处理上一个操作，请稍候…"
+        if (!root.hasManager) return qsTrId("version.error.managerUnavailable")
+        if (root.instanceId.length === 0) return qsTrId("version.error.instanceIdEmpty")
+        if (root.managerBusy) return qsTrId("version.error.busy")
         return ""
     }
     // 会写入实例或安装器的操作额外受运行/准备启动限制；目录、搜索、刷新与重新加载保持可用。
@@ -204,31 +325,31 @@ InstancePane {
 
     readonly property string moveUpReason: {
         if (root.modifyBlockedReason.length > 0) return root.modifyBlockedReason
-        if (root.selectedRow === null) return "请先在左侧选择一个组件。"
-        if (root.selectedRow.canMoveUp !== true) return "「" + root.rowLabel(root.selectedRow) + "」已在最前或不可上移。"
+        if (root.selectedRow === null) return qsTrId("version.error.selectRowFirst")
+        if (root.selectedRow.canMoveUp !== true) return qsTrId("version.error.moveUpFirst").arg(root.rowLabel(root.selectedRow))
         return ""
     }
     readonly property string moveDownReason: {
         if (root.modifyBlockedReason.length > 0) return root.modifyBlockedReason
-        if (root.selectedRow === null) return "请先在左侧选择一个组件。"
-        if (root.selectedRow.canMoveDown !== true) return "「" + root.rowLabel(root.selectedRow) + "」已在最后或不可下移。"
+        if (root.selectedRow === null) return qsTrId("version.error.selectRowFirst")
+        if (root.selectedRow.canMoveDown !== true) return qsTrId("version.error.moveDownLast").arg(root.rowLabel(root.selectedRow))
         return ""
     }
     readonly property string deleteReason: {
         if (root.modifyBlockedReason.length > 0) return root.modifyBlockedReason
-        if (root.selectedRow === null) return "请先在左侧选择一个组件。"
+        if (root.selectedRow === null) return qsTrId("version.error.selectRowFirst")
         if (root.selectedRow.canRemove !== true) {
             var key = String(root.selectedRow.key || "")
             var detail = root.selectedRow.detail !== undefined && root.selectedRow.detail !== null ? String(root.selectedRow.detail) : ""
             if (key === "minecraft" || key === "lwjgl")
-                return "基础组件（Minecraft 与必要 LWJGL）不可删除" + (detail.length > 0 ? "：" + detail : "。")
-            return "「" + root.rowLabel(root.selectedRow) + "」不可删除" + (detail.length > 0 ? "：" + detail : "。")
+                return detail.length > 0 ? qsTrId("version.error.deleteBaseWithDetail").arg(detail) : qsTrId("version.error.deleteBaseNoDetail")
+            return detail.length > 0 ? Format.formatArgs(qsTrId("version.error.deleteRowWithDetail"), [root.rowLabel(root.selectedRow), detail]) : qsTrId("version.error.deleteRowNoDetail").arg(root.rowLabel(root.selectedRow))
         }
         return ""
     }
     readonly property string rollbackReason: {
         if (root.modifyBlockedReason.length > 0) return root.modifyBlockedReason
-        if (!root.hasInfo || root.infoData.hasRollback !== true) return "没有可回滚的上次成功变更。"
+        if (!root.hasInfo || root.infoData.hasRollback !== true) return qsTrId("version.error.noRollback")
         return ""
     }
     readonly property string installDisabledReason: root.modifyBlockedReason
@@ -242,14 +363,16 @@ InstancePane {
     readonly property string actionHint: {
         if (root.baseDisabledReason.length > 0) return root.baseDisabledReason
         if (root.launchBlocked) return root.launchBlockedReason
-        if (root.selectedRow === null) return "在左侧选择组件后可上移、下移或删除；Minecraft 与必要 LWJGL 不可删除。"
+        if (root.selectedRow === null) return qsTrId("version.hint.selectRow")
         var detail = root.selectedRow.detail !== undefined && root.selectedRow.detail !== null ? String(root.selectedRow.detail) : ""
-        var state = root.selectedRow.enabled === true ? "已启用" : "已禁用"
-        return "已选择「" + root.rowLabel(root.selectedRow) + "」· " + state + (detail.length > 0 ? " · " + detail : "")
+        var state = root.selectedRow.enabled === true ? qsTrId("version.state.enabled") : qsTrId("version.state.disabled")
+        return detail.length > 0
+            ? Format.formatArgs(qsTrId("version.hint.selectedWithDetail"), [root.rowLabel(root.selectedRow), state, detail])
+            : Format.formatArgs(qsTrId("version.hint.selected"), [root.rowLabel(root.selectedRow), state])
     }
 
     readonly property var lwjglOptions: {
-        var list = [{ value: "", label: "自动选择" }]
+        var list = [{ value: "", label: qsTrId("version.lwjgl.auto") }]
         var seen = { "": true }
         var choices = root.lwjglChoices || []
         for (var i = 0; i < choices.length; ++i) {
@@ -263,21 +386,20 @@ InstancePane {
 
     // ---- 小工具 ----
     function rowLabel(row) {
-        if (!row) return "所选组件"
+        if (!row) return qsTrId("version.row.fallbackName")
         var value = row.name !== undefined && row.name !== null && String(row.name).length > 0 ? String(row.name)
-                    : String(row.key || "所选组件")
+                    : String(row.key || qsTrId("version.row.fallbackName"))
         return value
     }
     function rowStatusText(row) {
         if (!row) return ""
         var detail = row.detail !== undefined && row.detail !== null ? String(row.detail) : ""
         if (detail.length > 0) return detail
-        return row.enabled === true ? "已启用" : "已禁用"
+        return row.enabled === true ? qsTrId("version.state.enabled") : qsTrId("version.state.disabled")
     }
     function rowStatusColor(row, selected) {
         if (selected) return Kirigami.Theme.highlightedTextColor
-        var detail = row && row.detail !== undefined && row.detail !== null ? String(row.detail) : ""
-        if (/冲突|不可|失败|错误|缺少|无效|不兼容/.test(detail)) return Kirigami.Theme.negativeTextColor
+        // 行数据只有展示用 detail，没有可判定严重级别的结构字段；不解析译文，统一用中性色。
         return Kirigami.Theme.neutralTextColor
     }
     function lwjglIndex(row) {
@@ -336,8 +458,8 @@ InstancePane {
         }
     }
     function refresh() {
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         root.paneAlternativesOpen = false
         root.paneSelectedAlt = 0
         root.sync()
@@ -352,37 +474,52 @@ InstancePane {
 
     // 统一 action 入口：成功返回 true；失败把原因展示在 versionStatusLabel。
     function runAction(op, key, value) {
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         root.paneAlternativesOpen = false
         root.paneSelectedAlt = 0
         if (!root.hasManager) {
-            root.errorText = "版本管理不可用：当前未提供 versionManager 上下文。"
+            root.setError(function() { return qsTrId("version.error.managerUnavailable") })
             return false
         }
         if (root.instanceId.length === 0) {
-            root.errorText = "实例标识为空，无法操作。"
+            root.setError(function() { return qsTrId("version.error.instanceIdEmpty") })
             return false
         }
         // 操作层兜底：目标实例运行/准备启动时，即使绕过禁用控件直接调用也不写入。
         if (root.launchBlocked && root.modifyingOps.indexOf(String(op || "")) >= 0) {
-            root.errorText = root.launchBlockedReason
+            root.setError(function() { return root.launchBlockedReason })
             return false
         }
         if (root.managerBusy) {
-            root.errorText = "正在处理上一个操作，请稍候…"
+            root.setError(function() { return qsTrId("version.error.busy") })
             return false
         }
         var k = key !== undefined && key !== null ? String(key) : ""
         var v = value !== undefined && value !== null ? String(value) : ""
         var ok = root.manager.action(root.instanceId, String(op || ""), k, v)
         if (!ok) {
-            var reason = root.manager.error ? String(root.manager.error) : ""
-            root.errorText = reason.length > 0 ? reason : "操作未生效，请稍后重试。"
+            // 失败原因保存控制器的稳定消息快照（token），语言切换后按当前语言重渲染；
+            // 仅捕获归属本实例的错误，其他实例的错误不存成本分区的局部错误。
+            var errorSnapshot = root.ownedMessageSnapshot("error")
+            var reason = errorSnapshot ? root.renderMessageSnapshot(errorSnapshot) : root.managerError
+            var reasonFromRow = false
+            // 行操作被拒绝且控制器未给出原因时，用同一行的删除限制说明兜底，避免被旧状态覆盖。
+            if (reason.length === 0 && String(op || "") === "remove" && root.selectedRow !== null
+                && String(root.selectedRow.key || "") === k && root.deleteReason.length > 0) {
+                reason = root.deleteReason
+                reasonFromRow = true
+            }
+            if (reasonFromRow)
+                root.setError(function() { return root.deleteReason })
+            else if (errorSnapshot)
+                root.setError(null, "", errorSnapshot)
+            else
+                root.setError(reason.length > 0 ? null : function() { return qsTrId("version.error.actionNoEffect") }, reason)
             root.sync()
             return false
         }
-        root.errorText = ""
+        root.setError(null)
         if (op !== "openGame" && op !== "openLibraries") root.sync()
         return true
     }
@@ -405,12 +542,12 @@ InstancePane {
     }
     function rollback() {
         var ok = root.runAction("rollback", "", "")
-        if (ok) root.notice = "已回滚到上次成功变更前的状态。"
+        if (ok) root.setNotice(function() { return qsTrId("version.notice.rolledBack") })
         return ok
     }
     function reloadComponents() {
         var ok = root.runAction("reload", "", "")
-        if (ok) root.notice = "已重新读取版本组件。"
+        if (ok) root.setNotice(function() { return qsTrId("version.notice.reloaded") })
         return ok
     }
     function repairAll() {
@@ -430,11 +567,11 @@ InstancePane {
     // 之后打开安装面板让玩家显式点击「安装并应用」，不会自动写入实例。 ----
     function refreshPaneAlternatives() {
         if (!root.hasManager || typeof root.manager.offerAlternatives !== "function") {
-            root.errorText = "当前没有可用的兼容版本候选。"
+            root.setError(function() { return qsTrId("version.error.noAlternatives") })
             return false
         }
         if (root.launchBlocked) {
-            root.errorText = root.launchBlockedReason
+            root.setError(function() { return root.launchBlockedReason })
             return false
         }
         var ok = root.manager.offerAlternatives(root.instanceId)
@@ -446,30 +583,34 @@ InstancePane {
         }
         root.paneAlternativesOpen = false
         if (root.managerError.length > 0)
-            root.notice = "没有可证明兼容的备选，保留现状；可调整选择后重试。"
+            root.setNotice(function() { return qsTrId("version.notice.noProvableAlternative") })
         else if (root.managerStatus.length > 0)
-            root.notice = root.managerStatus
+            root.setNotice(function() { return root.managerStatus })
         return false
     }
     function confirmPaneAlternative() {
         if (!root.hasManager || typeof root.manager.chooseAlternative !== "function") {
-            root.errorText = "无法选择该备选版本。"
+            root.setError(function() { return qsTrId("version.error.cannotChooseAlternative") })
             return false
         }
         if (root.launchBlocked) {
-            root.errorText = root.launchBlockedReason
+            root.setError(function() { return root.launchBlockedReason })
             return false
         }
         if (root.paneSelectedAlt < 0 || root.paneSelectedAlt >= root.alternatives.length) {
-            root.errorText = "请先选择一个备选版本。"
+            root.setError(function() { return qsTrId("version.error.chooseAlternativeFirst") })
             return false
         }
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         var ok = root.manager.chooseAlternative(root.instanceId, root.paneSelectedAlt)
         if (!ok) {
-            var reason = root.managerError.length > 0 ? root.managerError : ""
-            root.errorText = reason.length > 0 ? reason : "未能采用该备选版本，已保留当前配置。"
+            var errorSnapshot = root.ownedMessageSnapshot("error")
+            var reason = errorSnapshot ? root.renderMessageSnapshot(errorSnapshot) : root.managerError
+            if (errorSnapshot)
+                root.setError(null, "", errorSnapshot)
+            else
+                root.setError(reason.length > 0 ? null : function() { return qsTrId("version.error.alternativeNotAdopted") }, reason)
             return false
         }
         root.paneAlternativesOpen = false
@@ -495,12 +636,12 @@ InstancePane {
     function applyLocalFile(op, url) {
         var u = url !== undefined && url !== null ? String(url) : ""
         if (u.length === 0) {
-            root.errorText = "未选择本地文件，操作已取消。"
+            root.setError(function() { return qsTrId("version.error.noLocalFile") })
             return false
         }
         var ok = op === "replace" ? root.runAction("replace", "replacement", u)
                                     : root.runAction("patch", "", u)
-        if (ok) root.notice = op === "replace" ? "已设置 Minecraft.jar 替换文件。" : "已添加 Minecraft.jar 补丁；补丁越靠后优先级越高。"
+        if (ok) root.setNotice(function() { return op === "replace" ? qsTrId("version.notice.replacementSet") : qsTrId("version.notice.patchAdded") })
         return ok
     }
 
@@ -508,12 +649,12 @@ InstancePane {
     // alreadyActive=true 用于「换成兼容版本」确认后：控制器已为该实例打开会话并调整好安装选择，
     // 不能再调用 beginInstall（会重置预选、丢掉刚确认的候选）。
     function openInstallPanel(mode, alreadyActive) {
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         root.paneAlternativesOpen = false
         root.paneSelectedAlt = 0
         if (!root.hasManager || typeof root.manager.beginInstall !== "function") {
-            root.errorText = "版本管理不可用：无法开始安装会话。"
+            root.setError(function() { return qsTrId("version.error.managerUnavailableInstall") })
             return false
         }
         if (root.installOpen) {
@@ -521,23 +662,27 @@ InstancePane {
             return true
         }
         if (root.launchBlocked) {
-            root.errorText = root.launchBlockedReason
+            root.setError(function() { return root.launchBlockedReason })
             return false
         }
         if (!alreadyActive) {
             if (root.managerBusy) {
-                root.errorText = root.baseDisabledReason.length > 0 ? root.baseDisabledReason : "正在处理上一个操作，请稍候…"
+                root.setError(root.baseDisabledReason.length > 0 ? function() { return root.baseDisabledReason } : function() { return qsTrId("version.error.busy") })
                 return false
             }
             var ok = root.manager.beginInstall(root.instanceId)
             if (!ok) {
-                var reason = root.manager.error ? String(root.manager.error) : ""
-                root.errorText = reason.length > 0 ? reason : "无法开始安装会话，请稍后重试。"
+                var errorSnapshot = root.ownedMessageSnapshot("error")
+                var reason = errorSnapshot ? root.renderMessageSnapshot(errorSnapshot) : root.managerError
+                if (errorSnapshot)
+                    root.setError(null, "", errorSnapshot)
+                else
+                    root.setError(reason.length > 0 ? null : function() { return qsTrId("version.error.installStartFailed") }, reason)
                 return false
             }
         } else if (root.managerActiveId !== root.instanceId) {
             // 备选路径：控制器已为本实例打开会话才可直接进入；外来的会话绝不接管。
-            root.errorText = "另一个实例正在进行安装会话，请先关闭它。"
+            root.setError(function() { return qsTrId("version.error.foreignSession") })
             return false
         }
         // 只有成功取得/确认本实例的会话后才记为自有；退出或销毁时只释放这一份。
@@ -585,33 +730,38 @@ InstancePane {
     }
     function closeInstall() {
         // 记下退出前的终态说明（如「已应用更改」），endInstall 释放会话后仍在主界面提示。
+        // 保存管理器的消息快照 token：退出后当前状态虽被释放，语言切换仍能按当前语言重渲染。
+        var keepSnapshot = (root.managerError.length === 0 && !root.managerBusy) ? root.ownedMessageSnapshot("status") : null
         var keepNotice = (root.managerError.length === 0 && !root.managerBusy) ? root.managerStatus : ""
         if (root.installOpen) root.releaseOwnedSession()
         root.installOpen = false
-        root.notice = keepNotice
+        if (keepSnapshot)
+            root.setNotice(null, "", keepSnapshot)
+        else
+            root.setNotice(null, keepNotice)
         root.sync()
     }
     // 本地版本切换不属于安装会话：先释放本实例自己的会话，再按 action localVersion 切换。
     function useLocalVersion(path) {
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         var p = path !== undefined && path !== null ? String(path) : ""
         if (p.length === 0) {
-            root.errorText = "本地版本目录为空，无法切换。"
+            root.setError(function() { return qsTrId("version.error.localVersionEmpty") })
             return false
         }
         if (root.launchBlocked) {
-            root.errorText = root.launchBlockedReason
+            root.setError(function() { return root.launchBlockedReason })
             return false
         }
         if (root.managerActiveId.length > 0 && root.managerActiveId !== root.instanceId) {
-            root.errorText = "另一个实例正在进行安装会话，请先关闭它。"
+            root.setError(function() { return qsTrId("version.error.foreignSession") })
             return false
         }
         root.releaseOwnedSession()
         root.installOpen = false
         var ok = root.runAction("localVersion", "minecraft", p)
-        if (ok) root.notice = "已改用本地版本；如需撤销可点击「回滚上次变更」。"
+        if (ok) root.setNotice(function() { return qsTrId("version.notice.localVersionUsed") })
         return ok
     }
 
@@ -619,12 +769,12 @@ InstancePane {
     function openVersionDirectory() {
         if (!root.files) return
         if (!root.files.openVersionFolder(root.instanceId))
-            root.errorText = root.fileError()
+            root.setFileError("")
     }
     function openInstanceDirectory() {
         if (!root.files) return
         if (!root.files.openFolder(root.instanceId, ""))
-            root.errorText = root.fileError()
+            root.setFileError("")
     }
     function requestExport() {
         if (typeof root.exportHandler === "function")
@@ -635,13 +785,17 @@ InstancePane {
         // 分区切换到另一个实例：只释放旧实例自己的会话，清掉上一实例的局部提示/候选选择，再按新实例刷新。
         if (root.sessionOwned) root.releaseOwnedSession()
         root.installOpen = false
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         root.paneAlternativesOpen = false
         root.paneSelectedAlt = 0
         root.sync()
     }
-    Component.onCompleted: root.sync()
+    Component.onCompleted: {
+        root.lastShownManagerError = root.managerError
+        root.lastHadAlternatives = root.alternatives.length > 0
+        root.sync()
+    }
     Component.onDestruction: {
         // 离开版本页（分区销毁）或关闭实例管理窗口：释放本实例确实打开且仍持有的会话，避免锁住其他实例。
         // manager 随进程退出先销毁时 root.manager/versionManager 为 null，releaseOwnedSession 不会访问它。
@@ -675,25 +829,25 @@ InstancePane {
                 objectName: "versionPaneHeading"
                 Layout.fillWidth: true
                 level: 2
-                text: "版本"
+                text: qsTrId("version.heading")
                 elide: Text.ElideRight
             }
             QQC2.Button {
                 objectName: "instanceVersionRefreshButton"
-                text: "刷新"
+                text: qsTrId("version.refresh")
                 icon.name: "view-refresh"
                 onClicked: root.refresh()
                 QQC2.ToolTip.visible: refreshHover.hovered
-                QQC2.ToolTip.text: "重新读取本实例的版本组件与详情（不会修改文件）"
+                QQC2.ToolTip.text: qsTrId("version.refresh.tooltip")
                 HoverHandler { id: refreshHover }
             }
             QQC2.Button {
                 objectName: "instanceVersionExportButton"
-                text: "导出 LQJ 整合包…"
+                text: qsTrId("version.export")
                 icon.name: "archive-insert"
                 onClicked: root.requestExport()
                 QQC2.ToolTip.visible: exportHover.hovered
-                QQC2.ToolTip.text: "打开导出窗口，把本实例整理为 LQJ 整合包"
+                QQC2.ToolTip.text: qsTrId("version.export.tooltip")
                 HoverHandler { id: exportHover }
             }
         }
@@ -735,7 +889,7 @@ InstancePane {
                                 objectName: "versionListNameHeader"
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                text: "名称"
+                                text: qsTrId("version.column.name")
                                 font.bold: true
                                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                                 color: Kirigami.Theme.neutralTextColor
@@ -745,7 +899,7 @@ InstancePane {
                                 objectName: "versionListVersionHeader"
                                 Layout.preferredWidth: root.versionColumnWidth
                                 Layout.maximumWidth: root.versionColumnWidth
-                                text: "版本"
+                                text: qsTrId("version.column.version")
                                 font.bold: true
                                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                                 color: Kirigami.Theme.neutralTextColor
@@ -775,11 +929,11 @@ InstancePane {
                                 readonly property string rowName: {
                                     if (rowItem.modelData.name !== undefined && rowItem.modelData.name !== null && String(rowItem.modelData.name).length > 0)
                                         return String(rowItem.modelData.name)
-                                    return rowItem.rowKey.length > 0 ? rowItem.rowKey : "组件"
+                                    return rowItem.rowKey.length > 0 ? rowItem.rowKey : qsTrId("version.row.fallbackKey")
                                 }
                                 readonly property string rowVersion: rowItem.modelData.version !== undefined && rowItem.modelData.version !== null ? String(rowItem.modelData.version) : ""
                                 readonly property string rowDetail: rowItem.modelData.detail !== undefined && rowItem.modelData.detail !== null ? String(rowItem.modelData.detail) : ""
-                                readonly property string rowStatus: rowItem.rowDetail.length > 0 ? rowItem.rowDetail : (rowItem.modelData.enabled === true ? "已启用" : "已禁用")
+                                readonly property string rowStatus: rowItem.rowDetail.length > 0 ? rowItem.rowDetail : (rowItem.modelData.enabled === true ? qsTrId("version.state.enabled") : qsTrId("version.state.disabled"))
                                 readonly property bool rowEnabled: rowItem.modelData.enabled === true
                                 readonly property bool rowCanToggle: rowItem.modelData.canToggle === true
                                 readonly property bool rowSelected: root.selectedKey === rowItem.rowKey
@@ -794,7 +948,9 @@ InstancePane {
                                        : (rowItem.rowHovered ? Kirigami.Theme.backgroundColor : "transparent")
                                 objectName: "versionRow-" + rowItem.rowKey
                                 Accessible.role: Accessible.ListItem
-                                Accessible.name: rowItem.rowName + "，版本 " + rowItem.rowVersion + "，" + rowItem.rowStatus + (rowItem.rowSelected ? "，已选中" : "")
+                                Accessible.name: rowItem.rowSelected
+                                                 ? Format.formatArgs(qsTrId("version.row.a11ySelected"), [rowItem.rowName, rowItem.rowVersion, rowItem.rowStatus])
+                                                 : Format.formatArgs(qsTrId("version.row.a11y"), [rowItem.rowName, rowItem.rowVersion, rowItem.rowStatus])
                                 Accessible.selected: rowItem.rowSelected
                                 Accessible.onPressAction: root.selectRow(rowItem.rowKey)
 
@@ -815,10 +971,10 @@ InstancePane {
                                         spacing: 0
                                         implicitWidth: Math.round(Kirigami.Units.gridUnit * 1.5)
                                         implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.5)
-                                        Accessible.name: (rowItem.rowEnabled ? "停用 " : "启用 ") + rowItem.rowName
+                                        Accessible.name: (rowItem.rowEnabled ? qsTrId("version.row.toggleA11y.disable") : qsTrId("version.row.toggleA11y.enable")).arg(rowItem.rowName)
                                         QQC2.ToolTip.visible: toggleHover.hovered && (!rowItem.rowCanToggle || root.managerBusy || root.launchBlocked)
-                                        QQC2.ToolTip.text: !rowItem.rowCanToggle ? "该组件不可启用或停用。"
-                                                          : (root.launchBlocked ? root.launchBlockedReason : "正在处理上一个操作，请稍候…")
+                                        QQC2.ToolTip.text: !rowItem.rowCanToggle ? qsTrId("version.row.toggleUnavailable")
+                                                          : (root.launchBlocked ? root.launchBlockedReason : qsTrId("version.error.busy"))
                                         HoverHandler { id: toggleHover }
                                         onClicked: root.toggleRow(rowItem.rowKey)
                                     }
@@ -873,7 +1029,7 @@ InstancePane {
                                         enabled: !root.managerBusy && rowItem.rowCanChange && !root.launchBlocked
                                         onActivated: root.chooseLwjgl(root.lwjglOptions[currentIndex].value)
                                         QQC2.ToolTip.visible: lwjglHover.hovered
-                                        QQC2.ToolTip.text: root.launchBlocked ? root.launchBlockedReason : "选择该实例使用的 LWJGL 版本；「自动选择」由可选版本决定，不会改动共享原版 JAR。"
+                                        QQC2.ToolTip.text: root.launchBlocked ? root.launchBlockedReason : qsTrId("version.lwjgl.tooltip")
                                         HoverHandler { id: lwjglHover }
                                     }
                                 }
@@ -897,10 +1053,10 @@ InstancePane {
                             font: Kirigami.Theme.smallFont
                             color: Kirigami.Theme.neutralTextColor
                             text: {
-                                if (!root.hasManager) return "版本管理不可用：当前未提供 versionManager 上下文。"
-                                if (!root.hasInfo) return "尚未读取到本实例的版本组件。"
-                                if (root.rows.length === 0) return "本实例还没有可管理的版本组件。"
-                                return "没有匹配「" + root.searchText + "」的组件。"
+                                if (!root.hasManager) return qsTrId("version.error.managerUnavailable")
+                                if (!root.hasInfo) return qsTrId("version.list.loading")
+                                if (root.rows.length === 0) return qsTrId("version.list.empty")
+                                return qsTrId("version.list.emptySearch").arg(root.searchText)
                             }
                         }
                     }
@@ -914,7 +1070,7 @@ InstancePane {
                         id: componentSearchField
                         objectName: "versionSearchField"
                         Layout.fillWidth: true
-                        placeholderText: "搜索组件名称或版本…"
+                        placeholderText: qsTrId("version.search.placeholder")
                         text: root.searchText
                         selectByMouse: true
                         onTextChanged: {
@@ -965,66 +1121,66 @@ InstancePane {
                         QQC2.Button {
                             objectName: "versionChangeButton"
                             Layout.fillWidth: true
-                            text: "更改版本"
+                            text: qsTrId("version.action.change")
                             icon.name: "system-software-install"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canOpenInstall
                             onClicked: root.beginInstall("change")
                             QQC2.ToolTip.visible: changeHover.hovered
-                            QQC2.ToolTip.text: root.installDisabledReason.length > 0 ? root.installDisabledReason : "从官方清单或本地已有版本切换游戏版本，可同时调整加载器与 OptiFine"
+                            QQC2.ToolTip.text: root.installDisabledReason.length > 0 ? root.installDisabledReason : qsTrId("version.action.change.tooltip")
                             HoverHandler { id: changeHover }
                         }
                         QQC2.Button {
                             objectName: "versionMoveUpButton"
                             Layout.fillWidth: true
-                            text: "上移"
+                            text: qsTrId("version.action.moveUp")
                             icon.name: "go-up"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canMoveUp
                             onClicked: root.moveUp()
                             QQC2.ToolTip.visible: upHover.hovered
-                            QQC2.ToolTip.text: root.moveUpReason.length > 0 ? root.moveUpReason : "把所选组件上移；补丁越靠后优先级越高"
+                            QQC2.ToolTip.text: root.moveUpReason.length > 0 ? root.moveUpReason : qsTrId("version.action.moveUp.tooltip")
                             HoverHandler { id: upHover }
                         }
                         QQC2.Button {
                             objectName: "versionMoveDownButton"
                             Layout.fillWidth: true
-                            text: "下移"
+                            text: qsTrId("version.action.moveDown")
                             icon.name: "go-down"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canMoveDown
                             onClicked: root.moveDown()
                             QQC2.ToolTip.visible: downHover.hovered
-                            QQC2.ToolTip.text: root.moveDownReason.length > 0 ? root.moveDownReason : "把所选组件下移；补丁越靠后优先级越高"
+                            QQC2.ToolTip.text: root.moveDownReason.length > 0 ? root.moveDownReason : qsTrId("version.action.moveDown.tooltip")
                             HoverHandler { id: downHover }
                         }
                         QQC2.Button {
                             objectName: "versionDeleteButton"
                             Layout.fillWidth: true
-                            text: "删除"
+                            text: qsTrId("version.action.delete")
                             icon.name: "edit-delete"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canDelete
                             onClicked: root.deleteSelected()
                             QQC2.ToolTip.visible: deleteHover.hovered
-                            QQC2.ToolTip.text: root.deleteReason.length > 0 ? root.deleteReason : "删除所选附加组件；基础 Minecraft 与必要 LWJGL 不可删除"
+                            QQC2.ToolTip.text: root.deleteReason.length > 0 ? root.deleteReason : qsTrId("version.action.delete.tooltip")
                             HoverHandler { id: deleteHover }
                         }
                         QQC2.Button {
                             objectName: "versionRollbackButton"
                             Layout.fillWidth: true
-                            text: "回滚上次变更"
+                            text: qsTrId("version.action.rollback")
                             icon.name: "edit-undo"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canRollback
                             onClicked: root.rollback()
                             QQC2.ToolTip.visible: rollbackHover.hovered
-                            QQC2.ToolTip.text: root.rollbackReason.length > 0 ? root.rollbackReason : "撤销上一次成功的变更（只保留一次撤销，不提供多级历史）"
+                            QQC2.ToolTip.text: root.rollbackReason.length > 0 ? root.rollbackReason : qsTrId("version.action.rollback.tooltip")
                             HoverHandler { id: rollbackHover }
                         }
 
@@ -1033,27 +1189,27 @@ InstancePane {
                         QQC2.Button {
                             objectName: "versionInstallLoaderButton"
                             Layout.fillWidth: true
-                            text: "安装 Mod 加载器"
+                            text: qsTrId("version.action.installLoader")
                             icon.name: "application-x-addon"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canOpenInstall
                             onClicked: root.beginInstall("loader")
                             QQC2.ToolTip.visible: loaderHover.hovered
-                            QQC2.ToolTip.text: root.installDisabledReason.length > 0 ? root.installDisabledReason : "保持当前游戏版本，选择加载器族与构建；兼容性由版本管理核对"
+                            QQC2.ToolTip.text: root.installDisabledReason.length > 0 ? root.installDisabledReason : qsTrId("version.action.installLoader.tooltip")
                             HoverHandler { id: loaderHover }
                         }
                         QQC2.Button {
                             objectName: "versionManageOptiFineButton"
                             Layout.fillWidth: true
-                            text: "管理 OptiFine"
+                            text: qsTrId("version.action.manageOptiFine")
                             icon.name: "video-display"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canOpenInstall
                             onClicked: root.beginInstall("optifine")
                             QQC2.ToolTip.visible: optifineHover.hovered
-                            QQC2.ToolTip.text: root.installDisabledReason.length > 0 ? root.installDisabledReason : "保持当前版本与加载器，选择 OptiFine 发行版与本地安装包"
+                            QQC2.ToolTip.text: root.installDisabledReason.length > 0 ? root.installDisabledReason : qsTrId("version.action.manageOptiFine.tooltip")
                             HoverHandler { id: optifineHover }
                         }
 
@@ -1062,27 +1218,27 @@ InstancePane {
                         QQC2.Button {
                             objectName: "versionAddToJarButton"
                             Layout.fillWidth: true
-                            text: "新增到 Minecraft.jar"
+                            text: qsTrId("version.action.addPatch")
                             icon.name: "list-add"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canPatch
                             onClicked: patchFileDialog.open()
                             QQC2.ToolTip.visible: patchHover.hovered
-                            QQC2.ToolTip.text: root.patchReason.length > 0 ? root.patchReason : "选择一个本地 .jar / .zip 作为补丁加入 Minecraft.jar；补丁越靠后优先级越高"
+                            QQC2.ToolTip.text: root.patchReason.length > 0 ? root.patchReason : qsTrId("version.action.addPatch.tooltip")
                             HoverHandler { id: patchHover }
                         }
                         QQC2.Button {
                             objectName: "versionReplaceJarButton"
                             Layout.fillWidth: true
-                            text: "替换 Minecraft.jar"
+                            text: qsTrId("version.action.replaceJar")
                             icon.name: "document-import"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canReplace
                             onClicked: replaceFileDialog.open()
                             QQC2.ToolTip.visible: replaceHover.hovered
-                            QQC2.ToolTip.text: root.replaceReason.length > 0 ? root.replaceReason : "选择一个本地 .jar 作为本实例 Minecraft.jar 的替换文件；不会改写共享原版 JAR"
+                            QQC2.ToolTip.text: root.replaceReason.length > 0 ? root.replaceReason : qsTrId("version.action.replaceJar.tooltip")
                             HoverHandler { id: replaceHover }
                         }
 
@@ -1091,53 +1247,53 @@ InstancePane {
                         QQC2.Button {
                             objectName: "versionOpenGameButton"
                             Layout.fillWidth: true
-                            text: "打开 .minecraft 文件夹"
+                            text: qsTrId("version.action.openGame")
                             icon.name: "folder-open"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canOpenGame
                             onClicked: root.openGameFolder()
                             QQC2.ToolTip.visible: openGameHover.hovered
-                            QQC2.ToolTip.text: root.openGameReason.length > 0 ? root.openGameReason : "在文件管理器中打开本实例的 .minecraft 文件夹"
+                            QQC2.ToolTip.text: root.openGameReason.length > 0 ? root.openGameReason : qsTrId("version.action.openGame.tooltip")
                             HoverHandler { id: openGameHover }
                         }
                         QQC2.Button {
                             objectName: "versionOpenLibrariesButton"
                             Layout.fillWidth: true
-                            text: "打开 libraries 目录"
+                            text: qsTrId("version.action.openLibraries")
                             icon.name: "folder"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canOpenLibraries
                             onClicked: root.openLibrariesFolder()
                             QQC2.ToolTip.visible: openLibHover.hovered
-                            QQC2.ToolTip.text: root.openLibrariesReason.length > 0 ? root.openLibrariesReason : "在文件管理器中打开该实例使用的 libraries 目录"
+                            QQC2.ToolTip.text: root.openLibrariesReason.length > 0 ? root.openLibrariesReason : qsTrId("version.action.openLibraries.tooltip")
                             HoverHandler { id: openLibHover }
                         }
                         QQC2.Button {
                             objectName: "versionReloadButton"
                             Layout.fillWidth: true
-                            text: "重新加载"
+                            text: qsTrId("version.action.reload")
                             icon.name: "view-refresh"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canReload
                             onClicked: root.reloadComponents()
                             QQC2.ToolTip.visible: reloadHover.hovered
-                            QQC2.ToolTip.text: root.reloadReason.length > 0 ? root.reloadReason : "重新读取该实例的版本组件列表（不修改文件）"
+                            QQC2.ToolTip.text: root.reloadReason.length > 0 ? root.reloadReason : qsTrId("version.action.reload.tooltip")
                             HoverHandler { id: reloadHover }
                         }
                         QQC2.Button {
                             objectName: "versionDownloadAllButton"
                             Layout.fillWidth: true
-                            text: "全部下载"
+                            text: qsTrId("version.action.repair")
                             icon.name: "download"
                             icon.width: Kirigami.Units.iconSizes.small
                             icon.height: Kirigami.Units.iconSizes.small
                             enabled: root.canRepair
                             onClicked: root.repairAll()
                             QQC2.ToolTip.visible: repairHover.hovered
-                            QQC2.ToolTip.text: root.repairReason.length > 0 ? root.repairReason : "补齐该实例缺少的组件文件（全部下载/校验），只影响本实例"
+                            QQC2.ToolTip.text: root.repairReason.length > 0 ? root.repairReason : qsTrId("version.action.repair.tooltip")
                             HoverHandler { id: repairHover }
                         }
                     }
@@ -1189,12 +1345,12 @@ InstancePane {
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         objectName: "versionPaneAlternativesButton"
-                        text: "换成兼容版本"
+                        text: qsTrId("version.conflict.changeToCompatible")
                         icon.name: "dialog-ok-apply"
                         enabled: !root.managerBusy && !root.launchBlocked
                         onClicked: root.refreshPaneAlternatives()
                         QQC2.ToolTip.visible: paneAltHover.hovered
-                        QQC2.ToolTip.text: root.launchBlocked ? root.launchBlockedReason : "由版本管理核对并列出有依据的兼容备选；确认后只调整安装选择，仍需在安装面板点击「安装并应用」"
+                        QQC2.ToolTip.text: root.launchBlocked ? root.launchBlockedReason : qsTrId("version.conflict.changeToCompatible.tooltip")
                         HoverHandler { id: paneAltHover }
                     }
                     QQC2.Label {
@@ -1202,7 +1358,7 @@ InstancePane {
                         wrapMode: Text.WordWrap
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.negativeTextColor
-                        text: "当前操作与实例现有组件冲突，已保留现状；未经你确认不会改动任何选择。"
+                        text: qsTrId("version.conflict.retainedHint")
                     }
                 }
                 ColumnLayout {
@@ -1215,7 +1371,7 @@ InstancePane {
                         wrapMode: Text.WordWrap
                         font.bold: true
                         color: Kirigami.Theme.textColor
-                        text: "可证明兼容的备选（选择并确认后才会调整；仍需显式应用）"
+                        text: qsTrId("version.conflict.alternativesTitle")
                     }
                     Repeater {
                         model: root.alternatives
@@ -1274,13 +1430,13 @@ InstancePane {
                         Item { Layout.fillWidth: true }
                         QQC2.Button {
                             objectName: "versionPaneAlternativeCancelButton"
-                            text: "取消"
+                            text: qsTrId("version.alternatives.cancel")
                             enabled: !root.managerBusy
                             onClicked: root.cancelPaneAlternatives()
                         }
                         QQC2.Button {
                             objectName: "versionPaneAlternativeConfirmButton"
-                            text: "确认换成兼容版本"
+                            text: qsTrId("version.alternatives.confirm")
                             icon.name: "dialog-ok-apply"
                             highlighted: true
                             enabled: !root.managerBusy && !root.launchBlocked && root.alternatives.length > 0
@@ -1314,7 +1470,7 @@ InstancePane {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
-                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: "实例名称"; color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
+                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: qsTrId("version.details.name"); color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
                     QQC2.Label {
                         objectName: "versionNameValue"
                         Layout.fillWidth: true
@@ -1323,7 +1479,7 @@ InstancePane {
                         elide: Text.ElideRight
                         color: Kirigami.Theme.textColor
                     }
-                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: "游戏版本"; color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
+                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: qsTrId("version.details.gameVersion"); color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
                     QQC2.Label {
                         objectName: "versionGameValue"
                         Layout.fillWidth: true
@@ -1336,21 +1492,21 @@ InstancePane {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
-                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: "加载器"; color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
+                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: qsTrId("version.details.loader"); color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
                     QQC2.Label {
                         objectName: "versionLoaderValue"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: root.loaderText.length > 0 ? root.loaderText : "原版（无加载器）"
+                        text: root.loaderText.length > 0 ? root.loaderText : qsTrId("version.loader.vanilla")
                         elide: Text.ElideRight
                         color: Kirigami.Theme.textColor
                     }
-                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: "Java 运行时"; color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
+                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: qsTrId("version.details.java"); color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
                     QQC2.Label {
                         objectName: "versionJavaValue"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: root.javaText.length > 0 ? root.javaText : "跟随启动检查结果"
+                        text: root.javaText.length > 0 ? root.javaText : qsTrId("version.details.javaFallback")
                         elide: Text.ElideRight
                         color: Kirigami.Theme.textColor
                     }
@@ -1358,7 +1514,7 @@ InstancePane {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
-                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: "版本目录"; color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
+                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: qsTrId("version.details.versionDirectory"); color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
                     QQC2.Label {
                         objectName: "versionDirectoryValue"
                         Layout.fillWidth: true
@@ -1380,14 +1536,14 @@ InstancePane {
                         enabled: root.versionDirectory.length > 0
                         onClicked: root.openVersionDirectory()
                         QQC2.ToolTip.visible: openVersionDirHover.hovered
-                        QQC2.ToolTip.text: root.versionDirectory.length > 0 ? "打开版本目录（原入口）" : "版本目录尚未确定"
+                        QQC2.ToolTip.text: root.versionDirectory.length > 0 ? qsTrId("version.openVersionDir.tooltip") : qsTrId("version.openVersionDir.unavailable")
                         HoverHandler { id: openVersionDirHover }
                     }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
-                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: "实例目录"; color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
+                    QQC2.Label { Layout.preferredWidth: detailsColumn.labelWidth; text: qsTrId("version.details.instanceDirectory"); color: Kirigami.Theme.neutralTextColor; elide: Text.ElideRight }
                     QQC2.Label {
                         objectName: "versionInstanceDirectoryValue"
                         Layout.fillWidth: true
@@ -1409,7 +1565,7 @@ InstancePane {
                         enabled: root.directory.length > 0
                         onClicked: root.openInstanceDirectory()
                         QQC2.ToolTip.visible: openInstanceDirHover.hovered
-                        QQC2.ToolTip.text: root.directory.length > 0 ? "打开实例目录（原入口）" : "实例目录尚未确定"
+                        QQC2.ToolTip.text: root.directory.length > 0 ? qsTrId("version.openInstanceDir.tooltip") : qsTrId("version.openInstanceDir.unavailable")
                         HoverHandler { id: openInstanceDirHover }
                     }
                 }
@@ -1423,9 +1579,9 @@ InstancePane {
             visible: root.conflictVisible ? root.conflictStatusText.length > 0 : (root.displayError.length > 0 || root.displayStatus.length > 0)
             wrapMode: Text.WrapAnywhere
             font: Kirigami.Theme.smallFont
-            color: (root.displayError.length > 0 && !root.conflictVisible) ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
+            color: (root.displayError.length > 0 && !root.conflictVisible && !root.conflictRetained) ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
             text: root.conflictVisible ? root.conflictStatusText
-                  : ((root.managerError.length > 0 && root.managerStatus.indexOf("没有可证明兼容") >= 0) ? root.managerStatus
+                  : (root.conflictRetained ? root.managerStatus
                      : (root.displayError.length > 0 ? root.displayError : root.displayStatus))
         }
     }
@@ -1444,17 +1600,21 @@ InstancePane {
     FileDialog {
         id: patchFileDialog
         objectName: "versionPatchFileDialog"
-        title: "新增到 Minecraft.jar（选择本地补丁）"
+        title: qsTrId("version.fileDialog.patch.title")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["JAR / ZIP 文件 (*.jar *.zip)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("version.fileDialog.filter.jarZip"), qsTrId("version.fileDialog.filter.all")]
         onAccepted: root.applyLocalFile("patch", String(selectedFile))
     }
     FileDialog {
         id: replaceFileDialog
         objectName: "versionReplaceFileDialog"
-        title: "替换 Minecraft.jar（选择本地 JAR）"
+        title: qsTrId("version.fileDialog.replace.title")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["JAR 文件 (*.jar)", "所有文件 (*)"]
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
+        nameFilters: [qsTrId("version.fileDialog.filter.jar"), qsTrId("version.fileDialog.filter.all")]
         onAccepted: root.applyLocalFile("replace", String(selectedFile))
     }
 }

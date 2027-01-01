@@ -8,6 +8,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <functional>
 
 class AppController;
@@ -19,7 +20,7 @@ QString lowFootprintRenderPath();
 bool loadLowFootprintRender();
 bool saveLowFootprintRender(bool enabled, QString *error = nullptr);
 
-// 设置控制器（工单 06）：把首页「详细设置」的外观、下载源、代理、下载档位/限速、窗口行为、
+// 设置控制器（工单 06）：把首页「详细设置」的界面语言、外观、下载源、代理、下载档位/限速、窗口行为、
 // 关闭时确认、Java 路径与低占用模式统一为可绑定的 QObject；每项改动立即写入各自的持久化文件
 // （setup.json / source.json / proxy.json / download.json / window.json / quit.json / render.json）。
 //
@@ -60,6 +61,12 @@ class SettingsController : public QObject {
     Q_PROPERTY(bool verifyGame READ verifyGame WRITE setVerifyGame NOTIFY checkSettingsChanged)
     Q_PROPERTY(bool verifyJava READ verifyJava WRITE setVerifyJava NOTIFY checkSettingsChanged)
     Q_PROPERTY(bool lowFootprintRender READ lowFootprintRender WRITE setLowFootprintRender NOTIFY lowFootprintChanged)
+    // 界面语言：由 i18n 核心读取/持久化并立即热切换（内置 zh_CN、en_US 与外置 lang/<code>.lang）。
+    // selectedLanguage/currentLanguage 为当前生效语言（无保存选择时为系统语言），随切换即时更新。
+    Q_PROPERTY(QString selectedLanguage READ selectedLanguage NOTIFY languageChanged)
+    Q_PROPERTY(QString currentLanguage READ currentLanguage NOTIFY languageChanged)
+    Q_PROPERTY(QString languageDirectory READ languageDirectory NOTIFY languageChanged)
+    Q_PROPERTY(QStringList availableLanguages READ availableLanguages NOTIFY languageChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY statusChanged)
     Q_PROPERTY(QString lastSection READ lastSection NOTIFY statusChanged)
@@ -102,8 +109,13 @@ public:
     bool verifyGame() const { return m_verifyGame; }
     bool verifyJava() const { return m_verifyJava; }
     bool lowFootprintRender() const { return m_lowFootprint; }
-    QString statusText() const { return m_statusText; }
-    QString errorText() const { return m_errorText; }
+    QString selectedLanguage() const;
+    QString currentLanguage() const;
+    QString languageDirectory() const;
+    QStringList availableLanguages() const;
+    // 状态/错误以稳定键（闭包在读取时按当前语言取文案）保存：语言切换后重新求值即可刷新。
+    QString statusText() const { return m_statusBuilder ? m_statusBuilder() : QString(); }
+    QString errorText() const { return m_errorBuilder ? m_errorBuilder() : QString(); }
     QString lastSection() const { return m_lastSection; }
 
     // 由当前设置与首选来源推导的下载来源策略；main.cpp 据此更新 DownloadController/ModsController。
@@ -134,6 +146,14 @@ public:
     Q_INVOKABLE void setVerifyJava(bool enabled);
     // 低占用模式（软件渲染，重启生效），写 render.json。
     Q_INVOKABLE void setLowFootprintRender(bool enabled);
+    // 界面语言：校验并持久化所选 code（由 i18n 核心保存并立即热切换）；失败填 errorText。
+    Q_INVOKABLE bool selectLanguage(const QString &code);
+    // 语言显示名：内置 zh_CN/en_US 取 prefs.language.name.<code> 当前语言译文，外置语言返回 code。
+    Q_INVOKABLE QString languageName(const QString &code) const;
+    // 重新扫描外置语言目录并刷新可选项；反馈扫描结果。
+    Q_INVOKABLE void rescanLanguages();
+    // 在文件管理器中打开外置语言目录（不存在时先创建）；失败填 errorText。
+    Q_INVOKABLE bool openLanguageDirectory();
     // 重新运行首次运行引导：只发信号，由 main.cpp/Main.qml 重载并显示向导。
     Q_INVOKABLE void reopenOnboarding();
     // 重新读取全部持久化设置（引导写入 setup.json 后由 main.cpp 调用），并重新应用外观。
@@ -153,13 +173,19 @@ signals:
     void javaPathChanged();
     void checkSettingsChanged();
     void lowFootprintChanged();
+    void languageChanged();
     void onboardingRequested();
     void statusChanged();
     void changed();
 
 private:
-    void reportSaved(const QString &section, const QString &message);
-    void reportError(const QString &section, const QString &message);
+    using TextBuilder = std::function<QString()>;
+    // 反馈：传稳定键 + 参数（读取时按当前语言取文案），或传闭包（含动态/嵌套本地化名字时）。
+    void reportSaved(const QString &section, const char *key, const QStringList &args = {});
+    void reportSaved(const QString &section, TextBuilder builder);
+    void reportError(const QString &section, const char *key, const QStringList &args = {});
+    void reportError(const QString &section, TextBuilder builder);
+    void onLanguageChanged();
     void updateColorScheme();
     bool persistTuning(const DownloadTuning &tuning, QString *error);
     void onAppConfirmChanged();
@@ -184,7 +210,7 @@ private:
     bool m_verifyJava = true;
     bool m_lowFootprint = true;
 
-    QString m_statusText;
-    QString m_errorText;
+    TextBuilder m_statusBuilder;
+    TextBuilder m_errorBuilder;
     QString m_lastSection;
 };

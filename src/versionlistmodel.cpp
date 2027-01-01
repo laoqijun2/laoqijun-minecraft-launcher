@@ -1,41 +1,63 @@
 #include "versionlistmodel.h"
 
+#include "i18n.h"
+
 #include <QDate>
 #include <QDateTime>
 #include <QDebug>
 
 namespace {
 
-QString partitionAliases(VersionPartition partition, const VersionClassification &classification)
+// 检索词：分区/行内标签的当前译文与内置原值、稳定英文别名与原始类型。
+// 语言切换后由 refreshSearchText() 按当前语言重建，搜索词本身是玩家输入，不翻译。
+QString searchAliases(VersionPartition partition, const QString &tagKey)
 {
     QStringList words;
-    words << classification.partitionLabel << classification.partitionKey;
+    auto addKey = [&words](const char *key) {
+        words << i18n::source(key) << i18n::text(key);
+    };
     switch (partition) {
     case VersionPartition::Release:
-        words << QStringLiteral("正式") << QStringLiteral("release");
+        addKey("install.version.partition.release");
+        addKey("install.version.tag.release");
+        addKey("install.version.search.releaseAlias");
+        words << QStringLiteral("release");
         break;
     case VersionPartition::Snapshot:
         // 「快照」命中整个快照版分区（含预发布与候选）；细分标签由下面的 tag 别名命中。
-        words << QStringLiteral("快照") << QStringLiteral("snapshot");
-        if (classification.tagKey == QStringLiteral("prerelease"))
-            words << QStringLiteral("预发布") << QStringLiteral("prerelease");
-        else if (classification.tagKey == QStringLiteral("rc"))
-            words << QStringLiteral("候选") << QStringLiteral("rc");
+        addKey("install.version.partition.snapshot");
+        addKey("install.version.tag.snapshot");
+        words << QStringLiteral("snapshot");
+        if (tagKey == QStringLiteral("prerelease")) {
+            addKey("install.version.tag.prerelease");
+            words << QStringLiteral("prerelease");
+        } else if (tagKey == QStringLiteral("rc")) {
+            addKey("install.version.tag.candidate");
+            words << QStringLiteral("rc");
+        }
         break;
     case VersionPartition::OldVersion:
         // 「远古」命中整个远古分区；Alpha/Beta 只命中各自标签（与 rawType old_alpha/old_beta）。
-        words << QStringLiteral("远古") << QStringLiteral("old");
-        if (classification.tagKey == QStringLiteral("alpha")) words << QStringLiteral("alpha");
-        if (classification.tagKey == QStringLiteral("beta")) words << QStringLiteral("beta");
+        addKey("install.version.partition.old");
+        addKey("install.version.search.oldAlias");
+        words << QStringLiteral("old");
+        if (tagKey == QStringLiteral("alpha")) words << QStringLiteral("alpha");
+        if (tagKey == QStringLiteral("beta")) words << QStringLiteral("beta");
         break;
     case VersionPartition::AprilFools:
-        words << QStringLiteral("愚人节") << QStringLiteral("april") << QStringLiteral("aprilfools")
-              << QStringLiteral("april fools");
+        addKey("install.version.partition.aprilfools");
+        addKey("install.version.tag.aprilfools");
+        addKey("install.version.search.aprilFoolsAlias");
+        words << QStringLiteral("april") << QStringLiteral("aprilfools") << QStringLiteral("april fools");
         break;
     case VersionPartition::Other:
-        words << QStringLiteral("other");
+        addKey("install.version.partition.other");
+        addKey("install.version.tag.other");
+        words << QStringLiteral("other") << QStringLiteral("experimental");
         break;
     }
+    // 当前行内标签（预发布/候选/愚人节版本等）与分区标签都参与检索。
+    words << versionTagLabel(tagKey);
     return words.join(QLatin1Char(' '));
 }
 
@@ -46,6 +68,9 @@ VersionListModel::VersionListModel(QObject *parent)
 {
     // 默认仅正式版展开；快照、远古、愚人节与其他默认折叠。
     m_userExpanded.insert(static_cast<int>(VersionPartition::Release));
+    // 语言热切换：已加载清单的分区/类型标签与检索词随当前语言重算，不重新取数。
+    if (I18n *context = I18n::instance())
+        connect(context, &I18n::languageChanged, this, &VersionListModel::retranslate);
 }
 
 QString VersionListModel::formatReleaseDate(const QString &releaseTime) const
@@ -87,14 +112,9 @@ void VersionListModel::setVersions(const QVector<CatalogVersion> &versions,
             entry.typeKeys << QStringLiteral("experimental") << QStringLiteral("other");
             break;
         }
-        // 搜索文本：版本号 + 分区/标签/原始类型 + 中英文类型别名；统一小写后做包含匹配。
-        QStringList parts;
-        parts << version.id << version.type << cls.partitionLabel << cls.partitionKey
-              << cls.tagLabel << cls.tagKey
-              << partitionAliases(cls.partition, cls);
-        entry.searchText = parts.join(QLatin1Char(' ')).toLower();
         m_entries.append(entry);
     }
+    refreshSearchText();
     // 重新载入清单时清空搜索，完整列表按清单顺序展示；用户折叠状态保留。
     m_search.clear();
     m_searchExpanded.clear();
@@ -124,6 +144,18 @@ void VersionListModel::clear()
     emit changed();
 }
 
+void VersionListModel::refreshSearchText()
+{
+    // 版本号与原始 type 是原始数据；类型词包含内置原值、当前译文与稳定英文别名。
+    for (auto &entry : m_entries) {
+        const auto &cls = entry.classification;
+        QStringList parts;
+        parts << entry.version.id << entry.version.type << cls.partitionKey << cls.tagKey
+              << searchAliases(cls.partition, cls.tagKey);
+        entry.searchText = parts.join(QLatin1Char(' ')).toLower();
+    }
+}
+
 bool VersionListModel::matches(const Entry &entry, const QStringList &tokens) const
 {
     for (const auto &token : tokens) {
@@ -149,11 +181,10 @@ bool VersionListModel::partitionExpanded(VersionPartition partition) const
     return m_userExpanded.contains(key);
 }
 
-void VersionListModel::rebuild()
+QVector<VersionListModel::Row> VersionListModel::computedRows(int *visibleVersions) const
 {
-    beginResetModel();
-    m_rows.clear();
-    m_visibleVersions = 0;
+    QVector<Row> rows;
+    int visible = 0;
     const bool searching = searchActive();
     const bool filtering = filterActive();
     QStringList tokens;
@@ -178,8 +209,8 @@ void VersionListModel::rebuild()
         header.partition = partition;
         header.count = matched.size();
         header.expanded = partitionExpanded(partition);
-        m_rows.append(header);
-        m_visibleVersions += matched.size();
+        rows.append(header);
+        visible += matched.size();
         if (!header.expanded) continue;
         // 分区内保持清单顺序（新 -> 旧）。
         for (const int index : matched) {
@@ -187,10 +218,57 @@ void VersionListModel::rebuild()
             row.header = false;
             row.partition = partition;
             row.entry = index;
-            m_rows.append(row);
+            rows.append(row);
         }
     }
+    if (visibleVersions) *visibleVersions = visible;
+    return rows;
+}
+
+void VersionListModel::rebuild()
+{
+    int visible = 0;
+    const auto rows = computedRows(&visible);
+    beginResetModel();
+    m_rows = rows;
+    m_visibleVersions = visible;
     endResetModel();
+}
+
+void VersionListModel::retranslate()
+{
+    // 只重算文案与检索词；搜索词、类型过滤与折叠状态保持不变，不重新取清单。
+    refreshSearchText();
+    int visible = 0;
+    const auto rows = computedRows(&visible);
+    bool sameShape = rows.size() == m_rows.size();
+    if (sameShape) {
+        for (int i = 0; i < rows.size(); ++i) {
+            const auto &next = rows.at(i);
+            const auto &current = m_rows.at(i);
+            if (next.header != current.header || next.partition != current.partition
+                || next.entry != current.entry || next.count != current.count
+                || next.expanded != current.expanded) {
+                sameShape = false;
+                break;
+            }
+        }
+    }
+    if (sameShape) {
+        m_rows = rows;
+        m_visibleVersions = visible;
+        if (!m_rows.isEmpty()) {
+            emit dataChanged(index(0), index(m_rows.size() - 1),
+                             {Qt::DisplayRole, Qt::ToolTipRole, PartitionLabelRole, LabelRole,
+                              TagRole});
+        }
+    } else {
+        beginResetModel();
+        m_rows = rows;
+        m_visibleVersions = visible;
+        endResetModel();
+    }
+    emit changed();
 }
 
 void VersionListModel::toggleSection(const QString &partitionKey)
@@ -340,21 +418,24 @@ QVariant VersionListModel::data(const QModelIndex &index, int role) const
     const auto &entry = m_entries.at(row.entry);
     const auto &version = entry.version;
     const auto &cls = entry.classification;
+    // 标签按稳定键在读取时求值：已加载版本模型随语言热切换重译，不依赖加载时的译文。
+    const auto partitionLabel = VersionClassifier::partitionLabel(cls.partition);
+    const auto tagLabel = versionTagLabel(cls.tagKey);
     switch (role) {
     case Qt::DisplayRole:
     case VersionIdRole:
         return version.id;
     case Qt::ToolTipRole: {
-        QStringList parts{version.id, cls.tagLabel};
+        QStringList parts{version.id, tagLabel};
         if (!entry.releaseDate.isEmpty()) parts << entry.releaseDate;
         return parts.join(QStringLiteral(" · "));
     }
     case TypeRole: return QStringLiteral("version");
     case PartitionRole: return cls.partitionKey;
-    case PartitionLabelRole: return cls.partitionLabel;
+    case PartitionLabelRole: return partitionLabel;
     case LabelRole:
     case TagRole:
-        return cls.tagLabel;
+        return tagLabel;
     case TagKeyRole: return cls.tagKey;
     case CountRole: return 0;
     case ExpandedRole: return false;

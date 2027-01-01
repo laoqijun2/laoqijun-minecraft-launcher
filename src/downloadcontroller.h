@@ -2,6 +2,7 @@
 
 #include "catalog.h"
 #include "download.h"
+#include "i18n.h"
 #include "install.h"
 #include "installgroups.h"
 #include "loader.h"
@@ -163,6 +164,9 @@ public:
     Q_INVOKABLE void loadCatalog();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void cancelLoad();
+    // 语言热切换：按已保存的稳定状态重算文案并只读通知界面；不重新取数、不重新安装，
+    // 保留当前版本/加载器/OptiFine 选择、版本列表的搜索/过滤/折叠与编辑中的状态。
+    void retranslate();
     // ---- 选择与预览 ----
     Q_INVOKABLE void selectVersion(const QString &versionId);
     Q_INVOKABLE void setAutoVersion(const QString &key);
@@ -194,12 +198,12 @@ public:
     // ---- 读取属性（C++/测试） ----
     bool catalogLoading() const { return m_catalogLoading; }
     bool catalogLoaded() const { return m_catalogLoaded; }
-    QString catalogError() const { return m_catalogError; }
+    QString catalogError() const;
     bool catalogEmpty() const { return m_catalogEmpty; }
     QString latestRelease() const { return m_catalog.latestRelease; }
     QString latestSnapshot() const { return m_catalog.latestSnapshot; }
-    QString catalogSourceText() const { return m_catalogSourceText; }
-    QStringList catalogNotes() const { return m_catalogNotes; }
+    QString catalogSourceText() const;
+    QStringList catalogNotes() const;
     VersionListModel *versionModel() const { return m_model; }
     const Catalog &catalog() const { return m_catalog; }
     QString autoVersion() const { return m_autoVersion; }
@@ -208,12 +212,12 @@ public:
     bool previewLoading() const { return m_previewLoading; }
     bool previewReady() const { return !m_previewLoading && m_preview.loaded; }
     bool previewBlocked() const;
-    QString previewError() const { return m_previewError; }
+    QString previewError() const;
     QVariantMap preview() const;
     const VersionPreview &currentPreview() const { return m_preview; }
     bool previewGated() const { return m_previewGated; }
-    QString previewGateError() const { return m_previewGateError; }
-    QStringList previewRecovery() const { return m_previewRecovery; }
+    QString previewGateError() const;
+    QStringList previewRecovery() const;
     bool allowMetadataSourceSwitch() const { return m_allowMetadataSwitch; }
     bool loadersLoading() const { return m_loadersLoading; }
     QVariantList loaderFamilies() const { return m_loaderFamilies; }
@@ -221,7 +225,7 @@ public:
     QString loaderFamilyName() const;
     QString loaderBuild() const { return m_loaderBuild; }
     QString loaderStatus() const { return m_loaderStatus; }
-    QString loaderError() const { return m_preview.loaderError; }
+    QString loaderError() const;
     LoaderSelection loaderSelection() const;
     bool optiFineLoading() const { return m_optiFineLoading; }
     QVariantList optiFineBuilds() const { return m_optiFineBuilds; }
@@ -231,8 +235,8 @@ public:
     QString optiFineGuidance() const;
     QString optiFinePackagePath() const { return m_optiFinePackagePath; }
     bool optiFinePackageReady() const { return m_optiFinePackageReady; }
-    QString optiFinePackageMessage() const { return m_optiFinePackageMessage; }
-    QString optiFinePackageProblem() const { return m_optiFinePackageProblem; }
+    QString optiFinePackageMessage() const;
+    QString optiFinePackageProblem() const;
     QVariantMap optiFineCompatibility() const;
     QString optiFinePageUrl() const;
     OptiFineSelection optiFineSelection() const;
@@ -247,14 +251,16 @@ public:
     QString installState() const { return m_installState; }
     bool installing() const { return m_installing; }
     bool cancelling() const { return m_cancelRequested; }
-    QString installError() const { return m_installError; }
-    QStringList installRecoveryActions() const { return m_installRecoveryActions; }
-    QStringList installNotes() const { return m_installNotes; }
-    QVariantList pausedFiles() const { return m_pausedFiles; }
+    QString installError() const;
+    // 以下状态由已保存的稳定结果按当前语言重算；失败原因/说明/恢复动作/暂停文件里的
+    // 稳定键消息在前，外部原始文本原样直通。
+    QStringList installRecoveryActions() const;
+    QStringList installNotes() const;
+    QVariantList pausedFiles() const;
     bool installGated() const { return m_installGated; }
-    QVariantMap installResult() const { return m_installResultMap; }
-    QString installSummaryText() const { return m_installSummaryText; }
-    QString installStatusText() const { return m_installStatusText; }
+    QVariantMap installResult() const;
+    QString installSummaryText() const;
+    QString installStatusText() const;
     const InstallResult &lastInstallResult() const { return m_lastResult; }
     QHash<QString, DownloadItemRecovery> recoveries() const { return m_recoveries; }
     QString progressPhase() const;
@@ -337,8 +343,8 @@ private:
     InstallRequest buildInstallRequest() const;
     bool startInstall(const InstallRequest &request);
     void onInstallFinished(const InstallResult &result);
-    void failInstall(const QString &reason);
-    void applyProgressSnapshot(const DownloadProgress &snapshot, const QString &phase);
+    void failInstall(const i18n::Message &reason);
+    void applyProgressSnapshot(const DownloadProgress &snapshot, const i18n::Message &phase);
     void startProgressPump(const std::shared_ptr<InstallProgressState> &state, quint64 epoch);
     void stopProgressPump();
     QVariantMap previewToVariantMap() const;
@@ -346,6 +352,12 @@ private:
     QVariantList pausedFilesFor(const InstallResult &result) const;
     QString successSummary(const InstallResult &result) const;
     void updateFinalProgress(const InstallResult &result);
+    // 由稳定状态/稳定键消息生成的可展示文本（读取时按当前语言求值）。
+    QString buildLoaderStatus() const;
+    QString installFailureDetail(const InstallResult &result) const;
+    QString resultSourceSummary(const InstallResult &result) const;
+    QString resultSourceModeName(const InstallResult &result) const;
+    QStringList resultPausedFileNames(const InstallResult &result) const;
 
     CatalogSetup m_catalogSetup;
     InstallSetup m_installSetup;
@@ -355,10 +367,11 @@ private:
     Catalog m_catalog;
     bool m_catalogLoading = false;
     bool m_catalogLoaded = false;
-    QString m_catalogError;
+    i18n::Message m_catalogError;
     bool m_catalogEmpty = false;
-    QString m_catalogSourceText;
+    i18n::Message m_catalogSourceText;
     QStringList m_catalogNotes;
+    QVector<i18n::Message> m_catalogNoteMessages;
     quint64 m_catalogEpoch = 0;
     QFutureWatcher<Catalog> *m_catalogWatcher = nullptr;
 
@@ -369,10 +382,11 @@ private:
 
     VersionPreview m_preview;
     bool m_previewLoading = false;
-    QString m_previewError;
+    i18n::Message m_previewError;
     bool m_previewGated = false;
-    QString m_previewGateError;
+    i18n::Message m_previewGateError;
     QStringList m_previewRecovery;
+    QVector<i18n::Message> m_previewRecoveryMessages;
     bool m_allowMetadataSwitch = false;
     quint64 m_previewEpoch = 0;
     QFutureWatcher<VersionPreview> *m_previewWatcher = nullptr;
@@ -380,6 +394,7 @@ private:
     QVector<LoaderCatalog> m_loaderCatalogs;
     bool m_loadersLoading = false;
     QString m_loaderStatus;
+    i18n::Message m_loaderStatusOverride;  // loading/not_configured 等单一状态消息
     QVariantList m_loaderFamilies;
     LoaderKind m_loaderKind = LoaderKind::None;
     QString m_loaderBuild;
@@ -394,8 +409,8 @@ private:
     bool m_optiFinePackageReady = false;
     qint64 m_optiFinePackageBytes = -1;
     bool m_optiFinePackageCached = false;
-    QString m_optiFinePackageMessage;
-    QString m_optiFinePackageProblem;
+    i18n::Message m_optiFinePackageMessage;
+    i18n::Message m_optiFinePackageProblem;
     QString m_optiFineStatus;
     QVariantList m_optiFineBuilds;
     OptiFineCompatibility m_optiFineCompat;
@@ -413,14 +428,10 @@ private:
     QString m_installState = QStringLiteral("idle");
     bool m_installing = false;
     bool m_cancelRequested = false;
-    QString m_installError;
-    QStringList m_installRecoveryActions;
-    QStringList m_installNotes;
-    QVariantList m_pausedFiles;
+    // 安装前的阻塞/目录检查失败原因：稳定键消息或外部原始文本；失败详情由结果/稳定状态重算。
+    i18n::Message m_failMessage;
     bool m_installGated = false;
-    QVariantMap m_installResultMap;
-    QString m_installSummaryText;
-    QString m_installStatusText;
+    bool m_resultAvailable = false;
     InstallResult m_lastResult;
     InstallRequest m_lastRequest;
     bool m_hasLastRequest = false;
@@ -430,7 +441,7 @@ private:
     QFutureWatcher<InstallResult> *m_installWatcher = nullptr;
 
     DownloadProgress m_lastProgress;
-    QString m_progressPhase;
+    i18n::Message m_progressPhase;
     bool m_progressShown = false;
     std::thread m_progressThread;
     std::atomic<bool> m_progressStop{false};

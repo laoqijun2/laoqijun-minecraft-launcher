@@ -1,4 +1,5 @@
 #include "java.h"
+#include "i18n.h"
 
 #include "legacy.h"
 #include "versionmeta.h"
@@ -77,12 +78,12 @@ bool parseManifest(const QByteArray &body, QVector<DownloadItem> *items, QString
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(body, &parseError);
     if (!document.isObject()) {
-        *error = QStringLiteral("无法解析 Java 运行时清单：%1").arg(parseError.errorString());
+        *error = i18n::text("runtime.java.error.parse_manifest").arg(parseError.errorString());
         return false;
     }
     const auto files = document.object().value(QStringLiteral("files")).toObject();
     if (files.isEmpty()) {
-        *error = QStringLiteral("Java 运行时清单没有文件列表");
+        *error = i18n::text("runtime.java.error.manifest_no_files");
         return false;
     }
     for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
@@ -90,7 +91,7 @@ bool parseManifest(const QByteArray &body, QVector<DownloadItem> *items, QString
         const auto entry = it.value().toObject();
         const auto type = entry.value(QStringLiteral("type")).toString();
         if (!mcmeta::safeRelative(path)) {
-            *error = QStringLiteral("运行时清单中的路径无效：%1").arg(path);
+            *error = i18n::text("runtime.java.error.invalid_manifest_path").arg(path);
             return false;
         }
         if (type == QStringLiteral("directory")) {
@@ -101,14 +102,14 @@ bool parseManifest(const QByteArray &body, QVector<DownloadItem> *items, QString
             const auto target = entry.value(QStringLiteral("target")).toString();
             if (target.isEmpty() || target.startsWith(QLatin1Char('/'))
                 || QDir::isAbsolutePath(target)) {
-                *error = QStringLiteral("运行时链接目标无效：%1").arg(path);
+                *error = i18n::text("runtime.java.error.invalid_link_target").arg(path);
                 return false;
             }
             links->append(qMakePair(path, target));
             continue;
         }
         if (type != QStringLiteral("file")) {
-            *error = QStringLiteral("运行时清单包含未知类型 %1：%2").arg(type, path);
+            *error = i18n::text("runtime.java.error.unknown_type").arg(type, path);
             return false;
         }
         // 原始（未压缩）下载项免去 lzma 解压依赖；清单没有 raw 项时无法准备该文件。
@@ -116,7 +117,7 @@ bool parseManifest(const QByteArray &body, QVector<DownloadItem> *items, QString
                              .value(QStringLiteral("raw")).toObject();
         const auto url = QUrl(raw.value(QStringLiteral("url")).toString());
         if (url.isEmpty()) {
-            *error = QStringLiteral("运行时文件 %1 没有可下载的原始文件").arg(path);
+            *error = i18n::text("runtime.java.error.file_no_raw").arg(path);
             return false;
         }
         DownloadItem item;
@@ -124,7 +125,7 @@ bool parseManifest(const QByteArray &body, QVector<DownloadItem> *items, QString
         item.url = url;
         item.sha1 = raw.value(QStringLiteral("sha1")).toString();
         item.size = raw.value(QStringLiteral("size")).toInteger(-1);
-        item.category = QStringLiteral("Java 运行时");
+        item.category = i18n::source("install.category.javaRuntime");
         item.label = path;
         items->append(item);
         if (entry.value(QStringLiteral("executable")).toBool())
@@ -146,7 +147,7 @@ DownloadMetadata downloadJson(const QUrl &url, const DownloadSourcePolicy &polic
         resume.cancel = cancel;
         if (!fetch(target, resume, &response, error)) return false;
         if (response.body.size() > kMaxJsonBytes) {
-            *error = QStringLiteral("运行时清单过大");
+            *error = i18n::text("runtime.java.error.manifest_too_large");
             return false;
         }
         *body = response.body;
@@ -154,7 +155,7 @@ DownloadMetadata downloadJson(const QUrl &url, const DownloadSourcePolicy &polic
     };
     MetadataPrefetchItem request;
     request.official = url;
-    request.category = QStringLiteral("Java 运行时清单");
+    request.category = i18n::source("install.category.javaRuntimeManifest");
     request.maxBytes = kMaxJsonBytes;
     request.allowOtherSource = allowOtherSource;
     MetadataPrefetchOptions options;
@@ -193,7 +194,7 @@ QString javaPlatformKey(const QString &platform, const QString &architecture, QS
         else if (arch == QStringLiteral("x86")) key = QStringLiteral("windows-x86");
     }
     if (key.isEmpty() && error) {
-        *error = QStringLiteral("官方未提供 %1 / %2 的 Java 运行时").arg(platform, architecture);
+        *error = i18n::text("runtime.java.error.official_unavailable_for_target").arg(platform, architecture);
     }
     return key;
 }
@@ -216,12 +217,12 @@ QVector<JavaRuntimeEntry> parseJavaRuntimes(const QByteArray &allJson, const QSt
     QVector<JavaRuntimeEntry> entries;
     const auto document = QJsonDocument::fromJson(allJson);
     if (!document.isObject()) {
-        if (error) *error = QStringLiteral("无法解析官方 Java 运行时清单");
+        if (error) *error = i18n::text("runtime.java.error.official_manifest_unparseable");
         return entries;
     }
     const auto root = document.object();
     if (!root.contains(platformKey)) {
-        if (error) *error = QStringLiteral("官方运行时清单没有 %1 平台的条目").arg(platformKey);
+        if (error) *error = i18n::text("runtime.java.error.official_manifest_no_platform").arg(platformKey);
         return entries;
     }
     const auto platform = root.value(platformKey).toObject();
@@ -248,7 +249,7 @@ QVector<JavaRuntimeEntry> parseJavaRuntimes(const QByteArray &allJson, const QSt
         }
     }
     if (entries.isEmpty() && error)
-        *error = QStringLiteral("官方运行时清单在 %1 平台没有可用条目").arg(platformKey);
+        *error = i18n::text("runtime.java.error.official_manifest_no_entries").arg(platformKey);
     return entries;
 }
 
@@ -273,16 +274,22 @@ bool chooseJavaRuntime(const QVector<JavaRuntimeEntry> &entries, const QString &
     }
     if (error) {
         const auto platform = entries.isEmpty() ? QString() : entries.first().platformKey;
-        *error = QStringLiteral("没有可用于 Java %1%2 的官方运行时")
-                     .arg(major)
-                     .arg(platform.isEmpty() ? QString()
-                                             : QStringLiteral("（%1）").arg(platform));
+        *error = platform.isEmpty()
+            ? i18n::text("runtime.java.error.no_official_runtime_version").arg(major)
+            : i18n::text("runtime.java.error.no_official_runtime_version_platform")
+                  .arg(major)
+                  .arg(platform);
     }
     return false;
 }
 
-JavaRuntime inspectJava(const QString &path, QString *error)
+JavaRuntime inspectJava(const QString &path, QString *error, i18n::Message *errorMessage)
 {
+    if (errorMessage) errorMessage->clear();
+    const auto reportError = [&](const char *key, const QString &detail) {
+        if (error) *error = i18n::text(key).arg(detail);
+        if (errorMessage) *errorMessage = i18n::message(key, {detail});
+    };
     JavaRuntime runtime;
     QFileInfo target(path);
     QString executable;
@@ -295,7 +302,7 @@ JavaRuntime inspectJava(const QString &path, QString *error)
         executable = target.absoluteFilePath();
     }
     if (executable.isEmpty()) {
-        if (error) *error = QStringLiteral("找不到 Java 可执行文件：%1").arg(path);
+        reportError("runtime.java.error.executable_not_found", path);
         return runtime;
     }
     // 系统 Java 常以符号链接出现（例如 /usr/bin/java -> JDK/bin/java）：
@@ -306,7 +313,7 @@ JavaRuntime inspectJava(const QString &path, QString *error)
     QString version;
     QString architecture;
     if (!readRelease(directory, &version, &architecture)) {
-        if (error) *error = QStringLiteral("无法读取 Java 版本信息：%1").arg(directory);
+        reportError("runtime.java.error.read_release_failed", directory);
         return runtime;
     }
     runtime.component = markerComponent(directory);
@@ -328,7 +335,7 @@ JavaRuntime inspectJava(const QString &path, QString *error)
         }
     }
     if (runtime.major <= 0) {
-        if (error) *error = QStringLiteral("无法识别 Java 主版本：%1").arg(version);
+        reportError("runtime.java.error.unrecognized_major", version);
         return runtime;
     }
     return runtime;
@@ -358,7 +365,7 @@ bool readJavaRequirement(const QString &versionDirectory, const QString &gameArc
     if (requirement) *requirement = {};
     const QDir directory(versionDirectory.trimmed());
     if (versionDirectory.trimmed().isEmpty() || !directory.exists()) {
-        if (error) *error = QStringLiteral("找不到游戏版本目录 %1").arg(versionDirectory);
+        if (error) *error = i18n::text("runtime.java.error.version_dir_missing").arg(versionDirectory);
         return false;
     }
     QJsonObject description;
@@ -386,7 +393,7 @@ bool readJavaRequirement(const QString &versionDirectory, const QString &gameArc
             return true;
         }
         if (requirement) requirement->declared = false;
-        if (error) *error = QStringLiteral("版本描述没有声明 Java 主版本，无法核对指定的运行时");
+        if (error) *error = i18n::text("runtime.java.error.java_major_undeclared");
         return false;
     }
     if (requirement) {
@@ -395,7 +402,7 @@ bool readJavaRequirement(const QString &versionDirectory, const QString &gameArc
         // 游戏运行架构由上层决定：默认本机；ARM64 整套转译启动时显式传入 x64（工单 19）。
         requirement->architecture = gameArchitecture;
         requirement->declared = true;
-        requirement->basis = QStringLiteral("版本描述 javaVersion");
+        requirement->basis = i18n::text("runtime.java.requirement.basis_version_json");
     }
     return true;
 }
@@ -405,7 +412,7 @@ JavaVerification verifyJavaRuntime(const QString &path, const JavaRequirement &r
     JavaVerification result;
     if (path.trimmed().isEmpty() || !QFileInfo::exists(path)) {
         result.problem = JavaProblem::Missing;
-        result.message = QStringLiteral("指定的 Java 运行时不存在：%1").arg(path);
+        result.message = i18n::text("runtime.java.error.designated_runtime_missing").arg(path);
         return result;
     }
     QString error;
@@ -414,18 +421,18 @@ JavaVerification verifyJavaRuntime(const QString &path, const JavaRequirement &r
     if (!runtime.isValid()) {
         result.problem = JavaProblem::Unreadable;
         result.message = error.isEmpty()
-            ? QStringLiteral("无法识别指定的 Java 运行时：%1").arg(path)
+            ? i18n::text("runtime.java.error.designated_runtime_unrecognized").arg(path)
             : error;
         return result;
     }
     if (requirement.major < 1) {
         result.problem = JavaProblem::Unreadable;
-        result.message = QStringLiteral("无法确定游戏需要的 Java 主版本，不能使用指定的运行时");
+        result.message = i18n::text("runtime.java.error.required_major_unknown");
         return result;
     }
     if (!javaSatisfies(runtime, requirement.major)) {
         result.problem = JavaProblem::VersionMismatch;
-        result.message = QStringLiteral("游戏需要 Java %1，指定的运行时是 Java %2（%3）")
+        result.message = i18n::text("runtime.java.error.java_version_mismatch")
                              .arg(requirement.major)
                              .arg(runtime.major)
                              .arg(runtime.version);
@@ -440,8 +447,7 @@ JavaVerification verifyJavaRuntime(const QString &path, const JavaRequirement &r
     if (!runtime.architecture.isEmpty() && !requirement.architecture.isEmpty()
         && runtime.architecture != requirement.architecture) {
         result.problem = JavaProblem::ArchitectureMismatch;
-        result.message = QStringLiteral("指定的运行时是 %1 架构，本机为 %2；"
-                                        "游戏原生库需要与 Java 架构一致")
+        result.message = i18n::text("runtime.java.error.java_architecture_mismatch")
                              .arg(runtime.architecture, requirement.architecture);
         return result;
     }
@@ -483,17 +489,20 @@ QVector<JavaRuntime> compatibleJavaRuntimes(const QString &javaRoot,
 
 QString describeJavaRuntime(const JavaRuntime &runtime)
 {
-    if (!runtime.isValid()) return QStringLiteral("无法识别的 Java 运行时");
-    auto description = QStringLiteral("Java %1").arg(
-        runtime.version.isEmpty() ? QString::number(runtime.major) : runtime.version);
-    description += QStringLiteral("（%1").arg(
-        runtime.architecture.isEmpty() ? QStringLiteral("架构未核验") : runtime.architecture);
-    if (runtime.source == QStringLiteral("managed"))
-        description += QStringLiteral("，启动器管理");
-    else if (runtime.source == QStringLiteral("system"))
-        description += QStringLiteral("，本机 Java");
-    description += QLatin1Char(')');
-    return description;
+    if (!runtime.isValid()) return i18n::text("runtime.java.description.invalid");
+    const QString version = runtime.version.isEmpty() ? QString::number(runtime.major)
+                                                      : runtime.version;
+    const bool verified = !runtime.architecture.isEmpty();
+    const bool managed = runtime.source == QStringLiteral("managed");
+    const bool system = runtime.source == QStringLiteral("system");
+    if (managed)
+        return verified ? i18n::text("runtime.java.description.managed_verified").arg(version, runtime.architecture)
+                        : i18n::text("runtime.java.description.managed_unverified").arg(version);
+    if (system)
+        return verified ? i18n::text("runtime.java.description.system_verified").arg(version, runtime.architecture)
+                        : i18n::text("runtime.java.description.system_unverified").arg(version);
+    return verified ? i18n::text("runtime.java.description.other_verified").arg(version, runtime.architecture)
+                    : i18n::text("runtime.java.description.other_unverified").arg(version);
 }
 
 JavaRuntime findManagedJava(const QString &javaRoot, const QString &component, int major)
@@ -539,19 +548,19 @@ QFuture<JavaInstallResult> installJavaRuntime(
         auto cancelledNow = [&cancel]() { return cancel && cancel->isCancelled(); };
         if (cancelledNow()) {
             result.cancelled = true;
-            result.error = QStringLiteral("已取消");
+            result.error = i18n::text("runtime.java.error.cancelled");
             return result;
         }
         if (!request.runtime.isValid()) {
-            result.error = QStringLiteral("没有可用的 Java 运行时清单条目");
+            result.error = i18n::text("runtime.java.error.no_runtime_entry");
             return result;
         }
         if (request.javaRoot.isEmpty()) {
-            result.error = QStringLiteral("没有指定启动器管理的 Java 目录");
+            result.error = i18n::text("runtime.java.error.managed_dir_missing");
             return result;
         }
         if (!request.fetch) {
-            result.error = QStringLiteral("未配置下载实现");
+            result.error = i18n::text("runtime.java.error.no_fetch_impl");
             return result;
         }
         const auto directory = QDir(request.javaRoot)
@@ -564,7 +573,7 @@ QFuture<JavaInstallResult> installJavaRuntime(
             existing.source = QStringLiteral("managed");
             result.runtime = existing;
             result.reused = true;
-            result.notes << QStringLiteral("复用已准备的 Java %1（%2）")
+            result.notes << i18n::text("runtime.java.note.reused")
                                 .arg(existing.version, existing.directory);
             return result;
         }
@@ -577,14 +586,13 @@ QFuture<JavaInstallResult> installJavaRuntime(
             if (!meta.ok) {
                 if (cancelledNow()) {
                     result.cancelled = true;
-                    result.error = QStringLiteral("已取消");
+                    result.error = i18n::text("runtime.java.error.cancelled");
                     return result;
                 }
-                QString error = meta.error;
-                if (!meta.recovery.isEmpty())
-                    error += QStringLiteral("；可%1")
-                                 .arg(meta.recovery.join(QStringLiteral("、")));
-                result.error = QStringLiteral("无法获取 Java 运行时清单：%1").arg(error);
+                result.error = meta.recovery.isEmpty()
+                    ? i18n::text("runtime.java.error.manifest_fetch_failed").arg(meta.error)
+                    : i18n::text("runtime.java.error.manifest_fetch_failed_with_recovery")
+                          .arg(meta.error, meta.recovery.join(i18n::text("runtime.separator.list")));
                 result.gated = meta.gated;
                 result.gateCategory = meta.category;
                 result.gateError = meta.error;
@@ -593,14 +601,14 @@ QFuture<JavaInstallResult> installJavaRuntime(
             }
             body = meta.body;
             if (meta.switched)
-                result.notes << QStringLiteral("Java 运行时清单由%1取得（仅为该元数据临时换源）")
+                result.notes << i18n::text("runtime.java.note.manifest_switched_source")
                                     .arg(downloadSourceName(meta.source));
         }
         if (!request.runtime.manifestSha1.isEmpty()) {
             const auto actual = QString::fromLatin1(
                 QCryptographicHash::hash(body, QCryptographicHash::Sha1).toHex());
             if (actual.compare(request.runtime.manifestSha1, Qt::CaseInsensitive) != 0) {
-                result.error = QStringLiteral("Java 运行时清单的 SHA1 校验未通过");
+                result.error = i18n::text("runtime.java.error.manifest_sha1_mismatch");
                 return result;
             }
         }
@@ -616,7 +624,7 @@ QFuture<JavaInstallResult> installJavaRuntime(
         QDir().mkpath(directory);
         for (const auto &path : directories) {
             if (!QDir().mkpath(QDir(directory).filePath(path))) {
-                result.error = QStringLiteral("无法建立运行时目录 %1").arg(path);
+                result.error = i18n::text("runtime.java.error.create_runtime_dir_failed").arg(path);
                 return result;
             }
         }
@@ -630,7 +638,7 @@ QFuture<JavaInstallResult> installJavaRuntime(
         result.fileOutcomes = downloads.files;
         if (downloads.cancelled || cancelledNow()) {
             result.cancelled = true;
-            result.error = QStringLiteral("已取消");
+            result.error = i18n::text("runtime.java.error.cancelled");
             result.files = items.size();
             result.downloaded = downloads.downloaded;
             result.localReused = downloads.reused;
@@ -644,14 +652,12 @@ QFuture<JavaInstallResult> installJavaRuntime(
                 for (const auto &file : downloads.files) {
                     if (file.paused) paused << file.label;
                 }
-                result.error = QStringLiteral(
-                    "Java 运行时文件因锁定来源缺项暂停（%1）：%2。已通过校验的文件保留；"
-                    "可重试，或改选其他来源后重新准备运行时。游戏文件与其他安装不受影响。")
-                                   .arg(paused.join(QStringLiteral("，")),
+                result.error = i18n::text("runtime.java.error.locked_source_missing_files_paused")
+                                   .arg(paused.join(i18n::text("runtime.separator.comma")),
                                         downloads.pauseSummary());
             } else {
-                result.error = QStringLiteral("Java 运行时下载失败：%1")
-                                   .arg(downloads.failures.join(QStringLiteral("；")));
+                result.error = i18n::text("runtime.java.error.download_failed")
+                                   .arg(downloads.failures.join(i18n::text("runtime.separator.semicolon")));
             }
             return result;
         }
@@ -677,7 +683,7 @@ QFuture<JavaInstallResult> installJavaRuntime(
             const auto root = QDir(directory).absolutePath() + QLatin1Char('/');
             // 目标由清单给出：只接受仍位于运行时目录内的相对链接。
             if (!resolved.startsWith(root)) {
-                result.error = QStringLiteral("运行时链接目标越界：%1").arg(path);
+                result.error = i18n::text("runtime.java.error.link_target_outside").arg(path);
                 return result;
             }
             QDir().mkpath(QFileInfo(linkPath).absolutePath());
@@ -685,7 +691,7 @@ QFuture<JavaInstallResult> installJavaRuntime(
             std::error_code code;
             std::filesystem::create_symlink(target.toStdString(), linkPath.toStdString(), code);
             if (code && !QFile::copy(resolved, linkPath)) {
-                result.error = QStringLiteral("无法建立运行时链接 %1").arg(path);
+                result.error = i18n::text("runtime.java.error.create_link_failed").arg(path);
                 return result;
             }
         }
@@ -704,11 +710,11 @@ QFuture<JavaInstallResult> installJavaRuntime(
         }
         auto runtime = inspectJava(directory);
         if (!runtime.isValid()) {
-            result.error = QStringLiteral("运行时缺少 release 信息或 bin/java：%1").arg(directory);
+            result.error = i18n::text("runtime.java.error.release_or_bin_missing").arg(directory);
             return result;
         }
         if (runtime.major != request.runtime.major) {
-            result.error = QStringLiteral("准备好的 Java 主版本为 %1，与清单声明的 %2 不同")
+            result.error = i18n::text("runtime.java.error.prepared_major_mismatch")
                                .arg(runtime.major)
                                .arg(request.runtime.major);
             return result;
@@ -716,7 +722,7 @@ QFuture<JavaInstallResult> installJavaRuntime(
         runtime.component = request.runtime.component;
         runtime.source = QStringLiteral("managed");
         result.runtime = runtime;
-        result.notes << QStringLiteral("已下载 Java %1（%2）").arg(runtime.version, directory);
+        result.notes << i18n::text("runtime.java.note.downloaded").arg(runtime.version, directory);
         return result;
     });
 }

@@ -90,6 +90,7 @@ struct ModDependencyEntry {
     QString state;      // satisfied / missing / unresolved / conflict / incompatible / invalid
     QString version;    // 已满足时是实际版本；待下载时是计划安装的版本
     QString source;     // 实例环境 / 已安装文件 / 所选模组 / Modrinth 官方发布
+    bool installedSource = false;  // 来源是实例 mods 目录中已安装的模组文件（稳定判断，不依赖本地化 source 文本）
     QStringList constraints;  // 形如 "appleskin: >=0.14.21"
     QStringList requiredBy;
     QString fileName;

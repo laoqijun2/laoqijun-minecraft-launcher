@@ -1,5 +1,7 @@
 #pragma once
 
+#include "i18n.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -55,7 +57,7 @@ inline bool saveGlobalChecks(const GlobalCheckSettings &settings, QString *error
 {
     const QFileInfo info(globalChecksPath());
     if (!QDir().mkpath(info.absolutePath())) {
-        if (error) *error = QStringLiteral("无法创建应用数据目录 %1").arg(info.absolutePath());
+        if (error) *error = i18n::text("app.checksettings.error.create_data_dir").arg(info.absolutePath());
         return false;
     }
     const QJsonObject root{{QStringLiteral("schema"), 1},
@@ -63,12 +65,12 @@ inline bool saveGlobalChecks(const GlobalCheckSettings &settings, QString *error
                            {QStringLiteral("verifyJava"), settings.verifyJava}};
     QSaveFile file(globalChecksPath());
     if (!file.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("无法写入检查设置文件 %1").arg(globalChecksPath());
+        if (error) *error = i18n::text("app.checksettings.error.write_file").arg(globalChecksPath());
         return false;
     }
     const auto data = QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (file.write(data) != data.size() || !file.commit()) {
-        if (error) *error = QStringLiteral("无法保存检查设置文件 %1").arg(globalChecksPath());
+        if (error) *error = i18n::text("app.checksettings.error.save_file").arg(globalChecksPath());
         return false;
     }
     return true;

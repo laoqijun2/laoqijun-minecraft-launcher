@@ -1,5 +1,6 @@
 #include "credentials.h"
 #include "auth.h"
+#include "i18n.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -66,7 +67,7 @@ void scrubError(QString *error, const QVector<StoredMicrosoftAccount> &accounts)
     if (!error) return;
     for (const auto &account : accounts) {
         if (!account.refreshToken.isEmpty())
-            error->replace(account.refreshToken, QStringLiteral("[已脱敏]"));
+            error->replace(account.refreshToken, i18n::text("accounts.credentials.redacted"));
     }
 }
 
@@ -76,7 +77,7 @@ QString redactFromPayload(QString message, const QByteArray &payload)
     if (document.isArray()) {
         for (const auto &value : document.array()) {
             const auto token = value.toObject().value(QStringLiteral("refreshToken")).toString();
-            if (!token.isEmpty()) message.replace(token, QStringLiteral("[已脱敏]"));
+            if (!token.isEmpty()) message.replace(token, i18n::text("accounts.credentials.redacted"));
         }
     }
     return message;
@@ -111,18 +112,18 @@ bool parseAccounts(const QByteArray &bytes, QVector<StoredMicrosoftAccount> *acc
 {
     const auto document = QJsonDocument::fromJson(bytes);
     if (!document.isArray()) {
-        assignError(error, redactFromPayload(QStringLiteral("凭据载荷格式无效"), bytes));
+        assignError(error, redactFromPayload(i18n::text("accounts.credentials.error.invalid_payload_format"), bytes));
         return false;
     }
     QVector<StoredMicrosoftAccount> parsed;
     for (const auto &value : document.array()) {
         if (!value.isObject()) {
-            assignError(error, redactFromPayload(QStringLiteral("凭据载荷包含无效的账号记录"), bytes));
+            assignError(error, redactFromPayload(i18n::text("accounts.credentials.error.invalid_account_record"), bytes));
             return false;
         }
         const auto account = StoredMicrosoftAccount::fromJson(value.toObject());
         if (account.key.isEmpty()) {
-            assignError(error, QStringLiteral("凭据载荷包含缺少稳定键的账号记录"));
+            assignError(error, i18n::text("accounts.credentials.error.account_missing_key"));
             return false;
         }
         parsed.append(account);
@@ -147,7 +148,7 @@ bool readMasterKey(const QString &path, QByteArray *key, QString *error)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        assignError(error, QStringLiteral("无法读取本地主密钥文件"));
+        assignError(error, i18n::text("accounts.credentials.error.read_master_key"));
         return false;
     }
 #ifdef Q_OS_UNIX
@@ -156,7 +157,7 @@ bool readMasterKey(const QString &path, QByteArray *key, QString *error)
     const auto wide = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
                     | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
     if (permissions & wide) {
-        assignError(error, QStringLiteral("本地主密钥文件权限过于宽松，需要仅当前用户可读写"));
+        assignError(error, i18n::text("accounts.credentials.error.master_key_permissions"));
         return false;
     }
 #endif
@@ -164,7 +165,7 @@ bool readMasterKey(const QString &path, QByteArray *key, QString *error)
     file.close();
     if (bytes.size() != kMasterKeySize) {
         secureClear(bytes);
-        assignError(error, QStringLiteral("本地主密钥文件长度无效"));
+        assignError(error, i18n::text("accounts.credentials.error.master_key_length"));
         return false;
     }
     *key = std::move(bytes);
@@ -176,7 +177,7 @@ bool createMasterKey(const QString &path, QByteArray *key, QString *error)
     QByteArray fresh(kMasterKeySize, '\0');
     if (RAND_bytes(reinterpret_cast<unsigned char *>(fresh.data()), fresh.size()) != 1) {
         secureClear(fresh);
-        assignError(error, QStringLiteral("无法生成随机主密钥"));
+        assignError(error, i18n::text("accounts.credentials.error.generate_master_key"));
         return false;
     }
     QFile file(path);
@@ -186,25 +187,25 @@ bool createMasterKey(const QString &path, QByteArray *key, QString *error)
                           O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) {
         secureClear(fresh);
-        assignError(error, QStringLiteral("无法创建本地主密钥文件"));
+        assignError(error, i18n::text("accounts.credentials.error.create_master_key"));
         return false;
     }
     if (!file.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle)) {
         ::close(fd);
         secureClear(fresh);
-        assignError(error, QStringLiteral("无法打开本地主密钥文件"));
+        assignError(error, i18n::text("accounts.credentials.error.open_master_key"));
         return false;
     }
 #else
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         secureClear(fresh);
-        assignError(error, QStringLiteral("无法创建本地主密钥文件"));
+        assignError(error, i18n::text("accounts.credentials.error.create_master_key"));
         return false;
     }
 #endif
     if (!file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
         secureClear(fresh);
-        assignError(error, QStringLiteral("无法设置本地主密钥文件权限"));
+        assignError(error, i18n::text("accounts.credentials.error.set_master_key_permissions"));
         return false;
     }
 #ifdef Q_OS_UNIX
@@ -212,7 +213,7 @@ bool createMasterKey(const QString &path, QByteArray *key, QString *error)
 #endif
     if (file.write(fresh) != fresh.size() || !file.flush()) {
         secureClear(fresh);
-        assignError(error, QStringLiteral("无法写入本地主密钥文件"));
+        assignError(error, i18n::text("accounts.credentials.error.write_master_key"));
         return false;
     }
     file.close();
@@ -227,7 +228,7 @@ bool encryptPayload(const QByteArray &key, const QByteArray &plaintext, QByteArr
     QByteArray iv(kIvSize, '\0');
     if (RAND_bytes(reinterpret_cast<unsigned char *>(iv.data()), iv.size()) != 1) {
         secureClear(iv);
-        assignError(error, QStringLiteral("无法生成加密随机数"));
+        assignError(error, i18n::text("accounts.credentials.error.generate_iv"));
         return false;
     }
     QByteArray buffer(plaintext.size() + EVP_MAX_BLOCK_LENGTH, '\0');
@@ -260,7 +261,7 @@ bool encryptPayload(const QByteArray &key, const QByteArray &plaintext, QByteArr
         secureClear(iv);
         secureClear(buffer);
         OPENSSL_cleanse(tag, sizeof(tag));
-        assignError(error, QStringLiteral("本地凭据加密失败"));
+        assignError(error, i18n::text("accounts.credentials.error.encrypt_failed"));
         return false;
     }
     buffer.truncate(total);
@@ -280,7 +281,7 @@ bool decryptPayload(const QByteArray &key, const QByteArray &stored, QByteArray 
                     QString *error)
 {
     if (stored.size() < kIvSize + kTagSize) {
-        assignError(error, QStringLiteral("本地凭据文件已损坏或内容不完整"));
+        assignError(error, i18n::text("accounts.credentials.error.corrupt_payload"));
         return false;
     }
     const QByteArray iv = stored.left(kIvSize);
@@ -315,7 +316,7 @@ bool decryptPayload(const QByteArray &key, const QByteArray &stored, QByteArray 
     secureClear(tag);
     if (!ok) {
         secureClear(buffer);
-        assignError(error, QStringLiteral("本地凭据校验失败，文件已被篡改或主密钥不匹配"));
+        assignError(error, i18n::text("accounts.credentials.error.decrypt_failed"));
         return false;
     }
     buffer.truncate(total);
@@ -327,25 +328,25 @@ bool decryptPayload(const QByteArray &key, const QByteArray &stored, QByteArray 
 // 未安装 OpenSSL 开发库时不链接 libcrypto，本地加密回退不可用但程序仍可构建运行。
 bool readMasterKey(const QString &, QByteArray *, QString *error)
 {
-    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    assignError(error, i18n::text("accounts.credentials.error.openssl_unavailable"));
     return false;
 }
 
 bool createMasterKey(const QString &, QByteArray *, QString *error)
 {
-    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    assignError(error, i18n::text("accounts.credentials.error.openssl_unavailable"));
     return false;
 }
 
 bool encryptPayload(const QByteArray &, const QByteArray &, QByteArray *, QString *error)
 {
-    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    assignError(error, i18n::text("accounts.credentials.error.openssl_unavailable"));
     return false;
 }
 
 bool decryptPayload(const QByteArray &, const QByteArray &, QByteArray *, QString *error)
 {
-    assignError(error, QStringLiteral("未安装 OpenSSL 开发库，凭据持久化不可用"));
+    assignError(error, i18n::text("accounts.credentials.error.openssl_unavailable"));
     return false;
 }
 #endif
@@ -354,12 +355,12 @@ bool writeEncryptedFile(const QString &path, const QByteArray &bytes, QString *e
 {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
-        assignError(error, QStringLiteral("无法写入本地凭据文件"));
+        assignError(error, i18n::text("accounts.credentials.error.write_file"));
         return false;
     }
     file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     if (file.write(bytes) != bytes.size() || !file.commit()) {
-        assignError(error, QStringLiteral("无法保存本地凭据文件"));
+        assignError(error, i18n::text("accounts.credentials.error.save_file"));
         return false;
     }
     return true;
@@ -540,7 +541,7 @@ bool CredentialStore::saveToSystem(const QByteArray &payload, QString *error)
     }
     systemAvailable = false;
     forgetPasswordCache();
-    assignError(error, QStringLiteral("系统凭据库不可用，已回退本地加密存储"));
+    assignError(error, i18n::text("accounts.credentials.error.system_store_fallback"));
     return false;
 #else
     Q_UNUSED(payload);
@@ -556,7 +557,7 @@ bool CredentialStore::removeFromSystem(QString *error)
     if (outcome == KeychainOutcome::Success || outcome == KeychainOutcome::NotFound) return true;
     systemAvailable = false;
     forgetPasswordCache();
-    assignError(error, QStringLiteral("系统凭据库删除失败"));
+    assignError(error, i18n::text("accounts.credentials.error.system_store_delete_failed"));
     return false;
 #else
     Q_UNUSED(error);
@@ -570,7 +571,7 @@ bool CredentialStore::loadFromLocal(QVector<StoredMicrosoftAccount> *accounts, Q
     QFile file(path);
     if (!file.exists()) return true;
     if (!file.open(QIODevice::ReadOnly)) {
-        assignError(error, QStringLiteral("无法读取本地凭据文件"));
+        assignError(error, i18n::text("accounts.credentials.error.read_file"));
         return false;
     }
     const QByteArray stored = file.readAll();
@@ -594,7 +595,7 @@ bool CredentialStore::loadFromLocal(QVector<StoredMicrosoftAccount> *accounts, Q
 bool CredentialStore::saveToLocal(const QByteArray &payload, QString *error)
 {
     if (!QDir().mkpath(directory)) {
-        assignError(error, QStringLiteral("无法创建凭据目录"));
+        assignError(error, i18n::text("accounts.credentials.error.create_dir"));
         return false;
     }
     const QString keyPath = masterKeyPath(directory);
@@ -619,7 +620,7 @@ bool CredentialStore::removeFromLocal(QString *error)
     const QString path = accountsPath(directory);
     if (!QFile::exists(path)) return true;
     if (!QFile::remove(path)) {
-        assignError(error, QStringLiteral("无法删除本地凭据文件"));
+        assignError(error, i18n::text("accounts.credentials.error.delete_file"));
         return false;
     }
     return true;
@@ -635,7 +636,7 @@ bool CredentialStore::clearPayload(QString *error)
 bool CredentialStore::loadAccounts(QVector<StoredMicrosoftAccount> *accounts, QString *error)
 {
     if (!accounts) {
-        assignError(error, QStringLiteral("缺少账号输出对象"));
+        assignError(error, i18n::text("accounts.credentials.error.missing_output"));
         return false;
     }
     accounts->clear();
@@ -665,7 +666,7 @@ bool CredentialStore::saveAccounts(const QVector<StoredMicrosoftAccount> &accoun
 bool CredentialStore::upsertAccount(const StoredMicrosoftAccount &account, QString *error)
 {
     if (account.key.isEmpty()) {
-        assignError(error, QStringLiteral("账号标识不能为空"));
+        assignError(error, i18n::text("accounts.credentials.error.empty_account_key"));
         return false;
     }
     QVector<StoredMicrosoftAccount> accounts;
@@ -686,7 +687,7 @@ bool CredentialStore::upsertAccount(const StoredMicrosoftAccount &account, QStri
 bool CredentialStore::removeAccount(const QString &key, QString *error)
 {
     if (key.isEmpty()) {
-        assignError(error, QStringLiteral("账号标识不能为空"));
+        assignError(error, i18n::text("accounts.credentials.error.empty_account_key"));
         return false;
     }
     QVector<StoredMicrosoftAccount> accounts;

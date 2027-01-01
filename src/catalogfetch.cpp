@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "downloadsupport.h"
+#include "i18n.h"
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -47,25 +48,25 @@ CatalogFetch httpFetch()
     return [proxy](const QUrl &url, QByteArray *body, QString *error) {
         if (!url.isValid() || (url.scheme() != QStringLiteral("https")
                                && url.scheme() != QStringLiteral("http"))) {
-            *error = QStringLiteral("取数地址无效");
+            *error = i18n::text("install.fetch.error.invalidUrl");
             return false;
         }
         const auto cancel = currentMetadataCancel();
         if (fetchCancelled(cancel)) {
-            *error = QStringLiteral("已取消");
+            *error = i18n::text("install.error.cancelled");
             return false;
         }
         QString lastError;
         // 元数据批次已按项重试；这里只做一次重试，避免 3 次 × 批次重试造成请求放大。
         for (int attempt = 0; attempt < 2; ++attempt) {
             if (fetchCancelled(cancel)) {
-                *error = QStringLiteral("已取消");
+                *error = i18n::text("install.error.cancelled");
                 return false;
             }
             if (attempt > 0) {
                 const int delay = lastError.contains(QStringLiteral("429")) ? 600 * attempt : 200;
                 if (!waitBeforeRetry(delay, cancel) || fetchCancelled(cancel)) {
-                    *error = QStringLiteral("已取消");
+                    *error = i18n::text("install.error.cancelled");
                     return false;
                 }
             }
@@ -107,11 +108,11 @@ CatalogFetch httpFetch()
             const auto message = reply->errorString();
             reply->deleteLater();
             if (fetchCancelled(cancel)) {
-                *error = QStringLiteral("已取消");
+                *error = i18n::text("install.error.cancelled");
                 return false;
             }
             if (failure != QNetworkReply::NoError) {
-                lastError = status > 0 ? QStringLiteral("HTTP %1：%2").arg(status).arg(message)
+                lastError = status > 0 ? i18n::text("install.fetch.error.httpWithMessage").arg(status).arg(message)
                                        : message;
                 if (status == 404 || status == 403) break;
                 continue;

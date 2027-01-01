@@ -1,5 +1,7 @@
 #include "optifinecompat.h"
 
+#include "i18n.h"
+
 #include <QSet>
 #include <QUrl>
 #include <QVersionNumber>
@@ -130,7 +132,7 @@ void appendUnique(QStringList *list, const QString &value)
 
 QString forgePairText(const QString &forgeBuild, const OptiFineBuild &build)
 {
-    return QStringLiteral("Forge %1 + OptiFine %2（官方下载页标注的配套组合）")
+    return i18n::text("opti.compat.pair.forge_downloads")
         .arg(normalizeForgeBuild(build.gameVersion, forgeBuild), displayName(build));
 }
 
@@ -180,7 +182,7 @@ QStringList forgeAlternatives(const OptiFineCatalog *catalog, const QString &gam
 
 QStringList standaloneAlternative(const OptiFineBuild &build)
 {
-    return {QStringLiteral("独立安装 OptiFine %1（不选择模组加载器）").arg(displayName(build))};
+    return {i18n::text("opti.compat.alternative.standalone").arg(displayName(build))};
 }
 
 } // namespace
@@ -188,7 +190,7 @@ QStringList standaloneAlternative(const OptiFineBuild &build)
 QString optiFineLoaderKindName(const QString &loaderKind)
 {
     const auto kind = normalizeLoaderKind(loaderKind);
-    if (kind.isEmpty()) return QStringLiteral("原版");
+    if (kind.isEmpty()) return i18n::text("opti.compat.loader.vanilla");
     if (kind == QStringLiteral("forge")) return QStringLiteral("Forge");
     if (kind == QStringLiteral("neoforge")) return QStringLiteral("NeoForge");
     if (kind == QStringLiteral("fabric")) return QStringLiteral("Fabric Loader");
@@ -201,12 +203,12 @@ QString optiFineLoaderKindName(const QString &loaderKind)
 QString optiFineCompatibilityLabel(OptiFineCompatibilityStatus status)
 {
     switch (status) {
-    case OptiFineCompatibilityStatus::Compatible: return QStringLiteral("兼容（有发布方依据）");
-    case OptiFineCompatibilityStatus::Conflict: return QStringLiteral("已知冲突（写入前拦截）");
-    case OptiFineCompatibilityStatus::Insufficient: return QStringLiteral("依据不足（不能确认可用）");
+    case OptiFineCompatibilityStatus::Compatible: return i18n::text("opti.compat.status.compatible");
+    case OptiFineCompatibilityStatus::Conflict: return i18n::text("opti.compat.status.conflict");
+    case OptiFineCompatibilityStatus::Insufficient: return i18n::text("opti.compat.status.insufficient");
     case OptiFineCompatibilityStatus::NotSelected: break;
     }
-    return QStringLiteral("未选择");
+    return i18n::text("opti.compat.status.not_selected");
 }
 
 OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
@@ -223,35 +225,32 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
 
     if (!build.isValid()) {
         result.status = OptiFineCompatibilityStatus::Insufficient;
-        result.summary = QStringLiteral("没有有效的 OptiFine 发行版");
-        result.reason = QStringLiteral("请选择一个有效的 OptiFine 发行版");
+        result.summary = i18n::text("opti.compat.summary.no_release");
+        result.reason = i18n::text("opti.compat.reason.no_release");
         return result;
     }
     if (!result.gameVersion.isEmpty() && build.gameVersion != result.gameVersion) {
         result.status = OptiFineCompatibilityStatus::Insufficient;
-        result.summary = QStringLiteral("OptiFine 发行版与游戏版本不匹配");
-        result.reason = QStringLiteral("OptiFine %1 对应 Minecraft %2，与当前游戏版本 %3 不一致")
+        result.summary = i18n::text("opti.compat.summary.game_mismatch");
+        result.reason = i18n::text("opti.compat.reason.game_mismatch")
                             .arg(displayName(build), build.gameVersion, result.gameVersion);
         return result;
     }
 
     const auto display = displayName(build);
-    const auto downloadsEvidence = QStringLiteral(
-        "OptiFine 官方下载页 https://optifine.net/downloads：Minecraft %1 → OptiFine %2（Forge 配套：%3）")
+    const auto downloadsEvidence = i18n::text("opti.compat.evidence.downloads_page")
         .arg(build.gameVersion, display,
-             build.forgeVersion.trimmed().isEmpty() ? QStringLiteral("无/未列出")
+             build.forgeVersion.trimmed().isEmpty() ? i18n::text("opti.compat.forge_pair_none")
                                                     : build.forgeVersion.trimmed());
 
     if (result.loaderKind.isEmpty()) {
         result.status = OptiFineCompatibilityStatus::Compatible;
-        result.summary = QStringLiteral("独立安装：Minecraft %1 + OptiFine %2（不添加模组加载器）")
+        result.summary = i18n::text("opti.compat.summary.standalone")
                              .arg(build.gameVersion, display);
-        result.reason = QStringLiteral(
-            "OptiFine 官方下载页为 Minecraft %1 收录了 %2；独立安装只需要匹配的原版游戏与 "
-            "Java，不涉及加载器配对。官方安装器会写入独立版本目录，不改写原版版本与原实例。")
+        result.reason = i18n::text("opti.compat.reason.standalone")
             .arg(build.gameVersion, display);
         result.evidence << downloadsEvidence;
-        result.evidence << QStringLiteral("OptiFine 官方更新日志：%1")
+        result.evidence << i18n::text("opti.compat.evidence.changelog")
                                .arg(changelogUrl(build.fileName));
         return result;
     }
@@ -261,8 +260,8 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
         const auto documented = knownForgeVersion(build);
         if (selectedForge.isEmpty()) {
             result.status = OptiFineCompatibilityStatus::Insufficient;
-            result.summary = QStringLiteral("尚未选择 Forge 构建");
-            result.reason = QStringLiteral("需要先选定具体 Forge 构建，才能与 OptiFine %1 核对")
+            result.summary = i18n::text("opti.compat.summary.no_forge_build");
+            result.reason = i18n::text("opti.compat.reason.no_forge_build")
                                 .arg(display);
             result.alternatives = forgeAlternatives(catalog, build.gameVersion, result.loaderKind,
                                                     result.loaderBuild, build);
@@ -270,24 +269,20 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
         }
         if (!documented.isEmpty() && forgeBuildEquals(build.gameVersion, documented, selectedForge)) {
             result.status = OptiFineCompatibilityStatus::Compatible;
-            result.summary = QStringLiteral("Forge %1 + OptiFine %2：官方标注的精确配套组合")
+            result.summary = i18n::text("opti.compat.summary.forge_pair_exact")
                                  .arg(selectedForge, display);
-            result.reason = QStringLiteral(
-                "OptiFine 官方下载页为 OptiFine %1 标注 Forge %2 配套，官方更新日志写明 compatible with "
-                "Forge %2；安装时把官方安装包作为 Forge 模组放进实例 mods/，由 Forge 加载。")
+            result.reason = i18n::text("opti.compat.reason.forge_pair_exact")
                 .arg(display, documented);
             if (forgeBuildAbove(build.gameVersion, selectedForge, QStringLiteral("47.0.3"))) {
                 // 官方更新日志与运行日志（OptiFine Config）都记载：Forge 高于 47.0.3 时
                 // 抗锯齿被禁用（与 ELS 冲突）。它同样适用于官方标注的配套组合，属于
                 // 功能限制而不是组合不可用，因此作为提示保留而不拦截。
-                result.reason += QStringLiteral(
-                    "官方更新日志与运行日志同时记载：Forge 高于 47.0.3 时抗锯齿被禁用"
-                    "（conflict with ELS）；当前 Forge %1 属于该范围，其余功能按官方兼容说明。")
+                result.reason += i18n::text("opti.compat.reason.forge_pair_exact_els_limit")
                                      .arg(selectedForge);
-                result.summary += QStringLiteral("；注意 Forge 高于 47.0.3 时抗锯齿被禁用（与 ELS 冲突）");
+                result.summary += i18n::text("opti.compat.summary.els_limit_suffix");
             }
             result.evidence << downloadsEvidence;
-            result.evidence << QStringLiteral("OptiFine 官方更新日志（%1）：compatible with Forge %2")
+            result.evidence << i18n::text("opti.compat.evidence.changelog_forge_compatible")
                                    .arg(changelogUrl(build.fileName), documented);
             return result;
         }
@@ -297,14 +292,12 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
             if (build.gameVersion == QLatin1String(entry.gameVersion)
                 && build.build == QLatin1String(entry.optiFineBuild)) {
                 result.status = OptiFineCompatibilityStatus::Conflict;
-                result.summary = QStringLiteral("已知冲突：OptiFine %1 的官方更新日志写明不兼容 Forge")
+                result.summary = i18n::text("opti.compat.summary.forge_conflict")
                                      .arg(display);
-                result.reason = QStringLiteral(
-                    "OptiFine 官方更新日志（%1）原文：“%2”。当前选择的 Forge %3 与 %4 属于"
-                    "发布方写明的冲突范围，已在写入任何文件前拦截。")
+                result.reason = i18n::text("opti.compat.reason.forge_conflict")
                     .arg(changelogUrl(entry.changelogFile), QString::fromLatin1(entry.quote),
                          selectedForge, display);
-                result.evidence << QStringLiteral("OptiFine 官方更新日志（%1）：%2")
+                result.evidence << i18n::text("opti.compat.evidence.changelog_quote")
                                        .arg(changelogUrl(entry.changelogFile),
                                             QString::fromLatin1(entry.quote));
                 result.evidence << downloadsEvidence;
@@ -318,32 +311,26 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
         }
         result.status = OptiFineCompatibilityStatus::Insufficient;
         if (documented.isEmpty()) {
-            result.summary = QStringLiteral("依据不足：OptiFine %1 没有文档记载的 Forge 配套")
+            result.summary = i18n::text("opti.compat.summary.forge_no_documented_pair")
                                  .arg(display);
-            result.reason = QStringLiteral(
-                "OptiFine 官方下载页没有为 OptiFine %1 标注 Forge 配套版本%2；当前选择 Forge %3，"
-                "没有发布方兼容依据，也没有可引用的已知冲突结论。")
+            result.reason = i18n::text("opti.compat.reason.forge_no_documented_pair")
                 .arg(display,
-                     build.preview ? QStringLiteral("（预览版，Forge N/A）") : QString(),
+                     build.preview ? i18n::text("opti.compat.forge_pair_preview_suffix") : QString(),
                      selectedForge);
         } else {
-            result.summary = QStringLiteral("依据不足：Forge %1 与 OptiFine %2 没有发布方兼容依据")
+            result.summary = i18n::text("opti.compat.summary.forge_pair_mismatch")
                                  .arg(selectedForge, display);
-            result.reason = QStringLiteral(
-                "OptiFine 官方下载页为 OptiFine %1 标注的 Forge 配套是 %2，不是当前选择的 Forge %3；"
-                "没有发布方兼容依据，也没有可引用的已知冲突结论，因此不把它当成可用组合。")
+            result.reason = i18n::text("opti.compat.reason.forge_pair_mismatch")
                 .arg(display, documented, selectedForge);
             if (forgeBuildAbove(build.gameVersion, selectedForge, QStringLiteral("47.0.3"))) {
-                result.reason += QStringLiteral(
-                    "另：官方更新日志与运行日志记载 Forge 高于 47.0.3 时抗锯齿被禁用"
-                    "（conflict with ELS），这是功能限制提示，不是放行依据。");
+                result.reason += i18n::text("opti.compat.reason.forge_pair_mismatch_els_note");
             }
         }
         result.evidence << downloadsEvidence;
         result.alternatives = forgeAlternatives(catalog, build.gameVersion, result.loaderKind,
                                                 result.loaderBuild, build);
         appendUnique(&result.alternatives,
-                     QStringLiteral("只安装 Forge %1（不选 OptiFine），或只安装独立 OptiFine %2")
+                     i18n::text("opti.compat.alternative.forge_or_standalone")
                          .arg(selectedForge, display));
         return result;
     }
@@ -358,8 +345,8 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
         const auto selectedNeoForge = normalizeForgeBuild(build.gameVersion, result.loaderBuild);
         if (selectedNeoForge.isEmpty()) {
             result.status = OptiFineCompatibilityStatus::Insufficient;
-            result.summary = QStringLiteral("尚未选择 NeoForge 构建");
-            result.reason = QStringLiteral("需要先选定具体 NeoForge 构建，才能与 OptiFine %1 核对")
+            result.summary = i18n::text("opti.compat.summary.no_neoforge_build");
+            result.reason = i18n::text("opti.compat.reason.no_neoforge_build")
                                 .arg(display);
             result.alternatives = standaloneAlternative(build);
             return result;
@@ -367,17 +354,11 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
         if (!documented.isEmpty()
             && forgeBuildEquals(build.gameVersion, documented, selectedNeoForge)) {
             result.status = OptiFineCompatibilityStatus::Compatible;
-            result.summary = QStringLiteral(
-                "NeoForge %1 + OptiFine %2：官方更新日志记载的兼容组合").arg(selectedNeoForge,
+            result.summary = i18n::text("opti.compat.summary.neoforge_pair_exact").arg(selectedNeoForge,
                                                                               display);
-            result.reason = QStringLiteral(
-                "OptiFine 官方更新日志（%1）写明“%2”；组合安装复用 Forge 兼容模组路径：官方 "
-                "OptiFine 安装器在隔离目录生成带 Forge 模组入口与已补丁类的库，放入实例 "
-                "mods/ 由 NeoForge 加载（NeoForge 1.20.1 使用 Forge 兼容的模组入口）。"
-                "该组合有发布方兼容记载，但本机尚未实机验证 NeoForge + OptiFine；安装器包"
-                "不会直接放进 mods/。")
+            result.reason = i18n::text("opti.compat.reason.neoforge_pair_exact")
                              .arg(changelogUrl(changelogFile), quote);
-            result.evidence << QStringLiteral("OptiFine 官方更新日志（%1）：%2")
+            result.evidence << i18n::text("opti.compat.evidence.changelog_quote")
                                    .arg(changelogUrl(changelogFile), quote);
             result.evidence << downloadsEvidence;
             result.alternatives = standaloneAlternative(build);
@@ -388,19 +369,15 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
         }
         if (!documented.isEmpty()) {
             result.status = OptiFineCompatibilityStatus::Insufficient;
-            result.summary = QStringLiteral(
-                "依据不足：NeoForge %1 与 OptiFine %2 不是更新日志记载的配套")
+            result.summary = i18n::text("opti.compat.summary.neoforge_pair_mismatch")
                                  .arg(selectedNeoForge, display);
-            result.reason = QStringLiteral(
-                "OptiFine 官方更新日志（%1）写明“%2”，记载的配套构建是 NeoForge %3，"
-                "不是当前选择的 NeoForge %4；没有发布方兼容依据，不把该组合当成可用。")
+            result.reason = i18n::text("opti.compat.reason.neoforge_pair_mismatch")
                                 .arg(changelogUrl(changelogFile), quote, documented,
                                      selectedNeoForge);
-            result.evidence << QStringLiteral("OptiFine 官方更新日志（%1）：%2")
+            result.evidence << i18n::text("opti.compat.evidence.changelog_quote")
                                    .arg(changelogUrl(changelogFile), quote);
             result.evidence << downloadsEvidence;
-            result.alternatives << QStringLiteral("NeoForge %1 + OptiFine %2（官方更新日志记载的"
-                                                  "配套组合）")
+            result.alternatives << i18n::text("opti.compat.alternative.neoforge_documented_pair")
                                        .arg(documented, display);
             result.alternatives << standaloneAlternative(build);
             for (const auto &alt : forgeAlternatives(catalog, build.gameVersion,
@@ -409,11 +386,9 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
             return result;
         }
         result.status = OptiFineCompatibilityStatus::Insufficient;
-        result.summary = QStringLiteral("依据不足：NeoForge %1 与 OptiFine %2 没有文档记载的配套")
+        result.summary = i18n::text("opti.compat.summary.neoforge_no_documented_pair")
                              .arg(selectedNeoForge, display);
-        result.reason = QStringLiteral(
-            "OptiFine 官方更新日志只为 OptiFine HD U I6 记载了 NeoForge 47.1.56；"
-            "没有 NeoForge %1 与 OptiFine %2 的兼容记录，不猜测可用性。")
+        result.reason = i18n::text("opti.compat.reason.neoforge_no_documented_pair")
             .arg(selectedNeoForge, display);
         result.evidence << downloadsEvidence;
         result.alternatives = standaloneAlternative(build);
@@ -424,12 +399,9 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
     }
 
     result.status = OptiFineCompatibilityStatus::Insufficient;
-    result.summary = QStringLiteral("依据不足：OptiFine %1 与 %2 没有发布方兼容依据")
+    result.summary = i18n::text("opti.compat.summary.other_loader_insufficient")
                          .arg(display, optiFineLoaderKindName(result.loaderKind));
-    result.reason = QStringLiteral(
-        "OptiFine 官方下载页只为每个发行版标注 Forge 配套版本（更新日志另有 I6 与 NeoForge "
-        "47.1.56 的记载，已按记载处理）；没有 %1 与 OptiFine %2 的兼容说明。第三方兼容模组"
-        "不在发布方支持范围内，因此不把该组合当成可用。")
+    result.reason = i18n::text("opti.compat.reason.other_loader_insufficient")
         .arg(optiFineLoaderKindName(result.loaderKind), display);
     result.evidence << downloadsEvidence;
     result.alternatives = standaloneAlternative(build);
@@ -437,7 +409,7 @@ OptiFineCompatibility evaluateOptiFineCombination(const QString &gameVersion,
                                              {}, build))
         appendUnique(&result.alternatives, alt);
     appendUnique(&result.alternatives,
-                 QStringLiteral("只安装 %1 %2（不选 OptiFine）")
+                 i18n::text("opti.compat.alternative.other_loader_or_standalone")
                      .arg(optiFineLoaderKindName(result.loaderKind), result.loaderBuild));
     return result;
 }

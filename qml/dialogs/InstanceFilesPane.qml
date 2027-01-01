@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 InstancePane {
     id: root
@@ -14,30 +15,50 @@ InstancePane {
     // mods / resourcepacks / shaderpacks；由 InstanceWindow 在加载分区时设置。
     property string folder: "mods"
     property var entries: []
-    property string notice: ""
-    property string errorText: ""
+    property var noticeSpec: null
+    property string noticeRaw: ""
+    // 局部提示/错误与文件服务错误快照都依赖 localeRevision 重算；语言热切换只重渲染文本，
+    // 不重跑操作、不触发文件 I/O，也不改列表/选中项/原始数据。
+    readonly property string notice: {
+        var lang = root.localeRevision
+        return root.noticeRaw.length > 0 ? root.noticeRaw : (root.noticeSpec ? root.noticeSpec() : "")
+    }
+    property var errorSpec: null
+    property string errorRaw: ""
+    readonly property string errorText: {
+        var lang = root.localeRevision
+        if (root.fileErrorSnapshot) return root.renderFileErrorSnapshot(root.fileErrorSnapshot)
+        return root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
+    }
+
+    function setNotice(spec, raw) { root.noticeSpec = spec || null; root.noticeRaw = raw || "" }
+    function setError(spec, raw, snapshot) {
+        root.errorSpec = spec || null
+        root.errorRaw = raw || ""
+        root.fileErrorSnapshot = snapshot || null
+    }
     property string pendingPath: ""
     property string pendingLabel: ""
 
     readonly property bool isMods: root.folder === "mods"
     readonly property bool isResource: root.folder === "resourcepacks"
     readonly property bool isShader: root.folder === "shaderpacks"
-    readonly property string sectionTitle: root.isMods ? "Mod" : (root.isResource ? "资源包" : "光影包")
+    readonly property string sectionTitle: root.isMods ? qsTrId("files.files.section.mod") : (root.isResource ? qsTrId("files.files.section.resource") : qsTrId("files.files.section.shader"))
     readonly property string folderLabel: root.isMods ? "mods" : (root.isResource ? "resourcepacks" : "shaderpacks")
-    readonly property string addTitle: root.isMods ? "添加 Mod 文件" : (root.isResource ? "添加资源包文件" : "添加光影包文件")
-    readonly property string importTitle: root.isMods ? "" : (root.isResource ? "导入资源包文件夹" : "导入光影包文件夹")
+    readonly property string addTitle: root.isMods ? qsTrId("files.files.addTitle.mod") : (root.isResource ? qsTrId("files.files.addTitle.resource") : qsTrId("files.files.addTitle.shader"))
+    readonly property string importTitle: root.isMods ? "" : (root.isResource ? qsTrId("files.files.importTitle.resource") : qsTrId("files.files.importTitle.shader"))
     readonly property var addFilters: root.isMods
-                                         ? ["Mod 文件 (*.jar *.zip)", "所有文件 (*)"]
-                                         : (root.isResource ? ["资源包 (*.zip)", "所有文件 (*)"] : ["光影包 (*.zip)", "所有文件 (*)"])
+                                         ? [qsTrId("files.files.filter.mod"), qsTrId("files.files.filter.all")]
+                                         : (root.isResource ? [qsTrId("files.files.filter.resource"), qsTrId("files.files.filter.all")] : [qsTrId("files.files.filter.shader"), qsTrId("files.files.filter.all")])
     readonly property string emptyHint: root.isMods
-                                        ? "还没有 Mod。点击「添加 Mod…」选择本地 .jar 文件；也可以打开 mods 目录直接放入文件。"
+                                        ? qsTrId("files.files.empty.mod")
                                         : (root.isResource
-                                           ? "还没有资源包。点击「添加资源包…」选择 .zip，或「导入文件夹…」选择解压好的资源包文件夹。"
-                                           : "还没有光影包。点击「添加光影包…」选择 .zip，或「导入文件夹…」选择解压好的光影包文件夹。")
+                                           ? qsTrId("files.files.empty.resource")
+                                           : qsTrId("files.files.empty.shader"))
 
     function refresh() {
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         if (!root.files || root.instanceId.length === 0) {
             root.entries = []
             return
@@ -45,7 +66,7 @@ InstancePane {
         var list = root.files.entries(root.instanceId, root.folder)
         if (root.files.lastError) {
             root.entries = []
-            root.errorText = String(root.files.lastError)
+            root.setFileError("")
             return
         }
         root.entries = list || []
@@ -53,36 +74,44 @@ InstancePane {
 
     function toggle(entry) {
         if (!root.files || root.gameRunning || !entry) return
+        var wasEnabled = entry.enabled === true
         if (root.files.setEnabled(root.instanceId, root.folder, entry.path, !entry.enabled)) {
             root.refresh()
-            root.notice = (entry.enabled ? "已禁用 " : "已启用 ") + entry.displayName
+            root.setNotice(function() {
+                return qsTrId(wasEnabled ? "files.files.notice.disabled" : "files.files.notice.enabled").arg(entry.displayName)
+            })
         } else {
-            root.errorText = root.fileError()
-            root.notice = ""
+            root.setFileError("")
+            root.setNotice(null)
         }
     }
 
     function addPaths(urls) {
         if (!root.files || root.gameRunning || !urls || urls.length === 0) return
         var ok = root.files.addFiles(root.instanceId, root.folder, urls)
-        var failure = ok ? "" : root.fileError()
+        var failure = ok ? "" : root.fileErrorRaw()
+        // refresh() 会清除 InstanceFiles.error：先捕获稳定快照，刷新后再展示所属操作的失败原因。
+        var snapshot = ok ? null : root.captureFileErrorSnapshot()
+        var addedCount = urls.length
         root.refresh()
         if (ok) {
-            root.notice = "已添加 " + urls.length + " 个文件"
+            root.setNotice(function() { return qsTrId("files.files.notice.added").arg(addedCount) })
         } else {
-            root.errorText = failure.length > 0 ? failure : "添加文件失败"
+            root.setFileError(failure, snapshot)
         }
     }
 
     function importFolderPath(path) {
         if (!root.files || root.gameRunning || !path || path.length === 0) return
         var ok = root.files.importFolder(root.instanceId, root.folder, path)
-        var failure = ok ? "" : root.fileError()
+        var failure = ok ? "" : root.fileErrorRaw()
+        // 先捕获快照再 refresh，失败原因在刷新清除 InstanceFiles.error 后仍可按新语言重渲染。
+        var snapshot = ok ? null : root.captureFileErrorSnapshot()
         root.refresh()
         if (ok) {
-            root.notice = "已导入文件夹 " + path
+            root.setNotice(function() { return qsTrId("files.files.notice.imported").arg(path) })
         } else {
-            root.errorText = failure.length > 0 ? failure : "导入文件夹失败"
+            root.setFileError(failure, snapshot)
         }
     }
 
@@ -90,7 +119,7 @@ InstancePane {
         if (!root.files) return
         var ok = path.length > 0 ? root.files.openFolder(root.instanceId, path)
                                  : root.files.openFolder(root.instanceId, root.folder)
-        if (!ok) root.errorText = root.fileError()
+        if (!ok) root.setFileError("")
     }
 
     function askRemove(entry) {
@@ -104,14 +133,16 @@ InstancePane {
         if (!root.files || root.pendingPath.length === 0) return
         var label = root.pendingLabel
         var ok = root.files.removeEntry(root.instanceId, root.pendingPath)
-        var failure = ok ? "" : root.fileError()
+        var failure = ok ? "" : root.fileErrorRaw()
+        // 先捕获快照再 refresh/清空待删除状态，失败原因在刷新清除错误后仍可重渲染。
+        var snapshot = ok ? null : root.captureFileErrorSnapshot()
         root.pendingPath = ""
         root.pendingLabel = ""
         root.refresh()
         if (ok) {
-            root.notice = "已删除 " + label
+            root.setNotice(function() { return qsTrId("files.files.notice.removed").arg(label) })
         } else {
-            root.errorText = failure.length > 0 ? failure : "删除失败"
+            root.setFileError(failure, snapshot)
         }
     }
 
@@ -131,12 +162,12 @@ InstancePane {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 2
-                text: root.sectionTitle + "（" + root.folderLabel + "/）"
+                text: Format.formatArgs(qsTrId("files.files.heading"), [root.sectionTitle, root.folderLabel])
                 elide: Text.ElideRight
             }
             QQC2.Button {
                 objectName: "fileAddButton"
-                text: root.isMods ? "添加 Mod…" : (root.isResource ? "添加资源包…" : "添加光影包…")
+                text: root.isMods ? qsTrId("files.files.add.mod") : (root.isResource ? qsTrId("files.files.add.resource") : qsTrId("files.files.add.shader"))
                 icon.name: "list-add"
                 enabled: !root.gameRunning
                 onClicked: addDialog.open()
@@ -144,20 +175,20 @@ InstancePane {
             QQC2.Button {
                 objectName: "fileFolderImportButton"
                 visible: !root.isMods
-                text: "导入文件夹…"
+                text: qsTrId("files.files.importFolder")
                 icon.name: "folder-new"
                 enabled: !root.gameRunning
                 onClicked: folderPickerLoader.active = true
             }
             QQC2.Button {
                 objectName: "fileOpenDirButton"
-                text: "打开目录"
+                text: qsTrId("files.files.openDir")
                 icon.name: "folder-open"
                 onClicked: root.openLocation("")
             }
             QQC2.Button {
                 objectName: "fileRefreshButton"
-                text: "刷新"
+                text: qsTrId("files.common.refresh")
                 icon.name: "view-refresh"
                 onClicked: root.refresh()
             }
@@ -169,10 +200,10 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.neutralTextColor
             text: root.isMods
-                  ? "文件位于实例自己的 mods/ 目录。禁用会把文件名改为 .disabled，启用时恢复原名；下次启动游戏生效。"
+                  ? qsTrId("files.files.intro.mod")
                   : (root.isResource
-                     ? "资源包位于实例自己的 resourcepacks/ 目录。禁用会把文件或文件夹改名为 .disabled，启用时恢复原名；下次启动游戏生效。"
-                     : "光影包位于实例自己的 shaderpacks/ 目录。禁用会把文件或文件夹改名为 .disabled，启用时恢复原名；下次启动游戏生效。")
+                     ? qsTrId("files.files.intro.resource")
+                     : qsTrId("files.files.intro.shader"))
         }
 
         QQC2.Label {
@@ -182,7 +213,7 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.neutralTextColor
             visible: root.gameRunning
-            text: "游戏运行中：结束进程后才能添加、启用/禁用或删除文件，避免与游戏读写冲突。"
+            text: qsTrId("files.files.runningHint")
         }
 
         QQC2.Label {
@@ -235,6 +266,7 @@ InstancePane {
                         spacing: 0
                         QQC2.Label {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: modelData.displayName
                             elide: Text.ElideMiddle
                             color: modelData.enabled ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
@@ -244,28 +276,29 @@ InstancePane {
                             font: Kirigami.Theme.smallFont
                             color: Kirigami.Theme.neutralTextColor
                             elide: Text.ElideRight
-                            text: modelData.displayName + " · " + (modelData.isDir ? "文件夹" : root.formatSize(modelData.size))
+                            textFormat: Text.PlainText
+                            text: Format.formatArgs(qsTrId("files.files.meta"), [modelData.displayName, modelData.isDir ? qsTrId("files.files.meta.folder") : root.formatSize(modelData.size)])
                         }
                     }
                     QQC2.Label {
-                        text: modelData.enabled ? "已启用" : "已禁用"
+                        text: modelData.enabled ? qsTrId("files.files.status.enabled") : qsTrId("files.files.status.disabled")
                         font: Kirigami.Theme.smallFont
                         color: modelData.enabled ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
                     }
                     QQC2.Button {
                         objectName: "fileToggle-" + index
-                        text: modelData.enabled ? "禁用" : "启用"
+                        text: modelData.enabled ? qsTrId("files.files.toggle.disable") : qsTrId("files.files.toggle.enable")
                         enabled: !root.gameRunning
                         onClicked: root.toggle(modelData)
                     }
                     QQC2.Button {
                         objectName: "fileOpen-" + index
-                        text: "打开位置"
+                        text: qsTrId("files.files.openLocation")
                         onClicked: root.openLocation(modelData.isDir ? modelData.path : root.folder)
                     }
                     QQC2.Button {
                         objectName: "fileDelete-" + index
-                        text: "删除"
+                        text: qsTrId("files.common.delete")
                         enabled: !root.gameRunning
                         onClicked: root.askRemove(modelData)
                     }
@@ -280,6 +313,7 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: root.errorText.length > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
             visible: root.errorText.length > 0 || root.notice.length > 0
+            textFormat: Text.PlainText
             text: root.errorText.length > 0 ? root.errorText : root.notice
         }
     }
@@ -288,6 +322,8 @@ InstancePane {
         id: addDialog
         title: root.addTitle
         fileMode: FileDialog.OpenFiles
+        acceptLabel: qsTrId("files.common.open")
+        rejectLabel: qsTrId("files.common.cancel")
         nameFilters: root.addFilters
         onAccepted: root.addPaths(selectedFiles)
     }
@@ -298,7 +334,7 @@ InstancePane {
         active: false
         source: "../FolderPicker.qml"
         onLoaded: {
-            item.title = root.importTitle
+            item.title = Qt.binding(function() { return root.importTitle })
             item.initialPath = ""
             item.directoryChosen.connect(function(path) { root.importFolderPath(path) })
             item.open()
@@ -313,7 +349,7 @@ InstancePane {
     QQC2.Dialog {
         id: removeDialog
         objectName: "fileRemoveDialog"
-        title: "删除" + root.sectionTitle
+        title: qsTrId("files.files.remove.title").arg(root.sectionTitle)
         modal: true
         anchors.centerIn: QQC2.Overlay.overlay
         closePolicy: QQC2.Popup.CloseOnEscape
@@ -324,7 +360,8 @@ InstancePane {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 3
-                text: "确定删除「" + root.pendingLabel + "」？"
+                textFormat: Text.PlainText
+                text: qsTrId("files.files.remove.confirmTitle").arg(root.pendingLabel)
                 wrapMode: Text.WrapAnywhere
             }
             QQC2.Label {
@@ -332,21 +369,21 @@ InstancePane {
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.neutralTextColor
                 text: root.isMods
-                      ? "文件会从实例的 mods/ 目录移除；共享的游戏版本和其他实例不受影响。"
-                      : (root.isResource ? "资源包会从实例的 resourcepacks/ 目录移除；共享的游戏版本和其他实例不受影响。"
-                                           : "光影包会从实例的 shaderpacks/ 目录移除；共享的游戏版本和其他实例不受影响。")
+                      ? qsTrId("files.files.remove.body.mod")
+                      : (root.isResource ? qsTrId("files.files.remove.body.resource")
+                                           : qsTrId("files.files.remove.body.shader"))
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     objectName: "fileRemoveCancelButton"
-                    text: "取消"
+                    text: qsTrId("files.common.cancel")
                     onClicked: removeDialog.close()
                 }
                 QQC2.Button {
                     objectName: "fileRemoveConfirmButton"
-                    text: "删除"
+                    text: qsTrId("files.common.delete")
                     highlighted: true
                     onClicked: {
                         removeDialog.close()

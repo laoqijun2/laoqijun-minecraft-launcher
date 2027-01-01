@@ -20,12 +20,14 @@
 #include <QScopedPointer>
 #include <QSet>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
 
 #include "catalog.h"
+#include "i18n.h"
 #include "versionlistmodel.h"
 
 namespace {
@@ -317,6 +319,9 @@ class FakeManager : public QObject {
     Q_PROPERTY(QString alternativesOwnerId READ alternativesOwnerId NOTIFY statusChanged)
     Q_PROPERTY(QString conflictOwnerId READ conflictOwnerId NOTIFY statusChanged)
     Q_PROPERTY(QString conflictReason READ conflictReason NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap errorMessage READ errorMessage NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap statusMessage READ statusMessage NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap conflictReasonMessage READ conflictReasonMessage NOTIFY statusChanged)
 
 public:
     struct Call { QString op; QString key; QString value; };
@@ -335,6 +340,18 @@ public:
     QString alternativesOwnerId() const { return m_alternativesOwner; }
     QString conflictOwnerId() const { return m_conflictOwner; }
     QString conflictReason() const { return m_conflictReason; }
+    QVariantMap errorMessage() const { return snapshotText(m_errorToken, m_error); }
+    QVariantMap statusMessage() const { return snapshotText(m_statusToken, m_status); }
+    QVariantMap conflictReasonMessage() const { return snapshotText(m_conflictToken, m_conflictReason); }
+    // 与 ComponentManager 一致：快照只保存稳定键与原始参数，messageText(token) 按当前语言渲染。
+    Q_INVOKABLE QString messageText(qint64 token) const
+    {
+        const auto it = m_retained.constFind(token);
+        if (it == m_retained.constEnd()) return QString();
+        return it->keyed ? i18n::message(it->key, it->args).render() : it->raw;
+    }
+    // 测试稳定消息模式：仅本用例打开，既有两个中文断言用例保持原样。
+    void setStableMessages(bool value) { m_stableMessages = value; }
 
     void setLoader(const QString &family, const QString &version)
     {
@@ -511,8 +528,10 @@ public:
             return done(QStringLiteral("已更新组件启用状态。"));
         }
         if (op == QStringLiteral("remove")) {
-            if (key == QStringLiteral("minecraft") || key == QStringLiteral("lwjgl"))
+            if (key == QStringLiteral("minecraft") || key == QStringLiteral("lwjgl")) {
+                if (m_stableMessages) return failKey(QStringLiteral("components.error.minecraft_required"));
                 return fail(QStringLiteral("基础组件（Minecraft 与必要 LWJGL）不可删除。"));
+            }
             const QString family = m_state.value(QStringLiteral("loaderFamily")).toString();
             if (key == QStringLiteral("loader") && family != QStringLiteral("none")) {
                 m_undo = snapshot(); m_hasUndo = true;
@@ -740,8 +759,8 @@ public:
         if (m_activeId.size() > 0 && m_activeId != id) return;
         ++m_endInstallCount;
         m_activeId.clear(); m_busy = false; m_asyncPending = false;
-        if (m_errorOwner.isEmpty() || m_errorOwner == id) { m_error.clear(); m_errorOwner.clear(); }
-        if (m_statusOwner.isEmpty() || m_statusOwner == id) { m_status.clear(); m_statusOwner.clear(); }
+        if (m_errorOwner.isEmpty() || m_errorOwner == id) { m_error.clear(); m_errorOwner.clear(); m_errorToken = 0; }
+        if (m_statusOwner.isEmpty() || m_statusOwner == id) { m_status.clear(); m_statusOwner.clear(); m_statusToken = 0; }
         if (m_alternativesOwner.isEmpty() || m_alternativesOwner == id) { m_alternatives.clear(); m_alternativesOwner.clear(); }
         if (m_conflictOwner.isEmpty() || m_conflictOwner == id) { m_conflict = false; m_conflictOwner.clear(); m_conflictReason.clear(); }
         m_actionConflict = false;
@@ -778,6 +797,7 @@ signals:
     void changed(const QString &id);
     void busyChanged();
     void statusChanged();
+    void retranslated();
     void cancelled();
 
 private:
@@ -811,6 +831,31 @@ private:
         m_errorOwner = m_actor;
         emit statusChanged();
         return false;
+    }
+    // 稳定键失败：快照保留 key+args，切语言后 messageText(token) 重渲染。
+    bool failKey(const QString &key, const QVariantList &args = {})
+    {
+        m_errorToken = retainKey(key, args);
+        m_error = i18n::message(key, args).render();
+        m_errorOwner = m_actor;
+        emit statusChanged();
+        return false;
+    }
+    QVariantMap snapshotText(qint64 token, const QString &text) const
+    {
+        if (token == 0 || text.isEmpty()) return {};
+        return {{QStringLiteral("token"), token}, {QStringLiteral("text"), text}};
+    }
+    qint64 retainKey(const QString &key, const QVariantList &args = {})
+    {
+        RetainedText record;
+        record.key = key;
+        record.args = args;
+        record.keyed = true;
+        const qint64 token = m_nextToken++;
+        m_retained.insert(token, record);
+        while (m_retained.size() > 128) m_retained.erase(m_retained.begin());
+        return token;
     }
     bool done(const QString &statusText)
     {
@@ -868,7 +913,14 @@ private:
         const bool of = m_installer->optiFineEnabled();
         const QString ofBuild = m_installer->optiFineBuild();
         if (family == QStringLiteral("forge") && of && ofBuild == QStringLiteral("HD_U_I6")) {
-            m_error = QStringLiteral("Forge 与 OptiFine HD U I6 不兼容（无法证明兼容）：请换成兼容版本或调整选择后再应用。");
+            if (m_stableMessages) {
+                m_errorToken = retainKey(QStringLiteral("components.error.optifine_loader_no_compat"),
+                                         QVariantList{QStringLiteral("HD_U_I6"), QStringLiteral("Forge")});
+                m_error = i18n::message(QStringLiteral("components.error.optifine_loader_no_compat"),
+                                        QVariantList{QStringLiteral("HD_U_I6"), QStringLiteral("Forge")}).render();
+            } else {
+                m_error = QStringLiteral("Forge 与 OptiFine HD U I6 不兼容（无法证明兼容）：请换成兼容版本或调整选择后再应用。");
+            }
             m_errorOwner = m_actor;
             m_conflict = true; m_alternatives.clear(); m_alternativesOwner.clear();
             emit statusChanged();
@@ -883,8 +935,15 @@ private:
         }
         m_undo = snapshot(); m_hasUndo = true;
         applySelections();
-        m_error.clear(); m_alternatives.clear(); m_conflict = false;
-        m_status = QStringLiteral("已应用更改。");
+        m_error.clear(); m_errorOwner.clear(); m_errorToken = 0; m_alternatives.clear(); m_conflict = false;
+        if (m_stableMessages) {
+            const QVariantList args{QStringLiteral("Minecraft ") + m_state.value(QStringLiteral("minecraft")).toString()};
+            m_statusToken = retainKey(QStringLiteral("components.status.components_applied"), args);
+            m_status = i18n::message(QStringLiteral("components.status.components_applied"), args).render();
+        } else {
+            m_status = QStringLiteral("已应用更改。");
+        }
+        m_statusOwner = m_actor;
         emit statusChanged();
         emit changed(QStringLiteral("inst-a"));
         return true;
@@ -905,6 +964,13 @@ private:
     QString m_conflictOwner;
     QString m_conflictReason;
     QString m_actor;
+    struct RetainedText { QString key; QVariantList args; QString raw; bool keyed = false; };
+    QMap<qint64, RetainedText> m_retained;
+    qint64 m_nextToken = 1;
+    qint64 m_errorToken = 0;
+    qint64 m_statusToken = 0;
+    qint64 m_conflictToken = 0;
+    bool m_stableMessages = false;
     bool m_conflict = false;
     bool m_noAlternatives = false;
     bool m_actionConflict = false;
@@ -1009,6 +1075,12 @@ public:
             engine.rootContext()->setContextProperty(QStringLiteral("versionManager"), &manager);
             engine.rootContext()->setContextProperty(QStringLiteral("versionInstaller"), &installer);
         }
+        // 与 main.cpp 一致：注入 i18n 上下文并把 languageChanged 转发给引擎重译 qsTrId。
+        I18n *i18nContext = I18n::instance();
+        engine.rootContext()->setContextProperty(QStringLiteral("i18n"), i18nContext);
+        languageConnection = QObject::connect(i18nContext, &I18n::languageChanged, &engine, [this] {
+            engine.retranslate();
+        });
         warningsConnection = QObject::connect(&engine, &QQmlEngine::warnings, [this](const QList<QQmlError> &list) {
             for (const QQmlError &e : list) warnings << e.toString();
         });
@@ -1024,6 +1096,7 @@ public:
             win->close();
             delete win.data();
         }
+        QObject::disconnect(languageConnection);
         QObject::disconnect(warningsConnection);
         component.reset();
     }
@@ -1070,6 +1143,7 @@ public:
     QPointer<QQuickWindow> win;
     QStringList warnings;
     QMetaObject::Connection warningsConnection;
+    QMetaObject::Connection languageConnection;
 };
 
 void clickItem(QQuickWindow *win, QQuickItem *item)
@@ -1145,6 +1219,7 @@ private slots:
     void closingInstanceWindowReleasesOwnSession();
     void destroyingPaneNeverReleasesForeignSession();
     void destroyedManagerIsNotTouchedOnDestruction();
+    void languageSwitchRetranslatesFailureMessagesPreservingState();
 
 private slots:
     void cleanup();
@@ -1416,8 +1491,23 @@ void VersionPaneTests::rowsSelectionAndActions()
     QCOMPARE(fx.manager.lastAction().value, QStringLiteral("file:///tmp/game/replacements/custom.jar"));
     QTRY_COMPARE(fx.itemText("versionRowVersion-replacement"), QStringLiteral("SHA256 custom.jar"));
     QVERIFY(fx.item("versionRowToggle-replacement")->isEnabled());
-    QVERIFY(fx.object("versionPatchFileDialog"));
-    QVERIFY(fx.object("versionReplaceFileDialog"));
+    // 本地补丁 / 替换 JAR 的 FileDialog：OpenFile 显式绑定 打开/取消，保留标题与过滤器语义。
+    QObject *patchDialog = fx.object("versionPatchFileDialog");
+    QObject *replaceDialog = fx.object("versionReplaceFileDialog");
+    QVERIFY(patchDialog);
+    QVERIFY(replaceDialog);
+    QCOMPARE(patchDialog->property("acceptLabel").toString(), QStringLiteral("打开"));
+    QCOMPARE(patchDialog->property("rejectLabel").toString(), QStringLiteral("取消"));
+    QCOMPARE(patchDialog->property("fileMode").toInt(), 0); // FileDialog.OpenFile
+    QCOMPARE(patchDialog->property("title").toString(), QStringLiteral("新增到 Minecraft.jar（选择本地补丁）"));
+    QCOMPARE(patchDialog->property("nameFilters").toStringList(),
+             (QStringList{QStringLiteral("JAR / ZIP 文件 (*.jar *.zip)"), QStringLiteral("所有文件 (*)")}));
+    QCOMPARE(replaceDialog->property("acceptLabel").toString(), QStringLiteral("打开"));
+    QCOMPARE(replaceDialog->property("rejectLabel").toString(), QStringLiteral("取消"));
+    QCOMPARE(replaceDialog->property("fileMode").toInt(), 0); // FileDialog.OpenFile
+    QCOMPARE(replaceDialog->property("title").toString(), QStringLiteral("替换 Minecraft.jar（选择本地 JAR）"));
+    QCOMPARE(replaceDialog->property("nameFilters").toStringList(),
+             (QStringList{QStringLiteral("JAR 文件 (*.jar)"), QStringLiteral("所有文件 (*)")}));
 
     // 目录与维护操作：只调用约定 action，不打开真实文件管理器。
     clickObject(fx, "versionOpenGameButton");
@@ -1531,6 +1621,12 @@ void VersionPaneTests::changeVersionInstallFlow()
     // 本地安装包经 FileDialog.onAccepted → selectOptiFinePackage(本地路径)。
     QObject *packageDialog = fx.object("versionInstallOptiFinePackageDialog");
     QVERIFY2(packageDialog, "OptiFine package FileDialog missing");
+    QCOMPARE(packageDialog->property("acceptLabel").toString(), QStringLiteral("打开"));
+    QCOMPARE(packageDialog->property("rejectLabel").toString(), QStringLiteral("取消"));
+    QCOMPARE(packageDialog->property("fileMode").toInt(), 0); // FileDialog.OpenFile
+    QCOMPARE(packageDialog->property("title").toString(), QStringLiteral("选择 OptiFine 本地安装包"));
+    QCOMPARE(packageDialog->property("nameFilters").toStringList(),
+             (QStringList{QStringLiteral("OptiFine 安装包 (*.jar)"), QStringLiteral("所有文件 (*)")}));
     QTemporaryDir packageDir;
     QVERIFY(packageDir.isValid());
     const QString packagePath = packageDir.path() + "/OptiFine_1.20.1_HD_U_I6.jar";
@@ -2437,7 +2533,172 @@ void VersionPaneTests::destroyedManagerIsNotTouchedOnDestruction()
     QVERIFY2(warnings.size() == 0, qPrintable(QStringLiteral("QML warnings:\n") + warnings.join(QStringLiteral("\n"))));
 }
 
-QTEST_MAIN(VersionPaneTests)
+// 语言热切换：主分区/安装面板失败时保存的是稳定消息快照，切语言后按当前语言重渲染；
+// 已忽略的冲突不因切语言重现，归属、选择与已应用状态不变，不重跑安装。
+void VersionPaneTests::languageSwitchRetranslatesFailureMessagesPreservingState()
+{
+    struct RestoreChinese {
+        ~RestoreChinese()
+        {
+            QString ignored;
+            i18n::selectLanguage(QStringLiteral("zh_CN"), &ignored);
+        }
+    } restore;
+    QString error;
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+
+    VersionPaneFixture fx(true);
+    fx.manager.setStableMessages(true);
+    QVERIFY2(fx.load(), "harness load failed");
+    QQuickItem *pane = fx.pane();
+    QVERIFY(pane);
+    QTRY_VERIFY_WITH_TIMEOUT(fx.item("versionRow-minecraft") != nullptr, 5000);
+
+    // 1) 行操作失败：主分区捕获稳定消息快照，不保存一次性译文。
+    const bool refused = call3(pane, "runAction", QStringLiteral("remove"), QStringLiteral("minecraft"), QString()).toBool();
+    QVERIFY2(!refused, "removing minecraft must be refused");
+    QVERIFY(fx.item("versionStatusLabel")->isVisible());
+    const QString minecraftErrorZh = i18n::message(QStringLiteral("components.error.minecraft_required")).render();
+    QCOMPARE(fx.itemText("versionStatusLabel"), minecraftErrorZh);
+    QCOMPARE(fx.manager.errorOwnerId(), QStringLiteral("inst-a"));
+    const int actionsAfterFailure = fx.manager.actions().size();
+    const QString loaderBefore = fx.manager.stateValue(QStringLiteral("loaderFamily"));
+
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+    const QString minecraftErrorEn = i18n::message(QStringLiteral("components.error.minecraft_required")).render();
+    QVERIFY2(minecraftErrorEn.contains(QStringLiteral("Base Minecraft")), qPrintable(minecraftErrorEn));
+    QTRY_COMPARE(fx.itemText("versionStatusLabel"), minecraftErrorEn);
+    QCOMPARE(fx.manager.errorOwnerId(), QStringLiteral("inst-a"));
+    QCOMPARE(fx.manager.actions().size(), actionsAfterFailure);
+    QCOMPARE(fx.manager.stateValue(QStringLiteral("loaderFamily")), loaderBefore);
+
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+    QTRY_COMPARE(fx.itemText("versionStatusLabel"), minecraftErrorZh);
+
+    // 2) 安装面板应用失败：面板捕获稳定消息快照。
+    clickObject(fx, "versionChangeButton");
+    QTRY_VERIFY_WITH_TIMEOUT(fx.item("versionInstallPanel") != nullptr, 5000);
+    QQuickItem *panel = fx.item("versionInstallPanel");
+    QVERIFY(panel && panel->isVisible());
+    const int beginBeforeSwitch = fx.manager.beginCount();
+    call1(panel, "chooseFamily", 2);
+    QTRY_COMPARE(fx.installer.loaderFamily(), QStringLiteral("forge"));
+    call1(panel, "chooseOptiFine", 1);
+    QTRY_COMPARE(fx.installer.optiFineBuild(), QStringLiteral("HD_U_I6"));
+    clickObject(fx, "versionInstallApplyButton");
+    QTRY_VERIFY_WITH_TIMEOUT(fx.item("versionInstallErrorBox")->isVisible(), 3000);
+    const QVariantList applyArgs{QStringLiteral("HD_U_I6"), QStringLiteral("Forge")};
+    const QString applyErrorZh = i18n::message(QStringLiteral("components.error.optifine_loader_no_compat"), applyArgs).render();
+    QCOMPARE(fx.itemText("versionInstallErrorLabel"), applyErrorZh);
+    const int applyCountBeforeSwitch = fx.manager.applyCount();
+    const QString familyBeforeSwitch = fx.manager.stateValue(QStringLiteral("loaderFamily"));
+    const QString optiFineBeforeSwitch = fx.manager.stateValue(QStringLiteral("optiFine"));
+    QCOMPARE(fx.manager.applyCount(), 1);
+
+    // 3) 切到英文：面板错误按当前语言重渲染；不重跑安装/应用、不改选择、归属不变。
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+    const QString applyErrorEn = i18n::message(QStringLiteral("components.error.optifine_loader_no_compat"), applyArgs).render();
+    QVERIFY2(applyErrorEn.contains(QStringLiteral("no publisher compatibility basis")), qPrintable(applyErrorEn));
+    QTRY_COMPARE(fx.itemText("versionInstallErrorLabel"), applyErrorEn);
+    QCOMPARE(fx.manager.beginCount(), beginBeforeSwitch);
+    QCOMPARE(fx.manager.applyCount(), applyCountBeforeSwitch);
+    QCOMPARE(fx.manager.stateValue(QStringLiteral("loaderFamily")), familyBeforeSwitch);
+    QCOMPARE(fx.manager.stateValue(QStringLiteral("optiFine")), optiFineBeforeSwitch);
+
+    // 三个 FileDialog 的操作标签随热切换变为 Open/Cancel；标题仍按稳定键重译。
+    QObject *patchDialogEn = fx.object("versionPatchFileDialog");
+    QObject *replaceDialogEn = fx.object("versionReplaceFileDialog");
+    QObject *packageDialogEn = fx.object("versionInstallOptiFinePackageDialog");
+    QVERIFY(patchDialogEn && replaceDialogEn && packageDialogEn);
+    QTRY_COMPARE(patchDialogEn->property("acceptLabel").toString(), QStringLiteral("Open"));
+    QTRY_COMPARE(patchDialogEn->property("rejectLabel").toString(), QStringLiteral("Cancel"));
+    QTRY_COMPARE(replaceDialogEn->property("acceptLabel").toString(), QStringLiteral("Open"));
+    QTRY_COMPARE(replaceDialogEn->property("rejectLabel").toString(), QStringLiteral("Cancel"));
+    QTRY_COMPARE(packageDialogEn->property("acceptLabel").toString(), QStringLiteral("Open"));
+    QTRY_COMPARE(packageDialogEn->property("rejectLabel").toString(), QStringLiteral("Cancel"));
+    QTRY_COMPARE(patchDialogEn->property("title").toString(),
+                 QStringLiteral("Add to Minecraft.jar (select local patch)"));
+    QTRY_COMPARE(packageDialogEn->property("title").toString(),
+                 QStringLiteral("Select the OptiFine local installation package"));
+
+    // 4) 调整选择后旧的冲突原因隐藏；再切语言只重译文本，不得让已隐藏的错误重新出现。
+    call1(panel, "chooseFamily", 1);
+    QTRY_COMPARE(fx.installer.loaderFamily(), QStringLiteral("fabric"));
+    call1(panel, "chooseOptiFine", 0);
+    QTRY_VERIFY(!fx.installer.optiFineEnabled());
+    QTRY_VERIFY(!fx.item("versionInstallErrorBox")->isVisible());
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+    QTRY_VERIFY2(!fx.item("versionInstallErrorBox")->isVisible(),
+                 qPrintable(fx.itemText("versionInstallErrorLabel")));
+    // 切回简中后三个 FileDialog 的操作标签恢复 打开/取消。
+    QObject *patchDialogZh = fx.object("versionPatchFileDialog");
+    QObject *replaceDialogZh = fx.object("versionReplaceFileDialog");
+    QObject *packageDialogZh = fx.object("versionInstallOptiFinePackageDialog");
+    QVERIFY(patchDialogZh && replaceDialogZh && packageDialogZh);
+    QTRY_COMPARE(patchDialogZh->property("acceptLabel").toString(), QStringLiteral("打开"));
+    QTRY_COMPARE(patchDialogZh->property("rejectLabel").toString(), QStringLiteral("取消"));
+    QTRY_COMPARE(replaceDialogZh->property("acceptLabel").toString(), QStringLiteral("打开"));
+    QTRY_COMPARE(replaceDialogZh->property("rejectLabel").toString(), QStringLiteral("取消"));
+    QTRY_COMPARE(packageDialogZh->property("acceptLabel").toString(), QStringLiteral("打开"));
+    QTRY_COMPARE(packageDialogZh->property("rejectLabel").toString(), QStringLiteral("取消"));
+
+    // 5) 成功应用后返回：终态提示保存为快照，退出会话释放当前状态后切语言仍可重译。
+    clickObject(fx, "versionInstallApplyButton");
+    QTRY_COMPARE(fx.manager.applyCount(), applyCountBeforeSwitch + 1);
+    QTRY_COMPARE(fx.manager.stateValue(QStringLiteral("loaderFamily")), QStringLiteral("fabric"));
+    QVERIFY(fx.item("versionInstallErrorBox") == nullptr || !fx.item("versionInstallErrorBox")->isVisible());
+    clickObject(fx, "versionInstallBackButton");
+    QTRY_VERIFY_WITH_TIMEOUT(fx.item("versionInstallPanel") == nullptr, 3000);
+    QCOMPARE(fx.manager.endInstallCount(), 1);
+    const QVariantList appliedArgs{QStringLiteral("Minecraft 1.20.1")};
+    const QString appliedZh = i18n::message(QStringLiteral("components.status.components_applied"), appliedArgs).render();
+    QTRY_COMPARE(fx.itemText("versionStatusLabel"), appliedZh);
+    const int endAttemptsBeforeSwitch = fx.manager.endInstallAttempts();
+    QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+    const QString appliedEn = i18n::message(QStringLiteral("components.status.components_applied"), appliedArgs).render();
+    QVERIFY2(appliedEn.contains(QStringLiteral("Component applied")), qPrintable(appliedEn));
+    QTRY_COMPARE(fx.itemText("versionStatusLabel"), appliedEn);
+    QCOMPARE(fx.manager.endInstallAttempts(), endAttemptsBeforeSwitch);
+    QCOMPARE(fx.manager.endInstallCount(), 1);
+    fx.assertNoWarnings();
+}
+
+int main(int argc, char **argv)
+{
+    // 隔离：临时 HOME/XDG 与固定语言；语言切换测试不读写真实用户目录。
+    qputenv("LC_ALL", "zh_CN.UTF-8");
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir home;
+    if (!home.isValid()) {
+        fprintf(stderr, "tst_versionpane: 无法创建临时 HOME\n");
+        return 2;
+    }
+    const QString homePath = home.path();
+    if (!QDir().mkpath(homePath + QStringLiteral("/share"))
+        || !QDir().mkpath(homePath + QStringLiteral("/config"))
+        || !QDir().mkpath(homePath + QStringLiteral("/cache"))
+        || !QDir().mkpath(homePath + QStringLiteral("/state"))) {
+        fprintf(stderr, "tst_versionpane: 无法初始化临时 XDG 目录\n");
+        return 2;
+    }
+    qputenv("HOME", homePath.toUtf8());
+    qputenv("XDG_DATA_HOME", (homePath + QStringLiteral("/share")).toUtf8());
+    qputenv("XDG_CONFIG_HOME", (homePath + QStringLiteral("/config")).toUtf8());
+    qputenv("XDG_CACHE_HOME", (homePath + QStringLiteral("/cache")).toUtf8());
+    qputenv("XDG_STATE_HOME", (homePath + QStringLiteral("/state")).toUtf8());
+
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setApplicationName(
+        QStringLiteral("tst_versionpane_%1").arg(QCoreApplication::applicationPid()));
+
+    VersionPaneTests tests;
+    const int rc = QTest::qExec(&tests, argc, argv);
+
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (!appData.isEmpty()) QDir(appData).removeRecursively();
+    return rc;
+}
+
 #include "tst_versionpane.moc"
 
 

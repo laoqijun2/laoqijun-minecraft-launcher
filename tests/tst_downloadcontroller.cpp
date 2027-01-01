@@ -1,4 +1,5 @@
 #include "downloadcontroller.h"
+#include "i18n.h"
 #include "installgroups.h"
 #include "versionlistmodel.h"
 #include "versiontypes.h"
@@ -6,6 +7,7 @@
 #include "versionmeta.h"
 
 #include <QCryptographicHash>
+#include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -16,11 +18,13 @@
 #include <QMutex>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 #include <QUrl>
 
+#include <cstdio>
 #include <functional>
 
 namespace {
@@ -45,6 +49,14 @@ QByteArray readFile(const QString &path)
     if (!file.open(QIODevice::ReadOnly)) return {};
     return file.readAll();
 }
+
+struct RestoreChineseLanguage {
+    ~RestoreChineseLanguage()
+    {
+        QString ignored;
+        i18n::selectLanguage(QStringLiteral("zh_CN"), &ignored);
+    }
+};
 
 bool waitFor(const std::function<bool()> &condition, int timeoutMs = 10000)
 {
@@ -1572,8 +1584,316 @@ private slots:
         QCOMPARE(c.installResult().value(QString("sourceModeKey")).toString(), QString("official-only"));
     }
 
+    // ---------------------------------------------------------------- 语言热切换
+    void categoryDisplayNameMapsStaticAndDynamicValues()
+    {
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(installCategoryDisplayName(i18n::source("install.category.client")),
+                 QString(QStringLiteral("客户端")));
+        const auto forgeInstaller = i18n::source("forge.category.installer").arg(QStringLiteral("Forge"));
+        QCOMPARE(installCategoryDisplayName(forgeInstaller), forgeInstaller);
+        const auto optiFineMod =
+            i18n::source("install.category.optifinePackageMod").arg(QStringLiteral("NeoForge"));
+        QCOMPARE(installCategoryDisplayName(optiFineMod), optiFineMod);
+        QCOMPARE(installCategoryDisplayName(QStringLiteral("外部自定义类别")),
+                 QString(QStringLiteral("外部自定义类别")));
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QCOMPARE(installCategoryDisplayName(i18n::source("install.category.client")),
+                 QStringLiteral("Client"));
+        QCOMPARE(installCategoryDisplayName(forgeInstaller), QStringLiteral("Forge installer"));
+        QCOMPARE(installCategoryDisplayName(optiFineMod),
+                 QStringLiteral("OptiFine installation package (NeoForge mod)"));
+    }
+
+    void languageSwitchRetranslatesControllerStateWithoutRefetch()
+    {
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        DownloadController c(sample.catalogSetup(), sample.installSetup());
+        c.loadCatalog();
+        QVERIFY(waitFor([&] { return c.previewReady() && !c.loadersLoading() && !c.optiFineLoading(); }));
+        // 已加载模型上的搜索词与折叠只作为状态保留，不重新取数。
+        c.versionModel()->setSearch(QStringLiteral("1.20"));
+        c.versionModel()->toggleSection(QStringLiteral("snapshot"));  // 搜索期间临时展开
+        const QString selectedBefore = c.selectedVersionId();
+        const int jsonCallsBefore = sample.network.jsonUrls.size();
+        QCOMPARE(c.selectedVersion().value(QStringLiteral("tag")).toString(),
+                 QString(QStringLiteral("正式版")));
+        QCOMPARE(c.preview().value(QStringLiteral("categories")).toList().first().toMap()
+                     .value(QStringLiteral("name")).toString(),
+                 QString(QStringLiteral("客户端")));
+        QCOMPARE(c.confirmation().value(QStringLiteral("versionTag")).toString(),
+                 QString(QStringLiteral("正式版")));
+        QVERIFY(c.confirmationText().contains(QStringLiteral("版本：1.20.1（正式版）")));
+        QCOMPARE(c.installGroups().first().toMap().value(QStringLiteral("title")).toString(),
+                 QString(QStringLiteral("必需项·游戏本体")));
+        QVERIFY(c.installBlockedReason().isEmpty());
+
+        QSignalSpy catalogSpy(&c, &DownloadController::catalogChanged);
+        QSignalSpy selectionSpy(&c, &DownloadController::selectionChanged);
+        QSignalSpy previewSpy(&c, &DownloadController::previewChanged);
+        QSignalSpy loadersSpy(&c, &DownloadController::loadersChanged);
+        QSignalSpy optiFineSpy(&c, &DownloadController::optiFineChanged);
+        QSignalSpy groupsSpy(&c, &DownloadController::installGroupsChanged);
+        QSignalSpy confirmationSpy(&c, &DownloadController::confirmationChanged);
+        QSignalSpy stateSpy(&c, &DownloadController::installStateChanged);
+        QSignalSpy progressSpy(&c, &DownloadController::progressChanged);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        QVERIFY(catalogSpy.count() >= 1);
+        QVERIFY(selectionSpy.count() >= 1);
+        QVERIFY(previewSpy.count() >= 1);
+        QVERIFY(loadersSpy.count() >= 1);
+        QVERIFY(optiFineSpy.count() >= 1);
+        QVERIFY(groupsSpy.count() >= 1);
+        QVERIFY(confirmationSpy.count() >= 1);
+        QVERIFY(stateSpy.count() >= 1);
+        QVERIFY(progressSpy.count() >= 1);
+        // 选择与过滤/折叠/搜索保持；只读重译不重新取数。
+        QCOMPARE(c.selectedVersionId(), selectedBefore);
+        QCOMPARE(c.versionModel()->search(), QStringLiteral("1.20"));
+        QCOMPARE(c.selectedVersion().value(QStringLiteral("tag")).toString(),
+                 QStringLiteral("Release"));
+        QCOMPARE(c.preview().value(QStringLiteral("categories")).toList().first().toMap()
+                     .value(QStringLiteral("name")).toString(),
+                 QStringLiteral("Client"));
+        QCOMPARE(c.confirmation().value(QStringLiteral("versionTag")).toString(),
+                 QStringLiteral("Release"));
+        QVERIFY(c.confirmationText().contains(QStringLiteral("Version: 1.20.1 (Release)")));
+        QCOMPARE(c.installGroups().first().toMap().value(QStringLiteral("title")).toString(),
+                 QStringLiteral("Required items·Game body"));
+        QCOMPARE(sample.network.jsonUrls.size(), jsonCallsBefore);
+        QVERIFY(c.installReady());
+        QVERIFY(c.installBlockedReason().isEmpty());
+
+        // 外置语言：稳定键映射为外置译文，原始版本号/路径不变；仍不重新取数。
+        const QString langDir = i18n::languageDirectory();
+        QVERIFY(QDir().mkpath(langDir));
+        QFile langFile(langDir + QStringLiteral("/ja_JP.lang"));
+        QVERIFY(langFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        langFile.write("install.category.client=クライアント\n"
+                       "fetch.confirm.version=版 %1（%2）\n"
+                       "install.group.title.game=必須·本体\n");
+        langFile.close();
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("ja_JP"), &error), qPrintable(error));
+        QCOMPARE(c.selectedVersionId(), selectedBefore);
+        QCOMPARE(c.preview().value(QStringLiteral("categories")).toList().first().toMap()
+                     .value(QStringLiteral("name")).toString(),
+                 QStringLiteral("クライアント"));
+        QCOMPARE(c.installGroups().first().toMap().value(QStringLiteral("title")).toString(),
+                 QStringLiteral("必須·本体"));
+        QVERIFY(c.confirmationText().contains(QStringLiteral("版 1.20.1")));
+        QCOMPARE(c.versionModel()->search(), QStringLiteral("1.20"));
+        QCOMPARE(sample.network.jsonUrls.size(), jsonCallsBefore);
+        QFile::remove(langDir + QStringLiteral("/ja_JP.lang"));
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QCOMPARE(c.selectedVersion().value(QStringLiteral("tag")).toString(),
+                 QString(QStringLiteral("正式版")));
+        QCOMPARE(c.versionModel()->search(), QStringLiteral("1.20"));
+    }
+
+    void externalTranslationDoesNotAffectClassificationOrCancelFlow()
+    {
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        const QString langDir = i18n::languageDirectory();
+        QVERIFY(QDir().mkpath(langDir));
+        const QString langPath = langDir + QStringLiteral("/ja_JP.lang");
+        QFile langFile(langPath);
+        QVERIFY(langFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        langFile.write("fetch.cancelled=停止\n"
+                       "install.error.cancelled=停止\n"
+                       "fetch.match.timeout=故障\n"
+                       "fetch.match.network=故障\n"
+                       "fetch.match.connection=故障\n");
+        langFile.close();
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("ja_JP"), &error), qPrintable(error));
+
+        // 取消是机器状态：即使外置语言改写「已取消」文案，仍按令牌/结构化标志判定。
+        DownloadCancelPtr token = std::make_shared<DownloadCancel>();
+        token->cancel();
+        int calls = 0;
+        const DownloadJsonFetch fetch = [&](const QUrl &, QByteArray *, QString *) {
+            ++calls;
+            return true;
+        };
+        const auto cancelledMeta = downloadMetadata(
+            QUrl(QStringLiteral("https://example.invalid/cancel.json")),
+            i18n::source("install.category.versionBody"),
+            DownloadSourcePolicy::locked(DownloadSource::Official), fetch, 1024, false, token);
+        QVERIFY(!cancelledMeta.ok);
+        QVERIFY(cancelledMeta.cancelled);
+        QVERIFY(!cancelledMeta.gated);
+        QVERIFY(cancelledMeta.recovery.isEmpty());
+        QCOMPARE(calls, 0);
+
+        // 错误分类只看稳定原值/技术词，不匹配外置译文：改写匹配词不会让同一错误被重试。
+        int classifyCalls = 0;
+        const DownloadJsonFetch failing = [&](const QUrl &, QByteArray *, QString *failure) {
+            ++classifyCalls;
+            *failure = QStringLiteral("故障发生");
+            return false;
+        };
+        MetadataPrefetchItem item;
+        item.official = QUrl(QStringLiteral("https://example.invalid/classify.json"));
+        item.category = i18n::source("install.category.versionBody");
+        MetadataPrefetchOptions options;
+        options.concurrency = 1;
+        options.retries = 1;
+        options.retryDelayMs = 0;
+        options.rateLimitDelayMs = 0;
+        const auto batch = downloadMetadataBatch({item},
+                                                 DownloadSourcePolicy::automatic(), failing,
+                                                 options);
+        QCOMPARE(classifyCalls, 1);
+        QVERIFY(batch.items.first().error.contains(QStringLiteral("故障发生")));
+        QFile::remove(langPath);
+    }
+
+    void loaderStatusAndFamilyListRetranslateOnLanguageChange()
+    {
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        sample.addLoaderFixtures();
+        DownloadController c(sample.catalogSetup(), sample.installSetup());
+        c.loadCatalog();
+        QVERIFY(waitFor([&] { return c.previewReady() && !c.loadersLoading(); }));
+        QVERIFY(c.selectLoaderFamily(QStringLiteral("fabric")));
+        QVERIFY(waitFor([&] { return c.previewReady() && !c.loadersLoading()
+                                      && c.currentPreview().loaderFamily == QStringLiteral("Fabric Loader"); }));
+        const auto zhStatus = c.loaderStatus();
+        QVERIFY2(zhStatus.contains(QStringLiteral("Fabric Loader")), qPrintable(zhStatus));
+        QVERIFY2(zhStatus.contains(QString::fromUtf8("个可用构建")), qPrintable(zhStatus));
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        // 已选加载器与预览保持不变；状态与族列表按稳定目录数据重译。
+        QCOMPARE(c.loaderFamily(), QStringLiteral("fabric"));
+        QCOMPARE(c.loaderBuild(), QStringLiteral("0.20.1"));
+        QVERIFY2(c.loaderStatus().contains(QStringLiteral("available builds")),
+                 qPrintable(c.loaderStatus()));
+        QVERIFY(c.loaderStatus() != zhStatus);
+        bool sawFabric = false;
+        for (const auto &entry : c.loaderFamilies()) {
+            const auto map = entry.toMap();
+            if (map.value(QStringLiteral("key")).toString() != QStringLiteral("fabric")) continue;
+            sawFabric = true;
+            QVERIFY(map.value(QStringLiteral("status")).toString().contains(
+                QStringLiteral("available builds")));
+        }
+        QVERIFY(sawFabric);
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QVERIFY(c.loaderStatus().contains(QString::fromUtf8("个可用构建")));
+    }
+
+    void failedInstallStatusRetranslatesOnLanguageChange()
+    {
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        sample.mirrorAllBodies();
+        sample.network.bodies.remove(sample.libraryUrl);
+        const auto policy = DownloadSourcePolicy::locked(DownloadSource::Official);
+        DownloadController c(sample.catalogSetup(policy), sample.installSetup(policy));
+        c.setDownloadOptions(quickOptions(0));
+        c.loadCatalog();
+        QVERIFY(waitFor([&] { return c.previewReady(); }));
+        QVERIFY(c.install());
+        QVERIFY(waitFor([&] { return c.installState() == QStringLiteral("failed") && !c.installing(); },
+                        15000));
+        QVERIFY(c.installError().contains(QString(QStringLiteral("暂停的文件"))));
+        QVERIFY(c.installRecoveryActions().join(QStringLiteral(" ")).contains(QStringLiteral("重试")));
+        QCOMPARE(c.pausedFiles().size(), 1);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        // 暂停原因、恢复动作与暂停文件说明都由稳定结果/消息重译。
+        QVERIFY(c.installError().contains(QStringLiteral("files are paused")));
+        QVERIFY(c.installStatusText().contains(QStringLiteral("Suspended file")));
+        QVERIFY(c.installRecoveryActions().join(QStringLiteral(" ")).contains(QStringLiteral("retry")));
+        QVERIFY(c.installResult().isEmpty() == false);
+        QCOMPARE(c.installResult().value(QStringLiteral("paused")).toInt(), 1);
+
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QVERIFY(c.installError().contains(QStringLiteral("暂停的文件")));
+        QVERIFY(c.installStatusText().contains(QStringLiteral("暂停的文件")));
+    }
+
+    void progressAndInstallSummaryRetranslateOnLanguageChange()
+    {
+        RestoreChineseLanguage restore;
+        QString error;
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        Sample sample;
+        // 让客户端下载足够慢，能在安装进行中切换语言并观察进度阶段。
+        sample.network.slowTimes.insert(sample.clientUrl, 1);
+        sample.network.slowTotalMs.insert(sample.clientUrl, 2400);
+        DownloadController c(sample.catalogSetup(), sample.installSetup());
+        c.setDownloadOptions(quickOptions(0));
+        c.loadCatalog();
+        QVERIFY(waitFor([&] { return c.previewReady() && c.installReady(); }));
+        QVERIFY(c.install());
+        QVERIFY(waitFor([&] { return c.installing(); }));
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("en_US"), &error), qPrintable(error));
+        const auto phase = c.progressPhase();
+        QVERIFY2(phase.contains(QStringLiteral("Preparing"))
+                     || phase.contains(QStringLiteral("Downloading"))
+                     || phase.contains(QStringLiteral("Reading"))
+                     || phase.contains(QStringLiteral("Writing"))
+                     || phase.contains(QStringLiteral("Installing")),
+                 qPrintable(phase));
+        QVERIFY(waitFor([&] { return c.installState() == QStringLiteral("succeeded") && !c.installing(); },
+                        20000));
+        QVERIFY(c.installSummaryText().contains(QStringLiteral("Installed 1.20.1")));
+        QCOMPARE(c.installError(), QString());
+        QVERIFY2(i18n::selectLanguage(QStringLiteral("zh_CN"), &error), qPrintable(error));
+        QVERIFY(c.installSummaryText().contains(QStringLiteral("已安装 1.20.1")));
+    }
+
 };
 
-QTEST_GUILESS_MAIN(TestDownloadController)
+int main(int argc, char **argv)
+{
+    // 隔离：临时 HOME/XDG 与固定语言；不读写真实用户目录，也不启动真实账号。
+    qputenv("LC_ALL", "zh_CN.UTF-8");
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir home;
+    if (!home.isValid()) {
+        fprintf(stderr, "tst_downloadcontroller: 无法创建临时 HOME\n");
+        return 2;
+    }
+    const QString homePath = home.path();
+    if (!QDir().mkpath(homePath + QStringLiteral("/share"))
+        || !QDir().mkpath(homePath + QStringLiteral("/config"))
+        || !QDir().mkpath(homePath + QStringLiteral("/cache"))
+        || !QDir().mkpath(homePath + QStringLiteral("/state"))) {
+        fprintf(stderr, "tst_downloadcontroller: 无法初始化临时 XDG 目录\n");
+        return 2;
+    }
+    qputenv("HOME", homePath.toUtf8());
+    qputenv("XDG_DATA_HOME", (homePath + QStringLiteral("/share")).toUtf8());
+    qputenv("XDG_CONFIG_HOME", (homePath + QStringLiteral("/config")).toUtf8());
+    qputenv("XDG_CACHE_HOME", (homePath + QStringLiteral("/cache")).toUtf8());
+    qputenv("XDG_STATE_HOME", (homePath + QStringLiteral("/state")).toUtf8());
+
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(
+        QStringLiteral("tst_downloadcontroller_%1").arg(QCoreApplication::applicationPid()));
+
+    TestDownloadController tests;
+    const int rc = QTest::qExec(&tests, argc, argv);
+
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (!appData.isEmpty()) QDir(appData).removeRecursively();
+    return rc;
+}
 
 #include "tst_downloadcontroller.moc"

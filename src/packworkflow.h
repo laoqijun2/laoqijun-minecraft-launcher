@@ -26,6 +26,10 @@ struct Selection {
     // 目录直接含符号链接或特殊文件：不能作为「空目录」传给 writeLqj（会被拒绝）。
     bool hasUnsupported = false;
     int patchIndex = -1;
+    // 可重译的条目错误/标题（稳定键+原始参数，或外部错误原文）；error/title 保留为当前语言
+    // 渲染结果以兼容旧接口与既有断言，界面优先读取 errorText/titleText 并在语言切换后重算。
+    LocalizedText errorText;
+    LocalizedText titleText;
 };
 
 // The extracted source lives until the preview is discarded, including after a failed import.
@@ -57,5 +61,14 @@ GameInstance commit(InstanceStore &store, const InstanceRequest &request,
                     const Prepared &prepared, QString *error);
 Preview forExport(const GameInstance &instance, QString *error);
 bool exportSelected(const Preview &preview, const QString &output, const Context &ctx, QString *error);
+
+// 可重译版本：错误以 LocalizedText 输出（稳定键+参数或外部原文），界面据此在语言切换后重算。
+// QString 版本保留为兼容入口，返回同一条文案的当前语言渲染结果。
+Preview inspectSource(const QString &source, const Context &ctx, LocalizedText *error);
+Prepared prepare(Preview *preview, const Setup &setup, const Context &ctx, LocalizedText *error);
+GameInstance commit(InstanceStore &store, const InstanceRequest &request,
+                    const Prepared &prepared, LocalizedText *error);
+Preview forExport(const GameInstance &instance, LocalizedText *error);
+bool exportSelected(const Preview &preview, const QString &output, const Context &ctx, LocalizedText *error);
 
 } // namespace packs

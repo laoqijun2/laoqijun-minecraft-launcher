@@ -61,5 +61,9 @@ public:
 QString versionPartitionKey(VersionPartition partition);
 QString versionPartitionLabel(VersionPartition partition);
 
+// 行内类型标签（稳定 tagKey -> 当前界面语言文案）；Alpha/Beta 为固定名称，不翻译。
+// 读取时按当前语言求值，供已加载的版本列表在语言热切换后重新渲染。
+QString versionTagLabel(const QString &tagKey);
+
 // 清单 releaseTime（ISO 8601，带时区）转本地日期 yyyy-MM-dd；无法解析时回落到日期前缀或空字符串。
 QString versionReleaseDate(const QString &releaseTime);

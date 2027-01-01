@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 InstancePane {
     id: root
@@ -12,14 +13,34 @@ InstancePane {
 
     property var shots: []
     property var previewShot: null
-    property string notice: ""
-    property string errorText: ""
+    property var noticeSpec: null
+    property string noticeRaw: ""
+    // 局部提示/错误与文件服务错误快照都依赖 localeRevision 重算；语言热切换只重渲染文本，
+    // 不重读截图/不改缩略图列表/预览或选中项。
+    readonly property string notice: {
+        var lang = root.localeRevision
+        return root.noticeRaw.length > 0 ? root.noticeRaw : (root.noticeSpec ? root.noticeSpec() : "")
+    }
+    property var errorSpec: null
+    property string errorRaw: ""
+    readonly property string errorText: {
+        var lang = root.localeRevision
+        if (root.fileErrorSnapshot) return root.renderFileErrorSnapshot(root.fileErrorSnapshot)
+        return root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
+    }
+
+    function setNotice(spec, raw) { root.noticeSpec = spec || null; root.noticeRaw = raw || "" }
+    function setError(spec, raw, snapshot) {
+        root.errorSpec = spec || null
+        root.errorRaw = raw || ""
+        root.fileErrorSnapshot = snapshot || null
+    }
     property string pendingPath: ""
     property string pendingName: ""
 
     function refresh() {
-        root.errorText = ""
-        root.notice = ""
+        root.setError(null)
+        root.setNotice(null)
         if (!root.files || root.instanceId.length === 0) {
             root.shots = []
             return
@@ -27,7 +48,7 @@ InstancePane {
         var list = root.files.screenshots(root.instanceId)
         if (root.files.lastError) {
             root.shots = []
-            root.errorText = String(root.files.lastError)
+            root.setFileError("")
             return
         }
         root.shots = list || []
@@ -36,13 +57,13 @@ InstancePane {
     function openDirectory() {
         if (!root.files) return
         if (!root.files.openFolder(root.instanceId, "screenshots"))
-            root.errorText = root.fileError()
+            root.setFileError("")
     }
 
     function openShot(entry) {
         if (!root.files || !entry) return
         if (!root.files.openPath(root.instanceId, entry.path))
-            root.errorText = root.fileError()
+            root.setFileError("")
     }
 
     function showPreview(entry) {
@@ -62,7 +83,9 @@ InstancePane {
         if (!root.files || root.pendingPath.length === 0) return
         var name = root.pendingName
         var ok = root.files.removeEntry(root.instanceId, root.pendingPath)
-        var failure = ok ? "" : root.fileError()
+        var failure = ok ? "" : root.fileErrorRaw()
+        // 先捕获快照再 refresh，失败原因在刷新清除 InstanceFiles.error 后仍可按新语言重渲染。
+        var snapshot = ok ? null : root.captureFileErrorSnapshot()
         root.pendingPath = ""
         root.pendingName = ""
         if (root.previewShot && root.previewShot.name === name) {
@@ -71,9 +94,9 @@ InstancePane {
         }
         root.refresh()
         if (ok)
-            root.notice = "已删除截图 " + name
+            root.setNotice(function() { return qsTrId("files.shots.notice.removed").arg(name) })
         else
-            root.errorText = failure.length > 0 ? failure : "删除截图失败"
+            root.setFileError(failure, snapshot)
     }
 
     onInstanceIdChanged: root.refresh()
@@ -91,17 +114,17 @@ InstancePane {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 2
-                text: "截图（screenshots/）"
+                text: qsTrId("files.shots.heading")
             }
             QQC2.Button {
                 objectName: "screenshotOpenDirButton"
-                text: "打开截图目录"
+                text: qsTrId("files.shots.openDir")
                 icon.name: "folder-open"
                 onClicked: root.openDirectory()
             }
             QQC2.Button {
                 objectName: "screenshotRefreshButton"
-                text: "刷新"
+                text: qsTrId("files.common.refresh")
                 icon.name: "view-refresh"
                 onClicked: root.refresh()
             }
@@ -112,7 +135,7 @@ InstancePane {
             wrapMode: Text.WordWrap
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.neutralTextColor
-            text: "这里直接读取本实例 screenshots/ 里的图片做预览（仅在本地显示，不上传）。点击图片放大查看；「打开」会用系统默认图片查看器打开文件。"
+            text: qsTrId("files.shots.intro")
         }
 
         QQC2.Label {
@@ -122,7 +145,7 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: Kirigami.Theme.neutralTextColor
             visible: root.gameRunning
-            text: "游戏运行中：结束进程后才能删除截图，避免与游戏写入截图目录冲突。"
+            text: qsTrId("files.shots.runningHint")
         }
 
         QQC2.Label {
@@ -134,7 +157,7 @@ InstancePane {
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.neutralTextColor
             visible: root.shots.length === 0
-            text: "还没有截图。游戏里按 F2 截图后，图片会出现在本实例的 screenshots/ 目录，这里会自动列出预览。"
+            text: qsTrId("files.shots.empty")
         }
 
         GridView {
@@ -179,7 +202,7 @@ InstancePane {
                         QQC2.Label {
                             anchors.centerIn: parent
                             visible: thumb.status === Image.Error
-                            text: "无法预览"
+                            text: qsTrId("files.shots.preview.error")
                             font: Kirigami.Theme.smallFont
                             color: Kirigami.Theme.neutralTextColor
                         }
@@ -193,6 +216,7 @@ InstancePane {
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: modelData.name ? String(modelData.name) : ""
                         elide: Text.ElideMiddle
                         color: Kirigami.Theme.textColor
@@ -203,8 +227,9 @@ InstancePane {
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.neutralTextColor
                         elide: Text.ElideRight
-                        text: (modelData.width > 0 ? modelData.width + "×" + modelData.height + " · " : "")
-                              + root.formatSize(modelData.size) + " · " + root.formatTime(modelData.modifiedMs)
+                        text: modelData.width > 0
+                              ? Format.formatArgs(qsTrId("files.shots.meta.withSize"), [modelData.width, modelData.height, root.formatSize(modelData.size), root.formatTime(modelData.modifiedMs)])
+                              : Format.formatArgs(qsTrId("files.shots.meta"), [root.formatSize(modelData.size), root.formatTime(modelData.modifiedMs)])
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -212,17 +237,17 @@ InstancePane {
                         QQC2.Button {
                             objectName: "screenshotPreview-" + index
                             Layout.fillWidth: true
-                            text: "放大"
+                            text: qsTrId("files.shots.preview.zoom")
                             onClicked: root.showPreview(modelData)
                         }
                         QQC2.Button {
                             objectName: "screenshotOpen-" + index
-                            text: "打开"
+                            text: qsTrId("files.common.open")
                             onClicked: root.openShot(modelData)
                         }
                         QQC2.Button {
                             objectName: "screenshotDelete-" + index
-                            text: "删除"
+                            text: qsTrId("files.common.delete")
                             enabled: !root.gameRunning
                             onClicked: root.askRemove(modelData)
                         }
@@ -238,6 +263,7 @@ InstancePane {
             font: Kirigami.Theme.smallFont
             color: root.errorText.length > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
             visible: root.errorText.length > 0 || root.notice.length > 0
+            textFormat: Text.PlainText
             text: root.errorText.length > 0 ? root.errorText : root.notice
         }
     }
@@ -246,7 +272,7 @@ InstancePane {
     QQC2.Dialog {
         id: previewDialog
         objectName: "screenshotPreviewDialog"
-        title: root.previewShot ? String(root.previewShot.name || "截图预览") : "截图预览"
+        title: root.previewShot ? String(root.previewShot.name || qsTrId("files.shots.preview.title")) : qsTrId("files.shots.preview.title")
         modal: true
         anchors.centerIn: QQC2.Overlay.overlay
         closePolicy: QQC2.Popup.CloseOnEscape
@@ -276,10 +302,11 @@ InstancePane {
                 elide: Text.ElideMiddle
                 font: Kirigami.Theme.smallFont
                 color: Kirigami.Theme.neutralTextColor
+                textFormat: Text.PlainText
                 text: root.previewShot
-                      ? (String(root.previewShot.name || "") + " · "
-                         + (root.previewShot.width > 0 ? root.previewShot.width + "×" + root.previewShot.height + " · " : "")
-                         + root.formatSize(root.previewShot.size) + " · " + root.formatTime(root.previewShot.modifiedMs))
+                      ? (root.previewShot.width > 0
+                         ? Format.formatArgs(qsTrId("files.shots.caption.withSize"), [String(root.previewShot.name || ""), root.previewShot.width, root.previewShot.height, root.formatSize(root.previewShot.size), root.formatTime(root.previewShot.modifiedMs)])
+                         : Format.formatArgs(qsTrId("files.shots.caption"), [String(root.previewShot.name || ""), root.formatSize(root.previewShot.size), root.formatTime(root.previewShot.modifiedMs)]))
                       : ""
             }
             RowLayout {
@@ -287,7 +314,7 @@ InstancePane {
                 spacing: Kirigami.Units.smallSpacing
                 QQC2.Button {
                     objectName: "screenshotPreviewOpenButton"
-                    text: "用默认程序打开"
+                    text: qsTrId("files.shots.preview.openWithDefault")
                     icon.name: "document-open"
                     enabled: root.previewShot !== null
                     onClicked: if (root.previewShot) root.openShot(root.previewShot)
@@ -295,7 +322,7 @@ InstancePane {
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     objectName: "screenshotPreviewCloseButton"
-                    text: "关闭"
+                    text: qsTrId("files.common.close")
                     onClicked: previewDialog.close()
                 }
             }
@@ -305,7 +332,7 @@ InstancePane {
     QQC2.Dialog {
         id: removeDialog
         objectName: "screenshotRemoveDialog"
-        title: "删除截图"
+        title: qsTrId("files.shots.remove.title")
         modal: true
         anchors.centerIn: QQC2.Overlay.overlay
         closePolicy: QQC2.Popup.CloseOnEscape
@@ -316,26 +343,27 @@ InstancePane {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 3
-                text: "确定删除截图「" + root.pendingName + "」？"
+                textFormat: Text.PlainText
+                text: qsTrId("files.shots.remove.confirmTitle").arg(root.pendingName)
                 wrapMode: Text.WrapAnywhere
             }
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.neutralTextColor
-                text: "图片会从本实例的 screenshots/ 目录永久删除，无法恢复。"
+                text: qsTrId("files.shots.remove.body")
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     objectName: "screenshotRemoveCancelButton"
-                    text: "取消"
+                    text: qsTrId("files.common.cancel")
                     onClicked: removeDialog.close()
                 }
                 QQC2.Button {
                     objectName: "screenshotRemoveConfirmButton"
-                    text: "删除截图"
+                    text: qsTrId("files.shots.remove.confirm")
                     highlighted: true
                     onClicked: {
                         removeDialog.close()

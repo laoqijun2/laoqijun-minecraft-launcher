@@ -53,12 +53,71 @@ HEADERS += src/accounts.h src/readiness.h src/launch.h \
            src/accountscontroller.h src/settingscontroller.h src/modscontroller.h \
            src/downloadcontroller.h src/versiontypes.h src/versionlistmodel.h src/installgroups.h
 RESOURCES += assets/art.qrc qml/qml.qrc
+# 语言资源与翻译注册由 src/i18n.pri 统一提供（应用、CLI 与独立 QtTest 共用）。
+include(src/i18n.pri)
 
 # 安装前缀（打包时可传 PREFIX=/usr；默认使用标准 XDG 路径而非 Qt 的 /usr/share/qt6）
 isEmpty(PREFIX): PREFIX = /usr
 target.path = $$PREFIX/bin
 # KDE 桌面入口（XDG 应用 ID：org.laoqijun2.local-launcher）
-desktop.files = org.laoqijun2.local-launcher.desktop
+# 源码 .desktop 只保留英文通用描述；.in 是本地化行模板（@desktop.comment.zh_CN@ 与
+# @desktop.comment.en_US@ 分别从内置简中底包 assets/zh_CN.lang 与内置英文底包
+# assets/en_US.lang 取值）。构建时由 qmake 读取两份语言包、替换模板行，与英文
+# 源合并后在构建目录生成副本并安装（源码文件永不被覆盖）。in-source 构建输出到
+# 被 .gitignore 忽略的 build/desktop，不在源码根直接生成副本。
+# 注意：QMAKE_SUBSTITUTES 展开变量时会把非 ASCII 字符写成 ?（中文会丢失），所以这里
+# 用 qmake 内置 write_file() 直接写 UTF-8 文件。
+DESKTOP_SOURCE = $$PWD/org.laoqijun2.local-launcher.desktop
+DESKTOP_TEMPLATE = $$PWD/org.laoqijun2.local-launcher.desktop.in
+DESKTOP_LANG_FILE = $$PWD/assets/zh_CN.lang
+DESKTOP_LANG_FILE_EN = $$PWD/assets/en_US.lang
+DESKTOP_LINES = $$cat($$DESKTOP_SOURCE, lines)
+isEmpty(DESKTOP_LINES): error("无法读取桌面入口源文件：$$DESKTOP_SOURCE")
+DESKTOP_TEMPLATE_LINES = $$cat($$DESKTOP_TEMPLATE, lines)
+isEmpty(DESKTOP_TEMPLATE_LINES): error("无法读取桌面入口本地化模板：$$DESKTOP_TEMPLATE")
+# 从内置底包提取 desktop.comment（首个 = 后的值原样保留）。zh_CN 底包缺少该键时
+# warning 并跳过该本地化行；en_US 底包允许暂缺（英文通用描述仍由源码 Comment= 提供）。
+DESKTOP_LANG_LINES = $$cat($$DESKTOP_LANG_FILE, lines)
+DESKTOP_COMMENT_ZH =
+for(desktop_lang_line, DESKTOP_LANG_LINES) {
+    contains(desktop_lang_line, "desktop.comment=.*") {
+        DESKTOP_COMMENT_ZH = $$replace(desktop_lang_line, "^desktop.comment=", "")
+    }
+}
+isEmpty(DESKTOP_COMMENT_ZH): warning("内置简中底包缺少 desktop.comment，桌面入口不追加中文描述：$$DESKTOP_LANG_FILE")
+DESKTOP_COMMENT_EN =
+exists($$DESKTOP_LANG_FILE_EN) {
+    DESKTOP_LANG_LINES_EN = $$cat($$DESKTOP_LANG_FILE_EN, lines)
+    for(desktop_lang_line, DESKTOP_LANG_LINES_EN) {
+        contains(desktop_lang_line, "desktop.comment=.*") {
+            DESKTOP_COMMENT_EN = $$replace(desktop_lang_line, "^desktop.comment=", "")
+        }
+    }
+}
+equals(PWD, $$OUT_PWD): DESKTOP_OUT_DIR = $$OUT_PWD/build/desktop
+else: DESKTOP_OUT_DIR = $$OUT_PWD/desktop
+DESKTOP_GENERATED = $$DESKTOP_OUT_DIR/org.laoqijun2.local-launcher.desktop
+# 本地化模板行按语言取值后追加到英文源；缺键时只跳过该行，保持英文兜底与已有 zh_CN 行为。
+for(desktop_tpl_line, DESKTOP_TEMPLATE_LINES) {
+    contains(desktop_tpl_line, ".*@desktop[.]comment[.]zh_CN@.*") {
+        !isEmpty(DESKTOP_COMMENT_ZH) {
+            desktop_resolved = $$replace(desktop_tpl_line, "@desktop[.]comment[.]zh_CN@", $$DESKTOP_COMMENT_ZH)
+            DESKTOP_LINES += $$desktop_resolved
+        }
+    } else:contains(desktop_tpl_line, ".*@desktop[.]comment[.]en_US@.*") {
+        !isEmpty(DESKTOP_COMMENT_EN) {
+            desktop_resolved = $$replace(desktop_tpl_line, "@desktop[.]comment[.]en_US@", $$DESKTOP_COMMENT_EN)
+            DESKTOP_LINES += $$desktop_resolved
+        }
+    } else {
+        DESKTOP_LINES += $$desktop_tpl_line
+    }
+}
+mkpath($$DESKTOP_OUT_DIR)
+write_file($$DESKTOP_GENERATED, DESKTOP_LINES) | error("无法生成桌面入口：$$DESKTOP_GENERATED")
+# 源码 .desktop、本地化模板与内置底包变化时让 make 重新运行 qmake，刷新生成副本。
+QMAKE_INTERNAL_INCLUDED_FILES += $$DESKTOP_SOURCE $$DESKTOP_TEMPLATE $$DESKTOP_LANG_FILE $$DESKTOP_LANG_FILE_EN
+desktop.files = $$DESKTOP_GENERATED
 desktop.path = $$PREFIX/share/applications
 # XDG 应用图标（与 .desktop 的 Icon=org.laoqijun2.local-launcher 一致）
 icon.files = assets/org.laoqijun2.local-launcher.svg

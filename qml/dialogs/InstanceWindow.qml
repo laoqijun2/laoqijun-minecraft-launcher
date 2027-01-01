@@ -7,12 +7,13 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import "../Format.js" as Format
 
 QQC2.ApplicationWindow {
     id: root
     objectName: "instanceWindow"
     required property string instanceId
-    title: (root.detailName.length > 0 ? root.detailName : "游戏实例") + " - 实例管理"
+    title: qsTrId("files.window.title").arg(root.detailName.length > 0 ? root.detailName : qsTrId("files.window.defaultName"))
     width: 1060
     height: 740
     minimumWidth: 740
@@ -34,6 +35,10 @@ QQC2.ApplicationWindow {
     readonly property bool iconIsImage: root.iconName.indexOf("/") === 0 || root.iconName.indexOf("file:") === 0
     readonly property string gameVersion: root.instanceExists && root.details && root.details.gameVersion ? String(root.details.gameVersion) : ""
     readonly property string loaderText: root.instanceExists && root.details && root.details.loaderText ? String(root.details.loaderText) : ""
+    // 当前界面语言：语言热切换后重读详情快照里按语言生成的只读文本（如加载器说明）；
+    // 只刷新详情，不清窗口状态（分区、失败提示、导出窗口）或备注草稿。
+    readonly property string i18nLanguage: (typeof i18n !== "undefined" && i18n !== null) ? String(i18n.language || "") : ""
+    onI18nLanguageChanged: root.refreshDetails()
 
     // ---- 运行状态（以 runningInstanceId 判断是否本实例在运行，不把别的实例当成自己） ----
     readonly property bool running: {
@@ -58,47 +63,61 @@ QQC2.ApplicationWindow {
         return ""
     }
     readonly property bool preparing: root.controller ? String(root.controller.launchState || "") === "preparing" : false
-    readonly property string runningBadgeText: root.running ? "运行中" : (root.preparing ? "正在启动" : "未运行")
+    readonly property string runningBadgeText: root.running ? qsTrId("files.window.badge.running") : (root.preparing ? qsTrId("files.window.badge.starting") : qsTrId("files.window.badge.stopped"))
 
     // ---- 分区与窗口状态 ----
     property string currentSection: "logs"
     property bool launchedHere: false
     property bool showFailure: false
-    property string failureText: ""
+    // 失败原因与错误提示保存“文案工厂 + 原始动态文本”，展示为只读绑定；切换界面语言后随重译自动刷新。
+    property var failureSpec: null
+    property string failureRaw: ""
+    readonly property string failureText: root.failureRaw.length > 0 ? root.failureRaw : (root.failureSpec ? root.failureSpec() : "")
     property string suggestionText: ""
     property string logExcerpt: ""
-    property string errorMessage: ""
+    property var errorSpec: null
+    property string errorRaw: ""
+    readonly property string errorMessage: root.errorRaw.length > 0 ? root.errorRaw : (root.errorSpec ? root.errorSpec() : "")
+
+    function setFailureText(spec, raw) {
+        root.failureSpec = spec || null
+        root.failureRaw = raw || ""
+    }
+    function setErrorMessage(spec, raw) {
+        root.errorSpec = spec || null
+        root.errorRaw = raw || ""
+    }
     property var exportWindow: null
     property var exportComponent: null
 
     readonly property var sections: [
-        { key: "logs", label: "Minecraft 日志", icon: "text-x-generic" },
-        { key: "version", label: "版本", icon: "package-x-generic" },
-        { key: "mods", label: "Mod", icon: "application-x-addon" },
-        { key: "resourcepacks", label: "资源包", icon: "folder-pictures" },
-        { key: "shaderpacks", label: "光影包", icon: "video-display" },
-        { key: "notes", label: "备注", icon: "accessories-text-editor" },
-        { key: "worlds", label: "世界", icon: "folder" },
-        { key: "servers", label: "服务器", icon: "network-server" },
-        { key: "screenshots", label: "截图", icon: "camera-photo" },
-        { key: "settings", label: "设置", icon: "preferences-system" },
-        { key: "otherLogs", label: "其他日志", icon: "text-x-generic" }
+        { key: "logs", label: qsTrId("files.window.section.logs"), icon: "text-x-generic" },
+        { key: "version", label: qsTrId("files.window.section.version"), icon: "package-x-generic" },
+        { key: "mods", label: qsTrId("files.window.section.mods"), icon: "application-x-addon" },
+        { key: "resourcepacks", label: qsTrId("files.window.section.resourcepacks"), icon: "folder-pictures" },
+        { key: "shaderpacks", label: qsTrId("files.window.section.shaderpacks"), icon: "video-display" },
+        { key: "notes", label: qsTrId("files.window.section.notes"), icon: "accessories-text-editor" },
+        { key: "worlds", label: qsTrId("files.window.section.worlds"), icon: "folder" },
+        { key: "servers", label: qsTrId("files.window.section.servers"), icon: "network-server" },
+        { key: "screenshots", label: qsTrId("files.window.section.screenshots"), icon: "camera-photo" },
+        { key: "settings", label: qsTrId("files.window.section.settings"), icon: "preferences-system" },
+        { key: "otherLogs", label: qsTrId("files.window.section.otherLogs"), icon: "text-x-generic" }
     ]
 
     readonly property string statusText: {
         if (root.errorMessage.length > 0)
             return root.errorMessage
         if (root.running)
-            return "游戏运行中：结束进程会立即终止游戏，未保存的世界进度可能丢失。"
+            return qsTrId("files.window.status.running")
         if (root.preparing) {
             var phase = root.controller && root.controller.launchPhaseText ? String(root.controller.launchPhaseText) : ""
-            return phase.length > 0 ? ("正在启动：" + phase) : "正在启动…"
+            return phase.length > 0 ? qsTrId("files.window.status.startingWithPhase").arg(phase) : qsTrId("files.window.starting")
         }
         if (root.otherRunningId.length > 0)
-            return "另一个实例正在运行；请先结束它，再启动本实例。"
+            return qsTrId("files.window.status.otherRunning")
         if (!root.instanceExists)
-            return "实例已不存在或已被删除。"
-        return "就绪：可以启动游戏。"
+            return qsTrId("files.window.status.missing")
+        return qsTrId("files.window.status.ready")
     }
 
     function refreshDetails() {
@@ -162,22 +181,23 @@ QQC2.ApplicationWindow {
     }
 
     function launchGame() {
-        root.errorMessage = ""
-        root.failureText = ""
+        root.setErrorMessage(null)
+        root.setFailureText(null)
         root.suggestionText = ""
         root.logExcerpt = ""
         root.showFailure = false
         if (!root.instanceExists) {
-            root.errorMessage = "实例已不存在或已被删除，无法启动。"
+            root.setErrorMessage(function() { return qsTrId("files.window.error.missingLaunch") })
             return
         }
         if (!root.controller || typeof root.controller.launchInstance !== "function") {
-            root.errorMessage = "当前版本不支持按实例启动。"
+            root.setErrorMessage(function() { return qsTrId("files.window.error.launchUnsupported") })
             return
         }
         root.launchedHere = true
         if (!root.controller.launchInstance(root.instanceId)) {
-            root.failureText = String(root.controller.launchFailureReason || root.controller.actionError || "启动失败，请查看日志。")
+            var launchReason = String(root.controller.launchFailureReason || root.controller.actionError || "")
+            root.setFailureText(launchReason.length > 0 ? null : function() { return qsTrId("files.window.error.launchFailed") }, launchReason)
             root.suggestionText = String(root.controller.launchSuggestion || "")
             root.logExcerpt = String(root.controller.launchLogExcerpt || "")
             root.showFailure = true
@@ -191,18 +211,20 @@ QQC2.ApplicationWindow {
     }
 
     function confirmStop() {
-        root.errorMessage = ""
+        root.setErrorMessage(null)
         if (!root.controller || typeof root.controller.stopInstance !== "function") {
-            root.errorMessage = "当前版本不支持按实例结束进程。"
+            root.setErrorMessage(function() { return qsTrId("files.window.error.stopUnsupported") })
             return
         }
-        if (!root.controller.stopInstance(root.instanceId))
-            root.errorMessage = String(root.controller.actionError || "无法结束游戏进程。")
+        if (!root.controller.stopInstance(root.instanceId)) {
+            var stopReason = String(root.controller.actionError || "")
+            root.setErrorMessage(stopReason.length > 0 ? null : function() { return qsTrId("files.window.error.stopFailed") }, stopReason)
+        }
     }
 
     // 导出 LQJ：按需创建 PackExportWindow（required instanceId），传入后 show()；关闭/销毁由本窗口清理。
     function openExportWindow() {
-        root.errorMessage = ""
+        root.setErrorMessage(null)
         if (root.exportWindow) {
             if (!root.exportWindow.visible)
                 root.exportWindow.show()
@@ -212,12 +234,12 @@ QQC2.ApplicationWindow {
         if (!root.exportComponent)
             root.exportComponent = Qt.createComponent(Qt.resolvedUrl("PackExportWindow.qml"))
         if (!root.exportComponent || root.exportComponent.status !== Component.Ready) {
-            root.errorMessage = "无法打开导出 LQJ 窗口：导出组件不可用。"
+            root.setErrorMessage(function() { return qsTrId("files.window.error.exportUnavailable") })
             return
         }
         var win = root.exportComponent.createObject(null, { "instanceId": root.instanceId })
         if (!win) {
-            root.errorMessage = "无法打开导出 LQJ 窗口。"
+            root.setErrorMessage(function() { return qsTrId("files.window.error.exportOpen") })
             return
         }
         root.exportWindow = win
@@ -262,15 +284,16 @@ QQC2.ApplicationWindow {
             if (state === "running") {
                 root.launchedHere = false
                 root.showFailure = false
-                root.failureText = ""
+                root.setFailureText(null)
                 root.suggestionText = ""
                 root.logExcerpt = ""
-                root.errorMessage = ""
+                root.setErrorMessage(null)
             } else if (state === "preparing") {
                 root.showFailure = false
-                root.errorMessage = ""
+                root.setErrorMessage(null)
             } else if (state === "failed" && root.launchedHere) {
-                root.failureText = String(root.controller.launchFailureReason || root.controller.actionError || "启动失败，请查看日志。")
+                var failedReason = String(root.controller.launchFailureReason || root.controller.actionError || "")
+                root.setFailureText(failedReason.length > 0 ? null : function() { return qsTrId("files.window.error.launchFailed") }, failedReason)
                 root.suggestionText = String(root.controller.launchSuggestion || "")
                 root.logExcerpt = String(root.controller.launchLogExcerpt || "")
                 root.showFailure = true
@@ -312,7 +335,7 @@ QQC2.ApplicationWindow {
                     Kirigami.Heading {
                         objectName: "instanceTitle"
                         level: 1
-                        text: root.detailName.length > 0 ? root.detailName : (root.instanceExists ? "游戏实例" : "实例不存在")
+                        text: root.detailName.length > 0 ? root.detailName : (root.instanceExists ? qsTrId("files.window.defaultName") : qsTrId("files.window.missingTitle"))
                         elide: Text.ElideRight
                         Layout.maximumWidth: Kirigami.Units.gridUnit * 26
                     }
@@ -347,18 +370,17 @@ QQC2.ApplicationWindow {
                     font: Kirigami.Theme.smallFont
                     text: {
                         if (!root.instanceExists)
-                            return "实例已不存在或已被删除；窗口仍固定于实例 ID：" + root.instanceId
-                        var parts = []
-                        parts.push("Minecraft " + (root.gameVersion.length > 0 ? root.gameVersion : "未知版本"))
-                        if (root.loaderText.length > 0) parts.push(root.loaderText)
-                        parts.push("实例 ID：" + root.instanceId)
-                        return parts.join(" · ")
+                            return qsTrId("files.window.versionLine.missing").arg(root.instanceId)
+                        var versionLabel = root.gameVersion.length > 0 ? root.gameVersion : qsTrId("files.window.version.unknown")
+                        if (root.loaderText.length > 0)
+                            return Format.formatArgs(qsTrId("files.window.versionLine.withLoader"), [versionLabel, root.loaderText, root.instanceId])
+                        return Format.formatArgs(qsTrId("files.window.versionLine.base"), [versionLabel, root.instanceId])
                     }
                 }
             }
             QQC2.Button {
                 objectName: "instanceHeaderCloseButton"
-                text: "关闭"
+                text: qsTrId("files.common.close")
                 icon.name: "window-close"
                 onClicked: root.close()
             }
@@ -470,7 +492,7 @@ QQC2.ApplicationWindow {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
                             color: Kirigami.Theme.neutralTextColor
-                            text: "实例「" + root.instanceId + "」已不存在或已被删除。\n本窗口不会切换到其他实例；请关闭窗口。"
+                            text: qsTrId("files.window.missing.body").arg(root.instanceId)
                         }
                     }
                 }
@@ -498,7 +520,7 @@ QQC2.ApplicationWindow {
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                             color: Kirigami.Theme.negativeTextColor
-                            text: "启动失败：" + root.failureText
+                            text: qsTrId("files.window.failure.reason").arg(root.failureText)
                         }
                         QQC2.Label {
                             objectName: "instanceFailureSuggestion"
@@ -524,7 +546,7 @@ QQC2.ApplicationWindow {
                             spacing: Kirigami.Units.smallSpacing
                             QQC2.Button {
                                 objectName: "instanceFailureLogsButton"
-                                text: "查看启动日志"
+                                text: qsTrId("files.window.failure.viewLogs")
                                 icon.name: "text-x-generic"
                                 onClicked: {
                                     root.showFailure = false
@@ -534,7 +556,7 @@ QQC2.ApplicationWindow {
                             Item { Layout.fillWidth: true }
                             QQC2.Button {
                                 objectName: "instanceFailureDismissButton"
-                                text: "知道了"
+                                text: qsTrId("files.window.failure.dismiss")
                                 onClicked: root.showFailure = false
                             }
                         }
@@ -559,7 +581,7 @@ QQC2.ApplicationWindow {
             }
             QQC2.Button {
                 objectName: "instanceExportLqjButton"
-                text: "导出 LQJ…"
+                text: qsTrId("files.window.export")
                 icon.name: "archive-insert"
                 enabled: root.instanceExists
                 onClicked: root.openExportWindow()
@@ -569,19 +591,19 @@ QQC2.ApplicationWindow {
                 highlighted: !root.running && !root.preparing
                 enabled: root.instanceExists && !root.running && !root.preparing && root.otherRunningId.length === 0
                 icon.name: root.preparing ? "media-playback-start" : "media-playback-start"
-                text: root.running ? "游戏运行中" : (root.preparing ? "正在启动…" : "启动游戏")
+                text: root.running ? qsTrId("files.window.launch.running") : (root.preparing ? qsTrId("files.window.starting") : qsTrId("files.window.launch.start"))
                 onClicked: root.launchGame()
             }
             QQC2.Button {
                 objectName: "instanceStopButton"
-                text: "结束进程"
+                text: qsTrId("files.window.stop")
                 icon.name: "process-stop"
                 enabled: root.running
                 onClicked: root.askStop()
             }
             QQC2.Button {
                 objectName: "instanceCloseButton"
-                text: "关闭"
+                text: qsTrId("files.common.close")
                 icon.name: "window-close"
                 onClicked: root.close()
             }
@@ -592,7 +614,7 @@ QQC2.ApplicationWindow {
     QQC2.Dialog {
         id: stopDialog
         objectName: "instanceStopDialog"
-        title: "结束游戏进程"
+        title: qsTrId("files.window.stopDialog.title")
         modal: true
         anchors.centerIn: QQC2.Overlay.overlay
         closePolicy: QQC2.Popup.CloseOnEscape
@@ -603,26 +625,26 @@ QQC2.ApplicationWindow {
             Kirigami.Heading {
                 Layout.fillWidth: true
                 level: 3
-                text: "确定结束「" + (root.detailName.length > 0 ? root.detailName : root.instanceId) + "」的游戏进程？"
+                text: qsTrId("files.window.stopDialog.confirmTitle").arg(root.detailName.length > 0 ? root.detailName : root.instanceId)
                 wrapMode: Text.WrapAnywhere
             }
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.neutralTextColor
-                text: "结束进程会立即终止游戏，未保存的世界进度可能丢失。游戏进程会先被正常请求退出，随后被强制结束。"
+                text: qsTrId("files.window.stopDialog.body")
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     objectName: "instanceStopCancelButton"
-                    text: "取消"
+                    text: qsTrId("files.common.cancel")
                     onClicked: stopDialog.close()
                 }
                 QQC2.Button {
                     objectName: "instanceStopConfirmButton"
-                    text: "结束进程"
+                    text: qsTrId("files.window.stop")
                     highlighted: true
                     onClicked: {
                         stopDialog.close()

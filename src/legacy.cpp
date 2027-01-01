@@ -1,5 +1,6 @@
 #include "legacy.h"
 
+#include "i18n.h"
 #include "versionmeta.h"
 
 #include <QJsonValue>
@@ -111,11 +112,7 @@ JavaFallback javaFallback(const QJsonObject &description)
     result.applicable = true;
     result.major = 8;
     result.component = QStringLiteral("jre-legacy");
-    result.basis = QStringLiteral(
-        "版本描述未声明 Java 要求；官方清单中缺少该声明的版本只有 2013 年的 "
-        "1.6–1.6.4 与 13w24a–13w38c，按当时官方启动器默认的 Java 8（jre-legacy）"
-        "处理。这是兼容兜底，不是版本描述声明的硬性要求；具体版本是否可用按"
-        "实机兼容记录判定。");
+    result.basis = i18n::text("loaders.legacy.java_fallback_basis");
     return result;
 }
 
